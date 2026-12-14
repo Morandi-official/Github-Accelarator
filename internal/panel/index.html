@@ -93,17 +93,27 @@ input::placeholder { color: #677586 }
 .panel p, footer { font-size: 13px; color: var(--muted) }
 .panel .row { min-height: 38px; margin-bottom: 8px }
 .panel ul { list-style: none; margin: 12px 0 0; padding: 0 }
-li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding: 13px 0 }
+#summary strong { display: block; color: var(--ink); margin-bottom: 2px; text-wrap: balance }
+#summary span { display: block; margin-top: 4px }
+li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px;
+  align-items: baseline; border-top: 1px solid var(--line); padding: 13px 0;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
 li:last-child { padding-bottom: 0 }
 li strong { font-weight: 600 }
-li div { min-width: 0; overflow-wrap: anywhere }
-li small { color: var(--muted); font-size: 12px; display: block; line-height: 1.65 }
+li small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.65 }
+li .address.timed { grid-column: 1 }
+li .latency { grid-column: 2; text-align: right; white-space: nowrap }
 li .error { color: #af2b31 }
-.metric { flex: none; color: var(--muted); gap: 7px; font-size: 13px; font-variant-numeric: tabular-nums }
+.metric { justify-self: end; color: var(--muted); gap: 7px; font-size: 13px; white-space: nowrap }
 .metric.good { color: var(--accent) }
+.metric.mixed, li .incomplete { color: #a05200 }
+.metric.mixed .dot { background: #e38b17 }
 .metric.bad { color: #af2b31 }
-li .breakdown { font-variant-numeric: tabular-nums; margin-top: 2px }
-li .endpoint:not(:empty) { margin-left: 8px; overflow-wrap: anywhere }
+li .breakdown, li .address { display: flex; flex-wrap: wrap; column-gap: 10px }
+li .breakdown { margin-top: 2px }
+li .endpoint { font-size: 12px }
 .commands { display: flex; flex-direction: column; justify-content: space-between }
 .commands section + section { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px }
 .copy { padding: 6px 9px; background: transparent; font-size: 13px }
@@ -302,43 +312,104 @@ function element(tag, text, cls = '') {
   return node;
 }
 
+function outcome(result) {
+  // Older local services return one measurement without sample counts.
+  const { successes, samples, planned } = result || {};
+  const counted = Number.isInteger(samples) && Number.isInteger(successes);
+  const incomplete = counted && samples < planned;
+  const connected = !result?.error && Number.isFinite(result?.ms) && (!counted || successes > 0);
+  const mixed = incomplete || (counted && successes < samples);
+  return {
+    state: !connected ? 'bad' : mixed ? 'mixed' : 'good',
+    counted, incomplete,
+    ratio: counted && samples > 0 ? ' ' + successes + '/' + samples : ''
+  };
+}
+
 function renderResults(results, pending = '待检测') {
   const rows = [];
+  const outcomes = new Map();
   for (const [host, title] of labels) {
     const result = results?.find(item => item.host === host);
     const row = element('li', '');
-    const details = element('div', '');
-    const address = element('small', host);
-    details.append(element('strong', title), address);
+    const address = element('small', host, 'address');
     const metric = element('span', '', 'metric');
     metric.append(element('span', '', 'dot'));
-    let problem = '';
+    row.append(element('strong', title), metric, address);
+    rows.push(row);
     if (!results) {
       metric.append(pending);
-    } else if (!result || result.error || !Number.isFinite(result.ms)) {
-      metric.classList.add('bad');
-      metric.append('未连接');
-      problem = result?.error || '未收到检测结果';
+      continue;
+    }
+    const info = outcome(result);
+    outcomes.set(host, info);
+    const { state, counted, incomplete, ratio } = info;
+    metric.classList.add(state);
+    metric.append({ good: '通过', mixed: '波动', bad: '未连接' }[state] + ratio);
+    let problem = '';
+    if (state === 'bad') {
+      problem = result?.error || (counted ? '本轮没有成功的 TLS 连接' : '未收到检测结果');
       if (problem.startsWith(host)) problem = problem.slice(host.length).replace(/^[\s:：]+/, '');
-      details.append(element('small', problem, 'error'));
+      row.append(element('small', problem, 'error'));
     } else {
-      metric.classList.add('good');
-      metric.append(result.ms < 1 ? '<1 ms' : Math.round(result.ms) + ' ms');
-      metric.title = '本次连接总耗时，包含地址选择';
-      if (result.endpoint) address.append(element('span', result.endpoint, 'endpoint mono'));
+      const ms = result.ms < 1 ? '<1 ms' : Math.round(result.ms) + ' ms';
+      const latency = element('small', (counted ? '中位数 ' : '') + ms, 'latency');
+      latency.title = counted ? '本轮成功连接的耗时中位数' : '本次连接总耗时，包含地址选择';
+      row.append(latency);
+      address.classList.add('timed');
+      if (result.endpoint) {
+        const endpoint = element('span', result.endpoint, 'endpoint mono');
+        endpoint.title = '最近一次连接成功的地址';
+        address.append(endpoint);
+      }
     }
     if (result) {
-      const parts = [];
-      if (Number.isInteger(result.attempted) && result.attempted > 0) {
-        parts.push('已测 ' + result.attempted + ' 个 IP');
+      const details = element('small', '', 'breakdown');
+      if (incomplete) {
+        const note = '未测完（计划 ' + result.planned + ' 次，实测 ' + result.samples + ' 次）';
+        details.append(element('span', note, 'incomplete'));
       }
-      if (result.detail && !problem.includes(result.detail)) parts.push(result.detail);
-      if (parts.length) details.append(element('small', parts.join(' · '), 'breakdown'));
+      if (Number.isInteger(result.attempted) && result.attempted > 0) {
+        details.append(element('span', '已测 ' + result.attempted + ' 个 IP'));
+      }
+      if (result.detail && !problem.includes(result.detail)) {
+        for (const part of result.detail.split(' · ')) details.append(element('span', part));
+      }
+      if (details.childElementCount) row.append(details);
     }
-    row.append(details, metric);
-    rows.push(row);
   }
   $('results').replaceChildren(...rows);
+  return outcomes;
+}
+
+function summarize(outcomes) {
+  const summary = $('summary');
+  const values = [...outcomes.values()];
+  const passed = values.filter(item => item.state === 'good').length;
+  const mixed = values.filter(item => item.state === 'mixed').length;
+  const failed = values.length - passed - mixed;
+  if (values.some(item => item.counted)) {
+    const parts = [];
+    if (passed) parts.push(passed + ' 项全部通过');
+    if (mixed) parts.push(mixed + ' 项波动');
+    if (failed) parts.push(failed + ' 项未连接');
+    const headline = (parts.length > 1 ? values.length + ' 项中 ' : '') + parts.join('，') + '。';
+    summary.replaceChildren(element('strong', headline), '本轮 TLS 成功次数 / 实测次数。中位数只统计成功连接的耗时，不代表下载速度。');
+  } else {
+    summary.textContent = passed + ' / ' + values.length + ' 项可连接。耗时不代表下载速度。';
+  }
+  if (passed === values.length) return;
+  const raw = outcomes.get('raw.githubusercontent.com');
+  const api = outcomes.get('api.github.com');
+  const advice = {
+    direct: failed === values.length ? '请确认校园网已登录后重试。'
+      : outcomes.get('github.com').state === 'bad' ? '首页连接失败，网页和 Git 操作可能受影响。API 和文件下载使用不同域名。'
+      : '可稍后重新检测，比较各项成功次数。',
+    tun: '请检查 TUN 连接和分流规则。'
+  }[settings.mode] || '请检查上游代理及端口。';
+  summary.append(element('span', raw.state !== 'good' && api.state !== 'bad'
+    ? '粘贴 Raw 或 blob 链接，可尝试用 GitHub API 下载公开文件，不支持 Release 附件。'
+    : advice));
 }
 
 async function request(path, timeout, options, controller = new AbortController()) {
@@ -357,24 +428,15 @@ $('check').addEventListener('click', async () => {
   const check = activeCheck = new AbortController();
   $('check').disabled = true;
   $('check').textContent = '检测中…';
-  $('summary').textContent = '正在通过当前线路连接各项服务，请稍候。';
+  $('summary').textContent = settings.mode === 'direct'
+    ? '正在检测 TLS 连接，每项最多 3 次。网络较慢时可能需要约 30 秒。'
+    : '正在通过当前线路检测各项服务的 TLS 连接，请稍候。';
   renderResults(null, '检测中');
   try {
     const results = await request('/api/check', 32000, { method: 'POST', headers: { 'X-GA-Action': 'check' } }, check);
     if (check !== activeCheck) return;
     if (!Array.isArray(results)) throw new Error('结果不可用');
-    renderResults(results);
-    const count = $('results').querySelectorAll('.metric.good').length;
-    const filesUnavailable = count === 2 && ['github.com', 'api.github.com'].every(host =>
-      results.some(item => item.host === host && !item.error && Number.isFinite(item.ms)));
-    const advice = {
-      direct: filesUnavailable
-        ? '首页和 API 可用。粘贴公开文件的 Raw 或 blob 链接，可通过 GitHub API 下载。此方式不支持 Release 附件。'
-        : '请查看各项失败原因。确认校园网已登录后，点击「重新检测」。',
-      tun: '请检查 TUN 连接和分流规则。'
-    }[settings.mode] || '请检查上游代理及端口。';
-    $('summary').textContent = count + ' / ' + labels.size + ' 项可连接。' +
-      (count === labels.size ? '总耗时包含地址选择和连接时间，实际下载速度可能不同。' : advice);
+    summarize(renderResults(results));
   } catch {
     if (check !== activeCheck) return;
     renderResults(null, '未完成');
@@ -557,7 +619,7 @@ function resetDiagnosis(message, disabled) {
 function showRoute(config) {
   const { mode, auto, port, upstreamPort } = config;
   const blocked = mode === 'blocked';
-  const changed = !settings || settings.mode !== mode || settings.port !== port ||
+  const changed = !settings || settings.generation !== config.generation || settings.mode !== mode || settings.port !== port ||
     settings.upstreamPort !== upstreamPort || settings.doh !== config.doh || settings.auto !== auto;
   if (changed) {
     const prompt = settings ? '线路已切换，可重新检测当前连接。' : '检测当前线路能否连接 GitHub 的各项服务。';
@@ -597,7 +659,7 @@ function showRoute(config) {
     $('switchMode').textContent = blocked ? '检查代理设置' : '自动切换线路';
     $('switchHint').textContent = blocked
       ? '浏览器仍按系统设置访问。请检查 Windows 系统代理和 FlClash 的运行状态，识别到可用线路后会自动恢复。'
-      : '在 FlClash 中切换系统代理或 TUN 即可，无需重启加速器。只有新连接会使用新线路。';
+      : '只需打开 ga.exe。未启用代理时自动直连，开启 FlClash 系统代理或 TUN 后，新连接自动跟随。';
     const fallback = {
       direct: '当前使用直连优选，优先选择连接稳定、延迟较低的地址。',
       blocked: '加速器无法识别当前代理，已暂停 Git 和连通性诊断。',

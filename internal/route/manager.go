@@ -18,6 +18,7 @@ import (
 type Manager struct {
 	mu         sync.Mutex
 	current    *Router
+	generation uint64
 	state      winproxy.State
 	detect     func() winproxy.State
 	cancel     context.CancelFunc
@@ -50,24 +51,32 @@ func (m *Manager) Snapshot() (*Router, winproxy.State) {
 		m.current = New(state.Mode, state.Port, m.doh && state.Mode == "direct")
 		m.current.lifetime, m.cancel = context.WithCancel(context.Background())
 		m.current.detail = state.Detail
+		m.generation++
+		m.current.generation = m.generation
 		m.state = state
 	}
 	return m.current, m.state
 }
 
+// Generation changes even when moving between two direct networks. Only
+// this counter, never adapter details or local addresses, goes to the UI.
+func (r *Router) Generation() uint64 { return r.generation }
+
 func (m *Manager) Dial(ctx context.Context, host string) (net.Conn, error) {
 	r, _ := m.Snapshot()
 	conn, err := r.Dial(ctx, host)
-	if err != nil || m.detect == nil {
+	if m.detect == nil || ctx.Err() != nil {
 		return conn, err
 	}
 	// In particular, direct certificate probes may take seconds. Do not put
 	// application bytes on a stale route if the user switched in the meantime.
 	if current, _ := m.Snapshot(); current != r {
-		conn.Close()
+		if conn != nil {
+			conn.Close()
+		}
 		return current.Dial(ctx, host)
 	}
-	return conn, nil
+	return conn, err
 }
 
 func (m *Manager) Close() {

@@ -5,14 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
 var (
-	kernel      = syscall.NewLazyDLL("kernel32.dll")
-	globalFree  = kernel.NewProc("GlobalFree")
-	queryOption = systemProc("wininet.dll", "InternetQueryOptionW")
-	tcpTable    = systemProc("iphlpapi.dll", "GetExtendedTcpTable")
+	kernel        = syscall.NewLazyDLL("kernel32.dll")
+	globalFree    = kernel.NewProc("GlobalFree")
+	queryOption   = systemProc("wininet.dll", "InternetQueryOptionW")
+	tcpTable      = systemProc("iphlpapi.dll", "GetExtendedTcpTable")
+	directNetwork networkCache
 )
 
 // Resolve non-KnownDLLs by absolute path, including in portable installations.
@@ -30,7 +32,16 @@ func Detect() State {
 	if !ok {
 		return blocked("无法读取 Windows 系统代理设置")
 	}
-	return decide(s, ownsProxy, net.Interfaces)
+	var adapters []net.Interface
+	state := decide(s, ownsProxy, func() ([]net.Interface, error) {
+		var err error
+		adapters, err = net.Interfaces()
+		return adapters, err
+	})
+	if state.Mode == "direct" {
+		state.network = directNetwork.current(time.Now(), adapters, (*net.Interface).Addrs)
+	}
+	return state
 }
 
 // INTERNET_PER_CONN_OPTIONW contains a union of DWORD, LPWSTR and FILETIME.

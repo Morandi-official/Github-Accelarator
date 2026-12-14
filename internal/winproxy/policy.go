@@ -14,9 +14,10 @@ import (
 )
 
 type State struct {
-	Mode   string
-	Port   int
-	Detail string
+	Mode    string
+	Port    int
+	Detail  string
+	network uint64 // in-memory identity for route comparison only
 }
 
 type settings struct {
@@ -60,7 +61,7 @@ func decide(s settings, owned func(int) bool, adapters func() ([]net.Interface, 
 			return State{Mode: "tun", Detail: "检测到 FlClash 虚拟网卡，沿用系统路由"}
 		}
 	}
-	return State{Mode: "direct", Detail: "未检测到启用的 Windows 手动代理或 FlClash 虚拟网卡"}
+	return State{Mode: "direct", Detail: "已自动选择直连。未启用 Windows 手动代理或 FlClash TUN。"}
 }
 
 func proxyPort(server string) int {

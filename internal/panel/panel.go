@@ -16,6 +16,7 @@ import (
 var page []byte
 
 type Status struct {
+	Generation   uint64   `json:"generation"`
 	Auto         bool     `json:"auto"`
 	Detail       string   `json:"detail"`
 	App          string   `json:"app"`
@@ -50,7 +51,8 @@ func Handler(addr string, status Status, router *route.Manager, proxy http.Handl
 		case r.Method == "GET" && r.URL.Path == "/api/status":
 			w.Header().Set("Content-Type", "application/json")
 			snapshot := status
-			_, s := router.Snapshot()
+			active, s := router.Snapshot()
+			snapshot.Generation = active.Generation()
 			snapshot.Mode, snapshot.UpstreamPort, snapshot.Detail = s.Mode, s.Port, s.Detail
 			snapshot.DoH = status.DoH && s.Mode == "direct"
 			json.NewEncoder(w).Encode(snapshot)

@@ -22,7 +22,7 @@ func TestRetryVerifiedOnly(t *testing.T) {
 	}
 	var retries atomic.Int32
 	r.retry = func(_ context.Context, host string, doh bool) ([]netip.Addr, error) {
-		if host != "github.com" || !doh {
+		if host != "api.github.com" || !doh {
 			t.Error(host, doh)
 		}
 		retries.Add(1)
@@ -31,7 +31,7 @@ func TestRetryVerifiedOnly(t *testing.T) {
 	var attempts atomic.Int32
 	r.probe = func(ctx context.Context, host string, addr netip.AddrPort) error {
 		deadline, ok := ctx.Deadline()
-		if !ok || host != "github.com" || addr.Port() != 443 {
+		if !ok || host != "api.github.com" || addr.Port() != 443 {
 			t.Error(host, addr)
 		}
 		if attempts.Add(1) == 1 {
@@ -52,18 +52,18 @@ func TestRetryVerifiedOnly(t *testing.T) {
 		}
 		return pipe(), nil
 	}
-	c, err := r.Dial(context.Background(), "github.com")
+	c, err := r.Dial(context.Background(), "api.github.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
-	<-r.cache["github.com"].finished
+	<-r.cache["api.github.com"].finished
 	if retries.Load() != 1 || attempts.Load() != 3 {
 		t.Fatal(retries.Load(), attempts.Load())
 	}
 }
 
-func TestSystemOnlyAndImmediateRecheck(t *testing.T) {
+func TestSystemOnlyAndNegativeCache(t *testing.T) {
 	r := New("direct", 0, false)
 	a := netip.MustParseAddr("185.199.108.133")
 	var lookups atomic.Int32
@@ -97,9 +97,9 @@ func TestSystemOnlyAndImmediateRecheck(t *testing.T) {
 	if lookups.Load() != 1 {
 		t.Fatal("negative cache not used")
 	}
-	report := Report{start: time.Now()}
-	if _, err := r.dial(context.Background(), host, &report); err == nil || lookups.Load() != 2 || n.Load() != 4 || report.Attempted != 1 || report.Detail != "TLS 中断 2 次" {
-		t.Fatal(err, report, lookups.Load(), n.Load())
+	entry := r.cache[host]
+	if entry.attempted != 1 || n.Load() != 2 || entry.detail != "TCP 超时 1 次 · TLS 中断 1 次" {
+		t.Fatal(entry.detail, entry.attempted, n.Load())
 	}
 }
 
@@ -111,9 +111,9 @@ func TestCertificateAndNetworkDetails(t *testing.T) {
 	r.probe = func(context.Context, string, netip.AddrPort) error {
 		return &probeError{"TLS", &tls.CertificateVerificationError{Err: errors.New("untrusted")}}
 	}
-	res := Report{start: time.Now()}
-	if _, err := r.dial(context.Background(), "github.com", &res); err == nil || !strings.Contains(err.Error(), "证书") || res.Detail != "证书验证失败 2 次" {
-		t.Fatal(err, res)
+	_, err := r.Dial(context.Background(), "github.com")
+	if err == nil || !strings.Contains(err.Error(), "证书") || r.cache["github.com"].detail != "证书验证失败 2 次" {
+		t.Fatal(err, r.cache["github.com"].detail)
 	}
 	if failureKind(&probeError{"TCP", context.DeadlineExceeded}) != "TCP 超时" || failureKind(&probeError{"TLS", io.EOF}) != "TLS 中断" {
 		t.Fatal("missing failure attribution")
@@ -123,7 +123,7 @@ func TestCertificateAndNetworkDetails(t *testing.T) {
 func TestScopedExpiringFallback(t *testing.T) {
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	raw, release := "raw.githubusercontent.com", "release-assets.githubusercontent.com"
-	if len(bootstrap(raw, now)) != 8 || len(bootstrap(release, now)) != 4 || len(bootstrap("github.com", now)) != 0 || len(bootstrap(raw, now.AddDate(0, 3, 0))) != 0 || len(bootstrap(raw, now.AddDate(0, 0, -2))) != 0 {
+	if len(bootstrap(raw, now)) != 8 || len(bootstrap(release, now)) != 4 || len(bootstrap("github.com", now)) != 3 || len(bootstrap("api.github.com", now)) != 0 || len(bootstrap(raw, now.AddDate(0, 3, 0))) != 0 || len(bootstrap(raw, now.AddDate(0, 0, -2))) != 0 {
 		t.Fatal("fallback scope or expiry")
 	}
 	a := netip.MustParseAddr("185.199.108.133")

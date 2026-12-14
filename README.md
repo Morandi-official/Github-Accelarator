@@ -6,16 +6,16 @@
 
 | 设备 | 在 Release 中选择 | 启动 |
 | --- | --- | --- |
-| Windows 10/11，常见 Intel 或 AMD 电脑 | `windows-amd64.zip` | 固定直连用 `Campus.cmd`，自动切换用 `ga.exe` |
+| Windows 10/11，常见 Intel 或 AMD 电脑 | `windows-amd64.zip` | 解压后双击 `ga.exe` |
 | Android 10+，64 位 ARM 手机 | `android-arm64.apk` | 安装后打开应用 |
 | Android 终端用户 | `android-arm64-termux.zip` | 在 Termux 的家目录解压 |
 
-先完成校园网网页登录。只想直连时，无需打开 FlClash。Windows 用户需要随时切换代理时，双击 **ga.exe**，新连接会跟随 FlClash 的系统代理设置。Android 在应用内手动选择。程序不提供节点或订阅。
+完成校园网登录后，Windows 只需启动 **ga.exe**。未启用代理时自动直连，启用 FlClash 系统代理或 TUN 后，新连接自动跟随。Android 在应用内手动选择。程序不提供节点或订阅。
 
 ## Windows
 
-1. 升级时先关闭旧版的专用浏览器和控制台。将新版 ZIP 解压到独立文件夹，双击 **Campus.cmd** 或 **ga.exe**，二选一并保留控制台窗口。无需管理员权限。
-2. 程序会为 Edge 或 Chrome 创建独立的浏览器配置。自动模式和旧版手动模式使用不同配置，首次使用可能需要重新登录。点击 **开始检测** 可检查首页、API、原始文件、Release 下载四个域名。首次检测包含 DNS 查询与地址筛选时间。
+1. 升级时先关闭旧版的专用浏览器和控制台。将新版 ZIP 解压到独立文件夹，双击 **ga.exe**，保留控制台窗口。新版已移除两个手动脚本，请不要使用旧版快捷方式。无需管理员权限。
+2. 程序会为 Edge 或 Chrome 创建独立的浏览器配置。自动模式和旧版手动模式使用不同配置，首次使用可能需要重新登录。点击 **开始检测** 可检查首页、API、原始文件、Release 下载四个域名。访问 GitHub 无需等待检测完成。
 3. 粘贴仓库或 Release 链接，点击 **打开 GitHub**。下载时保持服务运行。原来的浏览器窗口继续使用原有设置。
 4. 结束时先关闭专用浏览器窗口，再在控制台按 Ctrl+C。独立浏览器保留登录状态，公用电脑用完请退出 GitHub 账号。
 
@@ -23,16 +23,18 @@
 
 ### 校园网直连排查
 
-- **只想用校园网**　双击 `Campus.cmd`，等同于 `.\ga.exe open -mode direct`。只在专用窗口内用本机 PAC 分流，其他网站在这个窗口中直连。此模式不跟随系统代理开关，已运行的 VPN 或 TUN 仍可能接管流量。
+- **确认线路**　看到「自动 · 直连优选」即可直接使用校园网。无需启动 FlClash，也无需指定端口。若使用 TUN 或其他 VPN，实际出口仍由系统路由决定。
+- **读懂检测结果**　直连每个域名依次建立 3 次独立的 TCP 和 TLS 连接，单次最多 6.5 秒。绿色 3/3 表示本轮全部通过，橙色 1/3 或 2/3 表示有波动，红色 0/3 表示本轮都失败。提前结束会注明实际测试次数。中位数仅统计成功样本的 TCP 和 TLS 总耗时，选址时间另列。代理和 TUN 模式每项检测一次。
+- **只有首页失败**　首页和 Git 对应的 `github.com` 与 API、Raw、Release 下载域名互相独立。若当前地址连接失败，程序会尝试其他地址。已验证地址全都无法再次建立 TCP 连接时，同一批请求共享一轮重新选址，无需手动重启。已开始传输的请求不会重放。
 - **Edge 顶部出现一长串 MAP**　这是自动模式给专用浏览器设置的 GitHub 域名映射。面板由本机程序独立检测，顶部提示无法说明哪条线路出错。固定直连模式不传入这组参数。
 - **只有首页和 API 能连接**　粘贴公开仓库的 Raw 链接或带 `/blob/` 的文件链接，点 **通过 GitHub API 下载**。程序向 GitHub 官方 API 匿名请求目录和文件，核对文件大小及 Git 对象 ID。单文件上限 10 MiB，受匿名访问额度限制。请去掉链接参数和锚点，分支或标签名不能含斜杠。此方式不支持私有仓库、HTML 页面、符号链接、LFS 指针或 Release 附件。
 - **Release 下载失败**　普通 Release 附件仍需 GitHub 下载域名可达。点击 **重新检测** 会立即重试上轮失败的域名。查看分项中的 TCP 超时、TLS 中断或证书验证失败。若证书异常，请核对系统时间和校园网认证状态，保留证书校验。
 
-如果连本项目的 Release 附件也无法下载，已安装 Git 的用户可直接从本仓库的 [v0.2.1 安装包分支](https://github.com/Morandi-official/Github-Accelarator/tree/packages/v0.2.1) 获取相同文件。在 PowerShell 中运行以下命令，并核对 [发布页](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.2.1) 上的 Windows ZIP 校验值。
+如果连本项目的 Release 附件也无法下载，已安装 Git 的用户可直接从本仓库的 [v0.2.2 安装包分支](https://github.com/Morandi-official/Github-Accelarator/tree/packages/v0.2.2) 获取相同文件。在 PowerShell 中运行以下命令，并核对 [发布页](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.2.2) 上的 Windows ZIP 校验值。
 
 ```powershell
-git clone --depth 1 --single-branch --branch packages/v0.2.1 https://github.com/Morandi-official/Github-Accelarator.git GA-0.2.1
-Get-FileHash .\GA-0.2.1\*windows-amd64.zip -Algorithm SHA256
+git clone --depth 1 --single-branch --branch packages/v0.2.2 https://github.com/Morandi-official/Github-Accelarator.git GA-0.2.2
+Get-FileHash .\GA-0.2.2\*windows-amd64.zip -Algorithm SHA256
 ```
 
 <a id="flclash"></a>
@@ -40,7 +42,7 @@ Get-FileHash .\GA-0.2.1\*windows-amd64.zip -Algorithm SHA256
 
 ### Windows 自动模式
 
-`open`、`serve`、`check` 和单次 `ga git` 默认使用 `-mode auto`。加速器在建立新连接时读取 Windows 的默认局域网代理配置。控制台页面约每 3 秒刷新一次。已有连接不主动切断，浏览器如复用旧连接，可关闭相应标签再打开。关闭 FlClash 本身可能中断经过它的下载。
+`open`、`serve`、`check` 和单次 `ga git` 默认使用 `-mode auto`。加速器在建立新连接时读取 Windows 的默认局域网代理配置。专用窗口运行期间，后台约每 2 秒检查一次，控制台页面约每 3 秒更新。直连时，若活动网卡或本机 IP 地址集合发生变化，程序会放弃旧的地址缓存并取消旧线路检测。网卡和地址仅在内存中比较，不写日志、不上传。若连接到新 Wi-Fi 后网卡和本机地址完全相同，程序可能无法立即识别变化。已有连接不主动切断，浏览器如复用旧连接，可关闭相应标签再打开。关闭 FlClash 本身可能中断经过它的下载。
 
 | 当前状态 | 加速器如何处理 GitHub |
 | --- | --- |
@@ -58,7 +60,7 @@ Get-FileHash .\GA-0.2.1\*windows-amd64.zip -Algorithm SHA256
 
 ### 手动选择
 
-- **Windows** 仅在需要固定线路时使用手动模式。先关闭之前的专用窗口和加速器。双击 `FlClash.cmd` 可强制使用 7890。若需修改端口，请在解压目录打开 PowerShell，按下面示例操作。手动模式会给专用窗口指定 PAC，其他网站在这个窗口内直连，日常浏览建议继续使用自动模式或原浏览器。
+- **Windows** 仅在需要固定线路时使用手动模式。先关闭之前的专用窗口和加速器。在解压目录打开 PowerShell，按下面示例操作，端口请按实际设置填写。手动模式会给专用窗口指定 PAC，其他网站在这个窗口内直连，日常浏览建议继续使用自动模式或原浏览器。
 - **Android** 选择「通过 FlClash 连接」，在 FlClash「工具 → 常规 → 端口」查看混合端口并填入，v0.9.4 [默认是 7890](https://github.com/chen08209/FlClash/blob/v0.9.4/lib/models/clash_config.dart#L44)。切换时点「退出」回到启动页。已启用的 Android VPN 仍可接管网络流量。
 
 ```powershell
@@ -99,7 +101,7 @@ Get-FileHash .\GA-0.2.1\*windows-amd64.zip -Algorithm SHA256
 pkg install git unzip
 termux-setup-storage
 mkdir -p "$HOME/ga"
-unzip "$HOME/storage/downloads/Github-Accelarator-v0.2.1-android-arm64-termux.zip" -d "$HOME/ga"
+unzip "$HOME/storage/downloads/Github-Accelarator-v0.2.2-android-arm64-termux.zip" -d "$HOME/ga"
 chmod +x "$HOME/ga/ga"
 "$HOME/ga/ga" git clone https://github.com/Morandi-official/Github-Accelarator.git
 "$HOME/ga/ga" git -mode flclash -flclash-port 7890 -- -C Github-Accelarator fetch
@@ -111,8 +113,8 @@ chmod +x "$HOME/ga/ga"
 ## 工作原理与限制
 
 - **本机隧道** 只监听 IPv4 回环地址，默认端口 `17891`，只转发[清单内的 GitHub 域名](internal/tunnel/tunnel.go)的 HTTPS（443）。对 CONNECT 隧道检查目标主机，对自动模式的浏览器直连流量读取 TLS ClientHello 中的域名（SNI）并原样转发。浏览器和 Git 自行完成端到端 TLS，不安装根证书，不解密登录凭据。局域网设备无法接入。本机其他进程也能访问该端口，请仅在可信设备上使用。
-- **直连优选** 同时尝试系统解析和阿里、Google 的 DNS over HTTPS（DoH），筛掉非公网、保留地址和常见 Clash Fake-IP。每轮每个域名最多取 12 个 IPv4/IPv6 地址。首个通过原域名 TLS 证书验证的地址可立即使用，后台复测按失败比例和平均耗时排序。结果缓存 3 分钟，TCP 建连失败尝试备用地址。
-- **慢网重试** 首轮每个候选最多用 3.5 秒连接并验证证书。全部失败后，第二轮放宽至 7 秒。启用 DoH 时会等待较慢的解析结果，加查 DNSPod。仅对 Raw 和 Release 下载域名，第二轮还会加入 2026 年 12 月 14 日核对的 DNS 记录作为候选，2027 年 3 月 14 日 UTC 起停用这组记录。所有地址都必须通过相同的证书验证。两轮都失败时显示失败阶段与次数。
+- **直连优选** 同时尝试系统解析和阿里、Google 的 DNS over HTTPS（DoH），筛掉非公网、保留地址和常见 Clash Fake-IP。实际访问时每轮每个域名最多取 12 个 IPv4/IPv6 地址。首个通过原域名 TLS 证书验证的地址可立即使用，后台复测按失败比例和平均耗时排序。结果最多缓存 3 分钟。首选地址 350 毫秒仍未连通时，如有已验证的备选地址，会同时尝试第二条 TCP 连接。每轮最多尝试 4 个地址，使用首个连通的连接并关闭多余连接。
+- **慢网重试** 实际访问时，首轮每个候选最多用 3.5 秒连接并验证证书。全部失败后，第二轮放宽至 7 秒。启用 DoH 时会等待较慢的解析结果，加查 DNSPod。在启用 DoH 且连接失败时，首页、Raw 和 Release 下载域名还可使用 2026 年 12 月 14 日核对的 DNS 记录作为备用候选，2027 年 3 月 14 日 UTC 起停用这组记录。所有地址都必须通过相同的证书验证。手动检测只对本轮新建连接计数，失败后优先更换地址。最后一次连接失败的地址会从本轮可用列表中剔除。
 - **隐私** DoH 服务可见查询的域名。Windows 可用 `ga.exe open -mode direct -doh=false` 只查系统 DNS 并禁用内置候选。Android 无 CGO 核心可能无法访问平台 DNS，直连依赖可用的 DoH。FlClash 和 WARP 模式由本机上游解析。手动点击 API 下载时，本机服务会解析所粘贴的公开文件路径，直接请求 GitHub API，不附带浏览器 Cookie 或 Git 凭据。程序不上传测速报告，不创建开机任务。
 - **分流范围** Windows 自动模式依赖 Edge 或 Chrome 支持启动参数指定的域名映射。映射只用于本地解析，不接管系统代理。手动模式下本机 PAC 加载失败时浏览器可能自行直连。请勿把本服务填入系统全局代理。Android 只处理应用内浏览与下载。
 - **效果边界** TLS 连通时间不能代表大文件带宽。若网络阻断所有可用路径、限速或 GitHub 服务异常，直连优选无法保证提速。请遵守所在网络的使用规定。

@@ -19,15 +19,20 @@ import (
 )
 
 // Small, expiring DNS snapshot, independently checked on 2026-12-14 with
-// AliDNS, Google and Cloudflare DoH. Only used on failure, never to replace
+// AliDNS, DNSPod, Google and Cloudflare DoH. Only used on failure, never to replace
 // hostname or certificate checks. No AAAA was published for Release assets.
 func bootstrap(host string, now time.Time) []netip.Addr {
-	if host != "raw.githubusercontent.com" && host != "release-assets.githubusercontent.com" {
+	if host != "github.com" && host != "raw.githubusercontent.com" && host != "release-assets.githubusercontent.com" {
 		return nil
 	}
 	observed := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	if now.Before(observed.Add(-24*time.Hour)) || !now.Before(observed.AddDate(0, 3, 0)) {
 		return nil
+	}
+	if host == "github.com" {
+		// Individual DNS answers for github.com, also checked against
+		// GitHub's published /meta web ranges. Never expand IP ranges.
+		return []netip.Addr{netip.MustParseAddr("20.172.24.160"), netip.MustParseAddr("140.82.112.4"), netip.MustParseAddr("57.155.223.240")}
 	}
 	ips := []netip.Addr{
 		netip.MustParseAddr("185.199.108.133"), netip.MustParseAddr("185.199.109.133"),
@@ -170,6 +175,10 @@ func (r *Router) batch(ctx context.Context, host string, e *entry, m *measuremen
 		}
 		e.results[o.addr] = rank.Result{Endpoint: o.addr, Loss: float64(s.sent-s.successful) / float64(s.sent), Delay: s.elapsed / time.Duration(s.successful)}
 		e.attempted = len(m.byAddress)
+		if !previouslyVerified && e.updated != nil {
+			close(e.updated)
+			e.updated = make(chan struct{})
+		}
 		if !m.verified {
 			close(e.ready)
 			m.verified = true
@@ -194,19 +203,37 @@ func (m *measurements) summary() (error, string) {
 	return errors.New("未能建立可信的 HTTPS 连接"), info
 }
 
+// After the initial set is complete, the ranking pass only retests addresses
+// already seen. A caller that exhausted them need not wait for that pass.
+func (r *Router) finishDiscovery(e *entry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.updated != nil {
+		close(e.updated)
+		e.updated = nil
+	}
+}
+
 // Adapted from the repeated samples in XIU2/CloudflareSpeedTest task/tcping.go.
 // Spend the longer retry and extra DNS traffic only on failed selections.
-func (r *Router) measure(host string, e *entry) {
+func (r *Router) measure(host string, e *entry, refresh bool) {
 	defer close(e.finished)
 	ctx, cancel := context.WithTimeout(r.lifetime, 19*time.Second)
 	defer cancel()
 	ips, _ := r.lookup(ctx, host, r.doh)
-	ips = candidates(ips)
+	if refresh && r.doh {
+		// An initial TLS probe worked but the subsequent TCP dial failed.
+		// Include additional choices now, even if the same resolver wins.
+		ips = candidates(ips, bootstrap(host, time.Now()))
+	} else {
+		ips = candidates(ips)
+	}
 	m := &measurements{byAddress: map[netip.AddrPort]sample{}, failed: map[string]int{}}
 	first, stop := context.WithTimeout(ctx, 4*time.Second)
 	r.batch(first, host, e, m, ips, 3500*time.Millisecond)
 	stop()
 	if m.verified {
+		r.finishDiscovery(e)
 		// Only retest responsive endpoints. Missing a slow path must not
 		// consume all the slots needed by other hosts on a busy page.
 		var live []netip.Addr
@@ -225,6 +252,7 @@ func (r *Router) measure(host string, e *entry) {
 	if ctx.Err() == nil {
 		r.batch(ctx, host, e, m, ips, 7*time.Second)
 	}
+	r.finishDiscovery(e)
 	if !m.verified {
 		r.mu.Lock()
 		e.err, e.detail = m.summary()

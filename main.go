@@ -29,7 +29,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.2.1"
+var version = "0.2.2"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -50,7 +50,7 @@ func main() {
 
 func usage() {
 	fmt.Printf("%s %s · Morandi-official\n", app, version)
-	fmt.Println(`ga open                       Windows 默认自动跟随 FlClash，打开独立浏览器
+	fmt.Println(`ga open                       Windows 自动识别直连或 FlClash，打开独立浏览器
 ga open -mode direct          手动选择直连优选
 ga open -mode flclash         经本机 FlClash 的 HTTP 混合端口
 ga open -mode warp            经已启用的 WARP SOCKS5 代理
@@ -157,11 +157,15 @@ func run(ctx context.Context, args []string) error {
 		ok := true
 		for _, res := range router.Check(bounded) {
 			if res.Error != "" {
-				fmt.Printf("× %-40s %s  %s\n", res.Host, res.Error, res.Detail)
+				fmt.Printf("× %-40s %d/%d  %s  %s\n", res.Host, res.Successes, res.Samples, res.Error, res.Detail)
 				ok = false
 				continue
 			}
-			fmt.Printf("✓ %-40s %5d ms   %s  %s\n", res.Host, res.MS, res.Endpoint, res.Detail)
+			label := "✓"
+			if res.Successes < res.Planned {
+				label = "△ 波动"
+			}
+			fmt.Printf("%s %-40s %d/%d  中位数 %d ms   %s  %s\n", label, res.Host, res.Successes, res.Samples, res.MS, res.Endpoint, res.Detail)
 		}
 		if !ok {
 			return errors.New("部分域名未能建立可信 TLS 连接")
@@ -203,6 +207,8 @@ func run(ctx context.Context, args []string) error {
 		var mapped []string
 		if auto {
 			mapped = tunnel.Hosts()
+			stop := monitorRoute(ctx, router)
+			defer stop()
 		}
 		if err := launch.Browser(base+"/proxy.pac", browser, base+"/", mapped...); err != nil {
 			return fmt.Errorf("启动浏览器失败，%w", err)
@@ -220,6 +226,33 @@ func run(ctx context.Context, args []string) error {
 	case err := <-done:
 		return err
 	}
+}
+
+// Keep auto detection active even if the browser throttles a background
+// tab. New connections still recheck synchronously before sending data.
+func monitorRoute(parent context.Context, m *route.Manager) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	last, state := m.Snapshot()
+	fmt.Println("自动选路 ·", state.Detail)
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				current, s := m.Snapshot()
+				if last != current {
+					fmt.Println("线路已更新 ·", s.Detail)
+					last = current
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 func running(base string, port int) bool {
