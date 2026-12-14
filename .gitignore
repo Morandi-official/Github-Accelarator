@@ -1,0 +1,11 @@
+/build/
+/dist/
+*.apk
+*.exe
+*.jks
+*.p12
+*.keystore
+*.key
+*.pem
+.env
+/ga

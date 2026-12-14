@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Morandi-official
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/launch"
+	"github.com/Morandi-official/Github-Accelarator/internal/panel"
+	"github.com/Morandi-official/Github-Accelarator/internal/rank"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
+	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
+)
+
+const app = "Github-Accelarator"
+
+var version = "0.1.0"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		if len(os.Args) == 1 && runtime.GOOS == "windows" {
+			fmt.Fprintln(os.Stderr, "按回车键退出")
+			fmt.Scanln()
+		}
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Printf("%s %s · Morandi-official\n", app, version)
+	fmt.Println(`ga open                       启动服务并打开独立浏览器
+ga open -mode flclash         经本机 FlClash 的 HTTP 混合端口
+ga open -mode warp            经已启用的 WARP SOCKS5 代理
+ga serve                      仅启动本机服务和 PAC
+ga git clone https://github.com/OWNER/REPO.git
+ga git -port 17891 pull       使用已启动的本机服务
+ga check                      测试四个常用 GitHub 域名的 TLS 连接
+ga warp -csv result.csv       查看已有 WARP 测速结果的前十个端点
+ga hosts                      查看允许的域名列表
+ga version                    显示版本
+
+用 ga 命令 -h 查看选项。仅支持 HTTPS，请将加速器选项放在 Git 子命令前。`)
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		if runtime.GOOS == "windows" {
+			args = []string{"open"}
+		} else {
+			args = []string{"help"}
+		}
+	}
+	cmd, args := args[0], args[1:]
+	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Printf("%s %s\n", app, version)
+		return nil
+	case "hosts":
+		fmt.Println(strings.Join(tunnel.Hosts(), "\n"))
+		return nil
+	case "-h", "--help", "help":
+		usage()
+		return nil
+	case "warp":
+		return warp(args)
+	case "serve", "open", "check", "git":
+	default:
+		usage()
+		return errors.New("未知命令")
+	}
+	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	mode := flags.String("mode", "direct", "direct（直连优选）、flclash 或 warp")
+	flPort := flags.Int("flclash-port", 7890, "FlClash HTTP 或混合端口")
+	warpPort := flags.Int("warp-port", 40000, "WARP 本地 SOCKS5 端口")
+	doh := flags.Bool("doh", true, "直连同时使用阿里和 Google 加密 DNS")
+	var port int
+	var browser string
+	var parent bool
+	switch cmd {
+	case "open":
+		flags.StringVar(&browser, "browser", "", "Edge 或 Chrome 可执行文件路径")
+		flags.IntVar(&port, "port", 17891, "本机监听端口")
+	case "serve":
+		flags.IntVar(&port, "port", 17891, "本机监听端口")
+		flags.BoolVar(&parent, "parent-stdin", false, "标准输入结束时退出（供 Android 使用）")
+	case "git":
+		flags.IntVar(&port, "port", 0, "连接已运行的加速器端口，默认仅为本次 Git 启动临时服务")
+	}
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if cmd != "git" && flags.NArg() != 0 {
+		return errors.New("命令参数过多，请查看 -h")
+	}
+	if cmd == "git" && flags.NArg() == 0 {
+		return errors.New("请指定 git 子命令，例如 ga git pull")
+	}
+	upstream := 0
+	switch *mode {
+	case "direct":
+	case "flclash":
+		upstream = *flPort
+	case "warp":
+		upstream = *warpPort
+	default:
+		return errors.New("未知线路，请使用 direct、flclash 或 warp")
+	}
+	if port < 0 || port > 65535 || (*mode != "direct" && (upstream < 1 || upstream > 65535)) {
+		return errors.New("端口无效")
+	}
+	if cmd == "git" && port > 0 {
+		if flags.NFlag() > 1 {
+			return errors.New("连接已有服务时由服务决定线路，只需指定 -port")
+		}
+		base := "http://127.0.0.1:" + strconv.Itoa(port)
+		if !running(base, port) {
+			return fmt.Errorf("未找到正在运行的 %s 服务，请检查端口或省略 -port", app)
+		}
+		return launch.Git(ctx, base, tunnel.Hosts(), flags.Args())
+	}
+	router := route.New(*mode, upstream, *doh)
+	if cmd == "check" {
+		bounded, cancel := context.WithTimeout(ctx, 17*time.Second)
+		defer cancel()
+		ok := true
+		for _, res := range router.Check(bounded) {
+			if res.Error != "" {
+				fmt.Printf("× %-40s %s\n", res.Host, res.Error)
+				ok = false
+				continue
+			}
+			fmt.Printf("✓ %-40s %5d ms   %s\n", res.Host, res.MS, res.Endpoint)
+		}
+		if !ok {
+			return errors.New("部分域名未能建立可信 TLS 连接")
+		}
+		return nil
+	}
+	if upstream != 0 && port == upstream {
+		return errors.New("监听端口与上游代理端口不能相同")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		return fmt.Errorf("无法监听本机端口 %d，请关闭重复实例或指定其他 -port。%w", port, err)
+	}
+	defer listener.Close()
+	addr := listener.Addr().String()
+	port = listener.Addr().(*net.TCPAddr).Port
+	if port == upstream {
+		return errors.New("端口冲突，请重试")
+	}
+	base := "http://" + addr
+	status := panel.Status{App: app, Version: version, Mode: *mode, Port: port, UpstreamPort: upstream, Hosts: tunnel.Hosts(), DoH: *doh && *mode == "direct"}
+	proxy := tunnel.Handler(router.Dial, addr)
+	server := http.Server{Handler: panel.Handler(addr, status, router, proxy), ReadHeaderTimeout: 6 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 << 10}
+	defer server.Close()
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	if cmd == "git" {
+		return launch.Git(ctx, base, tunnel.Hosts(), flags.Args())
+	}
+	fmt.Println("READY", addr)
+	fmt.Printf("%s %s · %s\n本机面板 %s/\n保持此窗口运行，按 Ctrl+C 退出。\n", app, version, *mode, base)
+	if cmd == "open" {
+		if err := launch.Browser(base+"/proxy.pac", browser, base+"/"); err != nil {
+			return fmt.Errorf("启动浏览器失败，%w", err)
+		}
+	}
+	eof := make(chan struct{})
+	if parent {
+		go func() { io.Copy(io.Discard, os.Stdin); close(eof) }()
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-eof:
+		return nil
+	case err := <-done:
+		return err
+	}
+}
+
+func running(base string, port int) bool {
+	client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(base + "/api/status")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var st panel.Status
+	return resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&st) == nil && st.App == app && st.Port == port
+}
+
+func warp(args []string) error {
+	flags := flag.NewFlagSet("warp", flag.ContinueOnError)
+	name := flags.String("csv", "result.csv", "已有的 WARP 端点测速结果")
+	family := flags.Int("family", 0, "0 表示全部，4 或 6 表示 IP 版本")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("请使用 -csv 选取测速文件")
+	}
+	f, err := os.Open(*name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	rows, err := rank.Warp(f, *family)
+	if err != nil {
+		return err
+	}
+	fmt.Println("按丢包率、平均延迟排序，仅供参考。没有修改 WARP 配置。")
+	for i, row := range rows {
+		fmt.Printf("%2d  %-46s %6.2f%%  %8.2f ms\n", i+1, row.Endpoint, row.Loss*100, float64(row.Delay)/float64(time.Millisecond))
+	}
+	return nil
+}

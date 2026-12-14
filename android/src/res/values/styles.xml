@@ -1,0 +1,35 @@
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#006D5B</item>
+        <item name="android:colorPrimary">#073F3D</item>
+        <item name="android:windowBackground">#F4F8F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:navigationBarColor">#F4F8F7</item>
+        <item name="android:statusBarColor">#F4F8F7</item>
+        <item name="android:textColorPrimary">#0F312E</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+    <style name="Copy">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">#435E5A</item>
+        <item name="android:lineSpacingExtra">3dp</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <style name="Option">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">#0F312E</item>
+    </style>
+    <style name="Action" parent="@android:style/Widget.Material.Light.Button.Borderless">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minWidth">52dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textColor">#006D5B</item>
+    </style>
+</resources>

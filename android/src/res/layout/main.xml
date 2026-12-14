@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <ScrollView android:id="@+id/setup" android:layout_width="match_parent" android:layout_height="match_parent">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:padding="24dp" android:orientation="vertical">
+            <ImageView android:layout_width="56dp" android:layout_height="56dp"
+                android:src="@drawable/icon" android:importantForAccessibility="no" />
+            <TextView style="@style/Copy" android:layout_marginTop="18dp"
+                android:text="GitHub 加速器" android:textStyle="bold" android:textColor="#073F3D" android:textSize="30sp" />
+            <TextView style="@style/Copy" android:layout_marginTop="6dp"
+                android:text="在应用内浏览仓库、下载 Release。不会接管系统 VPN，也不会修改 FlClash 配置。" />
+
+            <RadioGroup android:id="@+id/modes" android:layout_marginTop="24dp"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:background="@drawable/card" android:padding="16dp">
+                <RadioButton android:id="@+id/direct" style="@style/Option" android:checked="true"
+                    android:text="校园网直连优选" />
+                <TextView style="@style/Copy" android:paddingStart="32dp"
+                    android:text="查询多个 DNS 来源，按连接质量选择 GitHub 地址。" />
+                <View android:layout_width="match_parent" android:layout_height="1dp"
+                    android:layout_marginTop="16dp" android:layout_marginBottom="8dp" android:background="#DEE9E7" />
+                <RadioButton android:id="@+id/flclash" style="@style/Option" android:text="通过 FlClash 连接" />
+                <TextView style="@style/Copy" android:paddingStart="32dp"
+                    android:text="请先启动 FlClash，连接失败时不会自动切换到直连。" />
+                <EditText android:id="@+id/port" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_marginStart="32dp"
+                    android:layout_marginTop="8dp" android:minHeight="48dp" android:hint="混合端口"
+                    android:inputType="number" android:maxLength="5" android:imeOptions="actionDone"
+                    android:text="7890" android:visibility="gone" android:contentDescription="FlClash 混合端口" />
+            </RadioGroup>
+            <Button android:id="@+id/start" android:layout_marginTop="20dp" android:layout_width="match_parent"
+                android:layout_height="60dp" android:text="打开 GitHub" android:textSize="17sp"
+                android:textColor="#FFFFFF" android:textAllCaps="false" android:backgroundTint="#006D5B" />
+            <TextView android:id="@+id/status" style="@style/Copy" android:layout_marginTop="10dp"
+                android:accessibilityLiveRegion="polite" android:textColor="#883511" android:visibility="gone" />
+            <TextView style="@style/Copy" android:layout_marginTop="14dp"
+                android:text="开启系统 VPN 时，直连流量仍可能由 VPN 处理。Git 命令行用法见项目说明。" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout android:id="@+id/browser" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:orientation="vertical" android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical">
+            <Button android:id="@+id/stop" style="@style/Action" android:text="退出" />
+            <TextView android:id="@+id/host" style="@style/Copy" android:layout_width="0dp"
+                android:layout_weight="1" android:maxLines="2" android:ellipsize="middle" android:text="github.com" />
+            <Button android:id="@+id/go" style="@style/Action" android:text="转到" />
+            <Button android:id="@+id/home" style="@style/Action" android:text="首页" />
+            <Button android:id="@+id/reload" style="@style/Action" android:text="刷新" />
+        </LinearLayout>
+        <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent" android:layout_height="3dp" />
+        <FrameLayout android:id="@+id/page" android:layout_width="match_parent" android:layout_height="0dp"
+            android:layout_weight="1" />
+        <LinearLayout android:id="@+id/transfer" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical"
+            android:paddingStart="16dp" android:visibility="gone">
+            <TextView android:id="@+id/download" style="@style/Copy" android:layout_width="0dp"
+                android:layout_weight="1" android:ellipsize="middle" android:maxLines="2" />
+            <Button android:id="@+id/cancel" style="@style/Action" android:text="取消" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

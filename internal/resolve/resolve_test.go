@@ -1,0 +1,226 @@
+package resolve
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestPublic(t *testing.T) {
+	for _, s := range []string{
+		"0.0.0.0", "0.1.2.3", "10.0.0.1", "100.64.1.1", "127.0.0.1", "169.254.169.254",
+		"172.16.0.1", "192.0.0.1", "192.0.2.1", "192.168.0.1", "192.88.99.1", "198.18.0.1",
+		"198.19.255.255", "198.51.100.3", "203.0.113.1", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+		"::", "::1", "fc00::1", "fe80::1%eth0", "ff02::1", "::ffff:127.0.0.1", "::ffff:198.18.0.1",
+		"64:ff9b::7f00:1", "2001:db8::1", "2001::1", "2002:7f00:1::1", "3fff::1", "2606:50c0::1%eth0",
+	} {
+		if Public(netip.MustParseAddr(s)) {
+			t.Errorf("accepted %s", s)
+		}
+	}
+	if Public(netip.Addr{}) {
+		t.Error("accepted invalid address")
+	}
+	for _, s := range []string{"140.82.113.4", "::ffff:140.82.113.4", "2606:50c0:8000::154"} {
+		if !Public(netip.MustParseAddr(s)) {
+			t.Errorf("rejected %s", s)
+		}
+	}
+}
+
+func TestBootstrap(t *testing.T) {
+	tr := dnsClient.Transport.(*http.Transport)
+	if tr.Proxy != nil || (tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify) {
+		t.Fatal("DoH must use direct, certificate-verified HTTPS")
+	}
+	for host, pair := range providers {
+		v4, v6 := netip.MustParseAddr(pair[0]), netip.MustParseAddr(pair[1])
+		if !v4.Is4() || !v6.Is6() || !Public(v4) || !Public(v6) {
+			t.Fatalf("bad bootstrap addresses for %s", host)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := dialDNS(ctx, "tcp", net.JoinHostPort(host, "443")); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled bootstrap %s: %v", host, err)
+		}
+	}
+	for _, bad := range []string{"localhost:443", "dns.google:80", "dns.google"} {
+		if _, err := dialDNS(context.Background(), "tcp", bad); err == nil {
+			t.Errorf("allowed invalid resolver %s", bad)
+		}
+	}
+}
+
+const aReply = `{"Status":0,"Question":{"name":"GitHub.com.","type":1},"Answer":[
+	{"name":"other.com","type":1,"data":"1.2.3.4"},
+	{"name":"cdn.example.","type":1,"data":"140.82.113.4"},
+	{"name":"cdn.example.","type":1,"data":"::1"},
+	{"name":"GitHub.com.","type":5,"data":"cdn.example."}
+]}`
+const aaaaReply = `{"Status":0,"Question":[{"name":"github.com.","type":28}],"Answer":[
+	{"name":"github.com","type":28,"data":"2606:50c0:8000::154"},
+	{"name":"github.com","type":28,"data":"::ffff:1.2.3.4"},
+	{"name":"github.com","type":28,"data":"1.2.3.4"},
+	{"name":"github.com","type":28,"data":"invalid"}
+]}`
+
+func TestAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		typ  int
+		want string
+	}{
+		{aReply, 1, "[140.82.113.4]"},
+		{aaaaReply, 28, "[2606:50c0:8000::154]"},
+		{aReply, 28, "[]"},
+		{strings.Replace(aReply, "GitHub.com", "other.example", 1), 1, "[]"},
+		{strings.Replace(aReply, "cdn.example.", "github.com.", 2), 1, "[]"},
+		{strings.ReplaceAll(aReply, "cdn.example.", "github.com."), 1, "[]"},
+		{strings.Replace(aReply, `"Status":0`, `"Status":3`, 1), 1, "[]"},
+		{strings.Replace(aReply, `"Status":0`, `"Status":0,"TC":true`, 1), 1, "[]"},
+		{"{}", 1, "[]"},
+		{"<html>", 1, "[]"},
+	} {
+		if got := fmt.Sprint(answers([]byte(tc.body), "github.com", tc.typ)); got != tc.want {
+			t.Errorf("got %s, want %s for %s", got, tc.want, tc.body)
+		}
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestLookupMergesSources(t *testing.T) {
+	var calls atomic.Int32
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if req.URL.Scheme != "https" || req.URL.Query().Get("name") != "github.com" {
+			t.Errorf("bad request %v", req.URL)
+		}
+		payload := map[string]string{"A": aReply, "AAAA": aaaaReply}[req.URL.Query().Get("type")]
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
+	})}
+	system := func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		if network != "ip" || host != "github.com." {
+			t.Errorf("bad system lookup %s %s", network, host)
+		}
+		return []netip.Addr{
+			netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("140.82.113.3"), netip.MustParseAddr("::ffff:140.82.113.4"),
+		}, nil
+	}
+	got, err := lookup(context.Background(), "GitHub.com.", false, system, client)
+	if err != nil || calls.Load() != 0 || fmt.Sprint(got) != "[140.82.113.3 140.82.113.4]" {
+		t.Fatalf("system-only got %v, %v, %d requests", got, err, calls.Load())
+	}
+	got, err = lookup(context.Background(), "GitHub.com", true, system, client)
+	slices.SortFunc(got, netip.Addr.Compare)
+	if err != nil || calls.Load() != 4 || fmt.Sprint(got) != "[140.82.113.3 140.82.113.4 2606:50c0:8000::154]" {
+		t.Fatalf("merged got %v, %v, %d requests", got, err, calls.Load())
+	}
+}
+
+func TestLookupFailureAndLimit(t *testing.T) {
+	system := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("198.18.0.1")}, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(aReply))}, nil
+	})}
+	if ips, err := lookup(context.Background(), "github.com", true, system, client); err == nil || len(ips) != 0 {
+		t.Fatalf("expected failure, got %v, %v", ips, err)
+	}
+	system = func(context.Context, string, string) ([]netip.Addr, error) {
+		var ips []netip.Addr
+		for i := range 100 {
+			ips = append(ips, netip.AddrFrom4([4]byte{140, 82, 113, byte(i)}))
+		}
+		return ips, nil
+	}
+	if ips, err := lookup(context.Background(), "github.com", false, system, nil); err != nil || len(ips) != maxCandidates {
+		t.Fatalf("expected capped results, got %v, %v", ips, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := lookup(ctx, "github.com", false, system, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v after cancellation", err)
+	}
+}
+
+func TestBlockedResolverCanceled(t *testing.T) {
+	exited := make(chan struct{})
+	system := func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+		defer close(exited)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(aReply))}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if ips, err := lookup(ctx, "github.com", true, system, client); err != nil || len(ips) != 1 {
+		t.Fatalf("DoH fallback got %v, %v", ips, err)
+	}
+	select {
+	case <-exited:
+	case <-ctx.Done():
+		t.Fatal("stalled system lookup was not canceled")
+	}
+}
+
+func TestDelayedDoHIncludedDespiteLargeSystemReply(t *testing.T) {
+	system := func(context.Context, string, string) ([]netip.Addr, error) {
+		var ips []netip.Addr
+		for i := range 100 {
+			ips = append(ips, netip.AddrFrom4([4]byte{140, 82, 114, byte(i)}))
+		}
+		return ips, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		// A fast but unusable encrypted answer must not start the short timer.
+		payload := strings.Replace(aReply, "140.82.113.4", "198.18.0.1", 1)
+		if req.URL.Host == "dns.google" && req.URL.Query().Get("type") == "A" {
+			select {
+			case <-time.After(400 * time.Millisecond):
+				payload = aReply
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
+	})}
+	got, err := lookup(context.Background(), "github.com", true, system, client)
+	if err != nil || len(got) != maxCandidates || !slices.Contains(got, netip.MustParseAddr("140.82.113.4")) {
+		t.Fatalf("delayed encrypted address missing or incorrect cap: %v, %v", got, err)
+	}
+}
+
+func TestFastDoHShortensWaitForBlockedPeer(t *testing.T) {
+	system := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("140.82.113.4")}, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "dns.google" {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		// DoH confirming the system result should also count as a useful reply.
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(aReply))}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancel()
+	got, err := lookup(ctx, "github.com", true, system, client)
+	if err != nil || fmt.Sprint(got) != "[140.82.113.4]" {
+		t.Fatalf("expected a fast, deduplicated result: %v, %v", got, err)
+	}
+}
