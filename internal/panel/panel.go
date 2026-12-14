@@ -6,9 +6,11 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/rawfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/release"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 )
 
@@ -16,6 +18,8 @@ import (
 var page []byte
 
 type Status struct {
+	FetchPort    int      `json:"fetchPort,omitempty"`
+	PushPort     int      `json:"pushPort,omitempty"`
 	Generation   uint64   `json:"generation"`
 	Auto         bool     `json:"auto"`
 	Detail       string   `json:"detail"`
@@ -30,6 +34,7 @@ type Status struct {
 
 func Handler(addr string, status Status, router *route.Manager, proxy http.Handler) http.Handler {
 	checking := make(chan struct{}, 1)
+	downloads := release.New(router)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect || r.RequestURI == "/proxy.pac" {
 			proxy.ServeHTTP(w, r)
@@ -56,6 +61,17 @@ func Handler(addr string, status Status, router *route.Manager, proxy http.Handl
 			snapshot.Mode, snapshot.UpstreamPort, snapshot.Detail = s.Mode, s.Port, s.Detail
 			snapshot.DoH = status.DoH && s.Mode == "direct"
 			json.NewEncoder(w).Encode(snapshot)
+		case r.Method == "GET" && r.URL.Path == "/api/traffic":
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(router.Traffic())
+		case r.Method == "POST" && r.URL.Path == "/api/release":
+			if r.Header.Get("X-GA-Action") != "release" || r.Header.Get("Origin") != "http://"+addr {
+				http.Error(w, "local only", http.StatusForbidden)
+				return
+			}
+			downloads.Prepare(w, r)
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/download/"):
+			downloads.ServeFile(w, r)
 		case r.Method == "POST" && r.URL.Path == "/api/raw":
 			if r.Header.Get("X-GA-Action") != "raw" || r.Header.Get("Origin") != "http://"+addr {
 				http.Error(w, "local only", http.StatusForbidden)

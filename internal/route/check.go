@@ -154,7 +154,8 @@ func (r *Router) remember(host string, pool *checkPool, tested map[netip.AddrPor
 	}
 	now := time.Now()
 	next := &entry{
-		ready: make(chan struct{}), finished: make(chan struct{}),
+		fromCheck: true,
+		ready:     make(chan struct{}), finished: make(chan struct{}),
 		results: make(map[netip.AddrPort]rank.Result), expires: now.Add(3 * time.Minute),
 	}
 	if base != nil && base.err == nil && base.expires.After(now) {

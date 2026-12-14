@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 /** A fresh child per browser session, never attach to another app's loopback listener. */
@@ -27,18 +28,28 @@ final class LocalProxy extends Thread {
         this.listener = listener;
     }
 
+    private ProcessBuilder core(String... args) {
+        ProcessBuilder command = new ProcessBuilder(executable.getAbsolutePath());
+        Collections.addAll(command.command(), args);
+        Collections.addAll(command.command(), "-mode", port == 0 ? "direct" : "flclash");
+        if (port != 0) Collections.addAll(command.command(), "-flclash-port", Integer.toString(port));
+        // Android 14+ ships updated system roots in Conscrypt's APEX.
+        File roots = new File("/apex/com.android.conscrypt/cacerts");
+        command.environment().put("SSL_CERT_DIR", roots.canRead() && roots.isDirectory()
+                ? roots.getPath() : "/system/etc/security/cacerts");
+        return command;
+    }
+
+    ProcessBuilder transferCommand() {
+        // The attachment, including a possible signed URL, only crosses private pipes.
+        return core("transfer").redirectError(new File("/dev/null"));
+    }
+
     @Override public void run() {
         String message = "启动失败，请确认本机 17891 端口未被占用。";
         try {
-            ProcessBuilder command = new ProcessBuilder(executable.getAbsolutePath(), "serve", "-parent-stdin",
-                    "-port", "17891", "-mode", port == 0 ? "direct" : "flclash",
-                    "-flclash-port", Integer.toString(port == 0 ? 7890 : port))
-                    .redirectErrorStream(true);
-            // Android 14+ ships updated system roots in Conscrypt's APEX.
-            File roots = new File("/apex/com.android.conscrypt/cacerts");
-            command.environment().put("SSL_CERT_DIR", roots.canRead() && roots.isDirectory()
-                    ? roots.getPath() : "/system/etc/security/cacerts");
-            child = command.start();
+            child = core("serve", "-parent-stdin", "-port", "17891")
+                    .redirectErrorStream(true).start();
             if (stopping) return;
             try (BufferedReader output = new BufferedReader(
                     new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {

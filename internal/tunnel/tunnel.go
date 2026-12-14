@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -103,8 +104,14 @@ func Handler(dial func(context.Context, string) (net.Conn, error), pacAddr strin
 	})
 }
 
+// Reuse a larger buffer for bulk encrypted streams. A metered connection
+// must see every Read/Write, so avoid a TCPConn fast path that bypasses it.
+var buffers = sync.Pool{New: func() any { return new([128 << 10]byte) }}
+
 func copyStream(dst, src net.Conn) {
-	_, err := io.Copy(dst, src)
+	buf := buffers.Get().(*[128 << 10]byte)
+	_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, buf[:])
+	buffers.Put(buf)
 	cw, ok := dst.(interface{ CloseWrite() error })
 	if err != nil || !ok || cw.CloseWrite() != nil {
 		dst.Close()

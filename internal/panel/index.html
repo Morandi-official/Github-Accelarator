@@ -80,8 +80,8 @@ input::placeholder { color: #677586 }
 #open { background: #65e5c3; color: #092a30; font-size: 15px; height: 50px; padding: 0 22px; gap: 10px }
 #open:enabled:hover { background: #8df0d6 }
 #fileAction { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 15px; max-width: 693px }
-#raw { font-size: 13px; color: #99f8de; background: #194345; border: 1px solid #398474 }
-#raw:enabled:hover { background: #225853 }
+#fileAction button { font-size: 13px; color: #99f8de; background: #194345; border: 1px solid #398474 }
+#fileAction button:enabled:hover { background: #225853 }
 #fileAction p { display: block; flex: 1 1 220px; font-size: 13px; overflow-wrap: anywhere }
 #fileAction .bad { color: #ffc7bd }
 #warning:not(:empty), #alert:not(:empty) { margin-top: 12px; color: #ffc7bd; overflow-wrap: anywhere; max-width: 693px }
@@ -91,6 +91,16 @@ input::placeholder { color: #677586 }
   padding: 22px 25px; box-shadow: 0 2px 5px #21374504;
 }
 .panel p, footer { font-size: 13px; color: var(--muted) }
+#traffic {
+  display: grid; grid-template-columns: minmax(0, 1fr) 186px 186px; align-items: center;
+  gap: 12px 20px; padding-block: 16px; margin-top: 20px;
+}
+#traffic p { margin-top: 4px }
+.rate { border-left: 1px solid var(--line); padding-left: 24px; font-variant-numeric: tabular-nums }
+.rate div { display: flex; gap: 7px; align-items: center; color: var(--accent); font-size: 13px }
+.rate:last-child div { color: #276596 }
+.rate strong { color: var(--ink); font-size: 16px; font-weight: 600 }
+.rate small { color: var(--muted); font-size: 12px; margin-left: 23px }
 .panel .row { min-height: 38px; margin-bottom: 8px }
 .panel ul { list-style: none; margin: 12px 0 0; padding: 0 }
 #summary strong { display: block; color: var(--ink); margin-bottom: 2px; text-wrap: balance }
@@ -134,6 +144,8 @@ footer svg { margin-top: 2px }
   .art { right: -38px; opacity: .8 }
   .panel { padding: 19px }
   .grid { grid-template-columns: 1.1fr 1fr; gap: 16px }
+  #traffic { grid-template-columns: minmax(0, 1fr) 168px 168px; column-gap: 14px }
+  .rate { padding-left: 13px }
 }
 @media (max-width: 810px) {
   .grid { grid-template-columns: minmax(0, 1fr) }
@@ -141,6 +153,9 @@ footer svg { margin-top: 2px }
   .art { right: -60px; opacity: .58 }
   #address { display: none }
   main { padding-inline: 20px }
+  #traffic { grid-template-columns: 1fr 1fr }
+  #traffic > :first-child { grid-column: 1 / -1 }
+  .rate { border: 0; padding: 0 }
 }
 @media (max-width: 540px) {
   main { padding-inline: 13px }
@@ -155,11 +170,18 @@ footer svg { margin-top: 2px }
   .grid { gap: 13px; margin: 13px 0 }
   .field { flex: auto; padding-left: 10px; gap: 7px }
   .field input { padding-right: 6px }
-  #raw { width: 100%; min-height: 42px }
+  #fileAction button { width: 100%; min-height: 42px }
+  #traffic { margin-top: 13px; column-gap: 8px }
+  .rate div { flex-wrap: wrap; gap: 2px 5px }
+  .rate strong { font-size: 14px }
+  .rate small { margin-left: 0 }
   .panel { padding: 16px }
   #version { display: none }
   h2 { font-size: 16px }
   .mode { flex-wrap: wrap }
+}
+@media (max-width: 380px) {
+  .rate strong { flex-basis: 100%; font-size: 16px }
 }
 </style>
 </head>
@@ -167,6 +189,9 @@ footer svg { margin-top: 2px }
 <svg width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
     <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/>
+  </symbol>
+  <symbol id="save" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/>
   </symbol>
 </svg>
 <main>
@@ -227,7 +252,7 @@ footer svg { margin-top: 2px }
       <span id="mode">正在读取模式</span><span id="route"></span>
     </div>
     <h1 id="title">加速访问 GitHub</h1>
-    <p id="hint">粘贴仓库、文件或 Release 链接，留空打开 GitHub 首页。</p>
+    <p id="hint">粘贴仓库、文件或 Release 附件直链，留空打开 GitHub 首页。</p>
     <form id="visit" novalidate>
       <div class="field">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/></svg>
@@ -239,13 +264,41 @@ footer svg { margin-top: 2px }
     </form>
     <div id="fileAction" hidden>
       <button id="raw" type="button" aria-describedby="fileHint">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>
+        <svg width="16" height="16" aria-hidden="true"><use href="#save"/></svg>
         <span>通过 GitHub API 下载</span>
+      </button>
+      <button id="release" type="button" aria-describedby="fileHint" hidden>
+        <svg width="16" height="16" aria-hidden="true"><use href="#save"/></svg>
+        <span>加速下载</span>
       </button>
       <p id="fileHint" role="status"></p>
     </div>
     <p id="alert" role="alert"></p>
     <p id="warning" role="alert"></p>
+  </section>
+
+  <section class="panel" id="traffic" aria-labelledby="trafficTitle" hidden>
+    <div>
+      <h2 id="trafficTitle">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 19a10 10 0 1 1 18 0M12 14l5-6"/><circle cx="12" cy="14" r="1.5"/></svg>
+        实时传输
+      </h2>
+      <p>仅统计经过本地服务的流量，不含浏览器经系统代理直达 FlClash 的连接。</p>
+    </div>
+    <div class="rate">
+      <div>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12m-5-5 5 5 5-5"/></svg>
+        下行 <strong id="downBps">—</strong>
+      </div>
+      <small>本线路累计 <span id="downloaded">—</span></small>
+    </div>
+    <div class="rate">
+      <div>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14V2m-5 5 5-5 5 5"/></svg>
+        上行 <strong id="upBps">—</strong>
+      </div>
+      <small>本线路累计 <span id="uploaded">—</span></small>
+    </div>
   </section>
 
   <div class="grid">
@@ -407,20 +460,59 @@ function summarize(outcomes) {
       : '可稍后重新检测，比较各项成功次数。',
     tun: '请检查 TUN 连接和分流规则。'
   }[settings.mode] || '请检查上游代理及端口。';
-  summary.append(element('span', raw.state !== 'good' && api.state !== 'bad'
-    ? '粘贴 Raw 或 blob 链接，可尝试用 GitHub API 下载公开文件，不支持 Release 附件。'
-    : advice));
+  const fileTip = supportsTransfers()
+    ? '公开文件可粘贴 Raw 或 blob 链接，用 GitHub API 下载。Release 附件请粘贴下载直链，点击「加速下载」。'
+    : '粘贴 Raw 或 blob 链接，可尝试用 GitHub API 下载公开文件。此 API 不支持 Release 附件。';
+  summary.append(element('span', raw.state !== 'good' && api.state !== 'bad' ? fileTip : advice));
 }
 
 async function request(path, timeout, options, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(path, { ...options, signal: controller.signal, cache: 'no-store', redirect: 'error' });
-    if (!response.ok) throw new Error('服务返回 ' + response.status);
+    if (!response.ok) throw Object.assign(new Error('服务返回 ' + response.status), { status: response.status });
     return await response.json();
   } finally {
     clearTimeout(timer);
   }
+}
+
+const supportsTransfers = () => settings && !/^v?0\.[012](?:\.|$)/.test(settings.version);
+const trafficFields = ['downBps', 'upBps', 'downloaded', 'uploaded'];
+function formatBytes(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) {
+    bytes /= 1024;
+    i++;
+  }
+  return (bytes < 100 ? Math.round(bytes * 10) / 10 : Math.round(bytes)) + ' ' + units[i];
+}
+
+// Poll separately from route changes, including in manual mode. Never overlap
+// two reads or show an unavailable meter as a genuine idle connection.
+async function refreshTraffic() {
+  if (supportsTransfers()) {
+    const current = settings;
+    try {
+      const data = await request('/api/traffic', 3000, { credentials: 'omit' });
+      if (!trafficFields.every(key => Number.isFinite(data[key]) && data[key] >= 0)) throw new Error();
+      if (settings === current) {
+        for (const key of trafficFields) {
+          const text = formatBytes(data[key]) + (key.endsWith('Bps') ? '/s' : '');
+          if ($(key).textContent !== text) $(key).textContent = text;
+        }
+        $('traffic').hidden = false;
+      }
+    } catch (error) {
+      if (error.status === 404) {
+        $('traffic').hidden = true;
+        return;
+      }
+      for (const key of trafficFields) $(key).textContent = '—';
+    }
+  }
+  setTimeout(refreshTraffic, 1500);
 }
 
 $('check').addEventListener('click', async () => {
@@ -463,6 +555,7 @@ function targetURL() {
 }
 
 const fileNotice = '仅限公开仓库，单个文件最大 10 MiB。无需登录。';
+const releaseNotice = '仅限公开附件，不发送登录信息。大文件支持分段时会并行下载。';
 const byteLength = text => new TextEncoder().encode(text).length;
 const invalidPart = part => !part || part.trim() !== part || part.endsWith('.') ||
   byteLength(part) > 240 || /[\p{C}<>:"/\\|?*%#]/u.test(part);
@@ -480,12 +573,21 @@ function publicFile() {
     const [owner, repo, ...path] = match[2].split('/').map(decodeURIComponent);
     if (!/^[a-z\d][a-z\d-]{0,38}$/i.test(owner) || invalidPart(repo) ||
         !/^[a-z\d_.-]{1,100}$/i.test(repo)) return null;
-    if (match[1].toLowerCase() === 'github.com' && path.shift() !== 'blob') return null;
+    if (match[1].toLowerCase() === 'github.com') {
+      const type = path.shift();
+      if (type === 'releases' && supportsTransfers()) {
+        const [route, tag, name] = path;
+        if (path.length !== 3 || path.some(invalidPart) || invalidName(name) || name.startsWith('.')) return null;
+        if (route !== 'download' && !(route === 'latest' && tag === 'download')) return null;
+        return { action: 'release', url: input, name };
+      }
+      if (type !== 'blob') return null;
+    }
     if (path[0] === 'refs' && ['heads', 'tags'].includes(path[1])) path.splice(0, 2);
     if (path.length < 2 || path.some(invalidPart) || invalidName(path.at(-1))) return null;
     const ref = path[0];
     if (!/^[a-z\d_][a-z\d_.+-]{0,199}$/i.test(ref) || ref.includes('..') || ref.endsWith('.lock')) return null;
-    return input;
+    return { action: 'raw', url: input };
   } catch {
     return null;
   }
@@ -494,25 +596,45 @@ function publicFile() {
 function resetFile() {
   activeFile?.abort();
   activeFile = null;
-  $('fileAction').hidden = !publicFile();
+  const source = publicFile();
+  $('fileAction').hidden = !source;
+  $('raw').hidden = source?.action !== 'raw';
+  $('release').hidden = source?.action !== 'release';
   $('fileHint').className = '';
-  $('fileHint').textContent = fileNotice;
-  $('raw').disabled = false;
+  $('fileHint').textContent = source?.action === 'release' ? releaseNotice : fileNotice;
+  $('raw').disabled = $('release').disabled = false;
 }
 
-$('raw').addEventListener('click', async () => {
-  const url = publicFile();
-  if (!url || activeFile) return;
+// The local service reserves a one-use path. Let the browser stream the
+// attachment directly to disk instead of buffering it in the control page.
+function startRelease(source, { path, name, size, workers }) {
+  if (typeof path !== 'string' || !/^\/download\/[a-f0-9]{32}$/.test(path) || name !== source.name ||
+      !Number.isSafeInteger(size) || size < -1 || !Number.isSafeInteger(workers) || workers < 1) {
+    throw new Error('下载响应无效');
+  }
+  const link = document.createElement('a');
+  link.href = new URL(path, location.origin).href;
+  link.download = name;
+  link.click();
+  const mode = workers > 1 ? workers + ' 路并行' : '单路下载';
+  const info = size >= 0 ? formatBytes(size) + ' · ' + mode : mode;
+  $('fileHint').textContent = '已交给浏览器下载 ' + name + '（' + info + '）';
+}
+
+async function downloadFile(event) {
+  const source = publicFile();
+  if (!source || source.action !== event.currentTarget.id || activeFile) return;
+  const { action, url } = source;
   const controller = activeFile = new AbortController();
   const timer = setTimeout(() => controller.abort(), 75000);
   const hint = $('fileHint');
-  $('raw').disabled = true;
+  $(action).disabled = true;
   hint.className = '';
-  hint.textContent = '正在从 GitHub API 获取文件…';
+  hint.textContent = action === 'release' ? '正在连接 Release 附件，检查是否支持分段下载…' : '正在从 GitHub API 获取文件…';
   try {
-    const response = await fetch('/api/raw', {
+    const response = await fetch('/api/' + action, {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', 'X-GA-Action': 'raw' },
+      headers: { 'Content-Type': 'application/json', 'X-GA-Action': action },
       body: JSON.stringify({ url }), signal: controller.signal
     });
     if (!response.ok) {
@@ -521,6 +643,11 @@ $('raw').addEventListener('click', async () => {
         hint.className = 'bad';
         hint.textContent = reason || '文件获取失败，请检查链接。';
       }
+      return;
+    }
+    if (action === 'release') {
+      const ticket = await response.json();
+      if (activeFile === controller) startRelease(source, ticket);
       return;
     }
     const name = decodeURIComponent(response.headers.get('X-GA-Name') || '');
@@ -544,10 +671,12 @@ $('raw').addEventListener('click', async () => {
     clearTimeout(timer);
     if (activeFile === controller) {
       activeFile = null;
-      $('raw').disabled = false;
+      $(action).disabled = false;
     }
   }
-});
+}
+$('raw').addEventListener('click', downloadFile);
+$('release').addEventListener('click', downloadFile);
 
 // Only insert validated owner and repo names into shell commands. Never include
 // the supplied URL verbatim, query parameters, or a release filename.
@@ -622,11 +751,13 @@ function showRoute(config) {
   const changed = !settings || settings.generation !== config.generation || settings.mode !== mode || settings.port !== port ||
     settings.upstreamPort !== upstreamPort || settings.doh !== config.doh || settings.auto !== auto;
   if (changed) {
+    for (const key of trafficFields) $(key).textContent = '—';
     const prompt = settings ? '线路已切换，可重新检测当前连接。' : '检测当前线路能否连接 GitHub 的各项服务。';
     resetDiagnosis(blocked ? '线路恢复后即可检测。' : prompt, blocked);
   }
-  const refreshFile = !settings || (settings.mode === 'blocked') !== blocked;
+  const refreshFile = !settings || settings.version !== config.version || (settings.mode === 'blocked') !== blocked;
   settings = config;
+  if (!supportsTransfers()) $('traffic').hidden = true;
   if (refreshFile) resetFile();
   $('service').className = 'service good';
   $('state').textContent = '本地服务已启动';
@@ -673,6 +804,7 @@ function showRoute(config) {
 
 function offline() {
   settings = null;
+  $('traffic').hidden = true;
   resetFile();
   $('service').className = 'service bad';
   $('state').textContent = '服务不可用';
@@ -701,7 +833,7 @@ async function refresh() {
   if (!settings || settings.auto) setTimeout(refresh, 3000);
 }
 renderResults();
-refresh();
+refresh().then(refreshTraffic);
 </script>
 </body>
 </html>

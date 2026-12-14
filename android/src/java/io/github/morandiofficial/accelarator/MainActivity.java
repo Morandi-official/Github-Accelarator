@@ -219,7 +219,7 @@ public final class MainActivity extends Activity implements LocalProxy.Listener 
         if (session == null || active != null) return;
         transfer.setVisibility(View.VISIBLE);
         download.setText("正在连接…");
-        active = new AssetDownload(targets, getContentResolver(), url, name, agent,
+        active = new AssetDownload(session, targets, getContentResolver(), url, name, agent,
                 new AssetDownload.Listener() {
                     @Override public void progress(String message) {
                         runOnUiThread(() -> {

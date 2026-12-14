@@ -32,6 +32,7 @@ func (r *Router) dialDirect(ctx context.Context, host string) (net.Conn, error) 
 	defer cancel()
 	stop := context.AfterFunc(r.lifetime, cancel)
 	defer stop()
+	kind := purpose(ctx, host)
 	var exhausted *entry
 	for {
 		if err := ctx.Err(); err != nil {
@@ -52,7 +53,10 @@ func (r *Router) dialDirect(ctx context.Context, host string) (net.Conn, error) 
 		if err != nil {
 			return nil, err
 		}
-		c, err := r.connectVerified(ctx, e)
+		if kind != browsing {
+			r.prepareBulk(ctx, host, e)
+		}
+		c, err := r.connectVerified(ctx, host, kind, e)
 		if err == nil || ctx.Err() != nil {
 			return c, err
 		}
@@ -73,7 +77,7 @@ func (r *Router) dialDirect(ctx context.Context, host string) (net.Conn, error) 
 
 // Snapshot candidates and the notification channel under the same lock so a
 // newly available endpoint cannot be missed between checking and waiting.
-func (r *Router) nextVerified(e *entry, tried map[netip.AddrPort]bool) (netip.AddrPort, <-chan struct{}) {
+func (r *Router) nextVerified(host string, kind transfer, e *entry, tried map[netip.AddrPort]bool) (netip.AddrPort, <-chan struct{}) {
 	r.mu.Lock()
 	var rows []rank.Result
 	for addr, row := range e.results {
@@ -84,7 +88,7 @@ func (r *Router) nextVerified(e *entry, tried map[netip.AddrPort]bool) (netip.Ad
 	updated := e.updated
 	r.mu.Unlock()
 	if best := rank.Top(rows); len(best) > 0 {
-		return best[0].Endpoint, nil
+		return r.traffic.choose(host, kind, best, time.Now()), nil
 	}
 	return netip.AddrPort{}, updated
 }
@@ -109,7 +113,7 @@ func (r *Router) tryTCP(ctx context.Context, target netip.AddrPort, replies chan
 	}
 }
 
-func (r *Router) connectVerified(ctx context.Context, e *entry) (net.Conn, error) {
+func (r *Router) connectVerified(ctx context.Context, host string, kind transfer, e *entry) (net.Conn, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	replies := make(chan tcpResult)
@@ -122,7 +126,7 @@ func (r *Router) connectVerified(ctx context.Context, e *entry) (net.Conn, error
 		}
 		var updated <-chan struct{}
 		if active < 2 && len(tried) < 4 && stagger == nil {
-			target, notify := r.nextVerified(e, tried)
+			target, notify := r.nextVerified(host, kind, e, tried)
 			if target.IsValid() {
 				tried[target] = true
 				active++
@@ -160,4 +164,48 @@ func (r *Router) connectVerified(ctx context.Context, e *entry) (net.Conn, error
 			stagger = nil
 		}
 	}
+}
+
+// A successful dashboard check often seeds just one address. Discover
+// additional candidates once on demand without delaying the first transfer.
+func (r *Router) prepareBulk(ctx context.Context, host string, e *entry) {
+	r.mu.Lock()
+	if e.fromCheck && len(e.results) == 1 {
+		e.fromCheck = false
+		e.updated = make(chan struct{})
+		for addr := range e.results {
+			go r.discoverMore(host, e, addr.Addr())
+		}
+	}
+	var more <-chan struct{}
+	if e.bulkStarted && len(e.results) == 1 {
+		more = e.updated
+	}
+	e.bulkStarted = true
+	r.mu.Unlock()
+	if more != nil {
+		select {
+		case <-ctx.Done():
+		case <-more:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func (r *Router) discoverMore(host string, e *entry, existing netip.Addr) {
+	defer r.finishDiscovery(e)
+	ctx, cancel := context.WithTimeout(r.lifetime, 6*time.Second)
+	defer cancel()
+	ips, _ := r.lookup(ctx, host, r.doh)
+	var extra []netip.Addr
+	for _, ip := range candidates(ips) {
+		if ip != existing {
+			extra = append(extra, ip)
+		}
+		if len(extra) == 4 {
+			break
+		}
+	}
+	m := measurements{byAddress: make(map[netip.AddrPort]sample), failed: make(map[string]int), verified: true}
+	r.batch(ctx, host, e, &m, extra, 3500*time.Millisecond)
 }

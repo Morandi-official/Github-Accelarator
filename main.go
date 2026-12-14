@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,13 +22,15 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/launch"
 	"github.com/Morandi-official/Github-Accelarator/internal/panel"
 	"github.com/Morandi-official/Github-Accelarator/internal/rank"
+	"github.com/Morandi-official/Github-Accelarator/internal/release"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
+	"github.com/Morandi-official/Github-Accelarator/internal/save"
 	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
 )
 
 const app = "Github-Accelarator"
 
-var version = "0.2.2"
+var version = "0.3.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -56,6 +57,8 @@ ga open -mode flclash         经本机 FlClash 的 HTTP 混合端口
 ga open -mode warp            经已启用的 WARP SOCKS5 代理
 ga serve                      仅启动本机服务和 PAC
 ga git clone https://github.com/OWNER/REPO.git
+ga download URL               下载公开 Release 附件，支持安全断点续传
+ga download -j 4 -o FILE URL  指定并发数和输出文件
 ga git -port 17891 pull       使用已启动的本机服务
 ga check                      测试四个常用 GitHub 域名的 TLS 连接
 ga warp -csv result.csv       查看已有 WARP 测速结果的前十个端点
@@ -86,7 +89,7 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "warp":
 		return warp(args)
-	case "serve", "open", "check", "git":
+	case "serve", "open", "check", "git", "download", "transfer":
 	default:
 		usage()
 		return errors.New("未知命令")
@@ -103,6 +106,8 @@ func run(ctx context.Context, args []string) error {
 	var port int
 	var browser string
 	var parent bool
+	var output string
+	var workers int
 	switch cmd {
 	case "open":
 		flags.StringVar(&browser, "browser", "", "Edge 或 Chrome 可执行文件路径")
@@ -110,13 +115,19 @@ func run(ctx context.Context, args []string) error {
 	case "serve":
 		flags.IntVar(&port, "port", 17891, "本机监听端口")
 		flags.BoolVar(&parent, "parent-stdin", false, "标准输入结束时退出（供 Android 使用）")
+	case "download":
+		flags.StringVar(&output, "o", "", "目标文件路径，默认使用附件名，不覆盖已有文件")
+		flags.IntVar(&workers, "j", 4, "并发连接数（1 至 6）")
 	case "git":
 		flags.IntVar(&port, "port", 0, "连接已运行的加速器端口，默认仅为本次 Git 启动临时服务")
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if cmd != "git" && flags.NArg() != 0 {
+	if cmd == "download" && (workers < 1 || workers > 6 || flags.NArg() != 1) {
+		return errors.New("用法 ga download [-j 1至6] [-o 文件名] 公开Release附件直链")
+	}
+	if cmd != "git" && cmd != "download" && flags.NArg() != 0 {
 		return errors.New("命令参数过多，请查看 -h")
 	}
 	if cmd == "git" && flags.NArg() == 0 {
@@ -139,11 +150,28 @@ func run(ctx context.Context, args []string) error {
 		if flags.NFlag() > 1 {
 			return errors.New("连接已有服务时由服务决定线路，只需指定 -port")
 		}
-		base := "http://127.0.0.1:" + strconv.Itoa(port)
-		if !running(base, port) {
-			return fmt.Errorf("未找到正在运行的 %s 服务，请检查端口或省略 -port", app)
+		base, err := sharedGitProxy(port, flags.Args())
+		if err != nil {
+			return err
 		}
 		return launch.Git(ctx, base, tunnel.Hosts(), flags.Args())
+	}
+	if cmd == "download" || cmd == "transfer" {
+		router := route.Manage(*mode, upstream, 0, *doh)
+		defer router.Close()
+		if cmd == "transfer" {
+			return release.Stream(ctx, router, os.Stdin, os.Stdout)
+		}
+		name, err := release.Public(flags.Arg(0))
+		if err != nil {
+			return err
+		}
+		if output == "" {
+			output = name
+		}
+		client := release.Client(router)
+		defer client.CloseIdleConnections()
+		return save.Download(ctx, client, flags.Arg(0), output, workers, os.Stderr)
 	}
 	if cmd == "check" {
 		manager := route.Manage(*mode, upstream, 0, *doh)
@@ -190,7 +218,17 @@ func run(ctx context.Context, args []string) error {
 	defer router.Close()
 	auto := *mode == "auto"
 	status := panel.Status{App: app, Version: version, Auto: auto, Port: port, Hosts: tunnel.Hosts(), DoH: *doh}
-	proxy := tunnel.Handler(router.Dial, addr)
+	dial := router.Dial
+	if cmd == "git" {
+		dial = gitDial(router, operation(flags.Args()))
+	} else if !parent {
+		fetch, stopFetch := gitListener(router, fetching)
+		defer stopFetch()
+		push, stopPush := gitListener(router, pushing)
+		defer stopPush()
+		status.FetchPort, status.PushPort = fetch, push
+	}
+	proxy := tunnel.Handler(dial, addr)
 	if auto && cmd == "open" {
 		listener = tunnel.WithTLS(listener, router.Dial)
 	}
@@ -253,17 +291,6 @@ func monitorRoute(parent context.Context, m *route.Manager) func() {
 		}
 	}()
 	return func() { cancel(); <-done }
-}
-
-func running(base string, port int) bool {
-	client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Get(base + "/api/status")
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	var st panel.Status
-	return resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&st) == nil && st.App == app && st.Port == port
 }
 
 func warp(args []string) error {

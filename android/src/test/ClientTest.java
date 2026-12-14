@@ -34,6 +34,7 @@ public final class ClientTest {
             if (name.equals(Targets.safeFilename(name))) throw new AssertionError(name);
         }
         System.out.println("PASS GitHub URL and download filename filtering");
+        TransferTest.run(targets);
         checkProcess(0);
         checkProcess(7890);
     }

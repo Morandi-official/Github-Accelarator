@@ -15,6 +15,8 @@ func TestCLIArguments(t *testing.T) {
 		{"open", "-mode", "warp", "-warp-port", "17891"},
 		{"serve", "-mode", "invalid"},
 		{"git", "-mode", "flclash", "-port", "17891", "status"},
+		{"download"}, {"download", "-j", "7", "https://github.com/o/r/releases/download/v1/a.zip"},
+		{"download", "https://github.com/o/r/blob/main/file"},
 		{"git"}, {"git", "-port", "65536", "clone"}, {"check", "-mode", "warp", "-warp-port", "0"},
 		{"serve", "-port", "-2"}, {"check", "unexpected"},
 	} {
@@ -34,6 +36,12 @@ func TestPanelOriginAndScope(t *testing.T) {
 	}{
 		{"GET", addr, "/", "", 200},
 		{"GET", addr, "/api/status", "", 200},
+		{"GET", addr, "/api/traffic", "", 200},
+		{"GET", "malicious.example", "/api/traffic", "", 403},
+		{"GET", addr, "/api/release", "", 404},
+		{"POST", addr, "/api/release", "http://other.example", 403},
+		{"POST", addr, "/api/release", "http://" + addr, 403},
+		{"GET", addr, "/download/unknown", "", 404},
 		{"GET", "other.domain", "/api/status", "", 403},
 		{"POST", addr, "/api/check", "http://unrelated.example", 403},
 		{"POST", addr, "/api/check", "", 403},

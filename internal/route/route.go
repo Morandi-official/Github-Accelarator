@@ -24,6 +24,7 @@ type Router struct {
 	port       int
 	doh        bool
 
+	traffic traffic
 	mu      sync.Mutex
 	cache   map[string]*entry
 	slots   chan struct{}
@@ -34,14 +35,15 @@ type Router struct {
 }
 
 type entry struct {
-	attempted int
-	detail    string
-	finished  chan struct{}
-	ready     chan struct{}
-	updated   chan struct{} // closed and replaced under mu on discovery; nil once the list is final
-	expires   time.Time
-	results   map[netip.AddrPort]rank.Result
-	err       error
+	fromCheck, bulkStarted bool
+	attempted              int
+	detail                 string
+	finished               chan struct{}
+	ready                  chan struct{}
+	updated                chan struct{} // closed and replaced under mu on discovery; nil once the list is final
+	expires                time.Time
+	results                map[netip.AddrPort]rank.Result
+	err                    error
 }
 
 func New(mode string, port int, doh bool) *Router {

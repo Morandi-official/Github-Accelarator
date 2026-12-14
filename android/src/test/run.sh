@@ -7,7 +7,7 @@ build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
 src=android/src/java/io/github/morandiofficial/accelarator
 javac --release 8 -Xlint:-options -encoding UTF-8 -d "$build" \
-    "$src"/{Targets,LocalProxy}.java android/src/test/ClientTest.java
+    "$src"/{Targets,LocalProxy,ReleaseTransfer}.java android/src/test/{ClientTest,TransferTest}.java
 go build -o "$build/libga.so" .
 cd "$build"
 java io.github.morandiofficial.accelarator.ClientTest

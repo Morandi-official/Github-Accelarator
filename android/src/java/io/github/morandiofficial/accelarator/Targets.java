@@ -1,6 +1,7 @@
 package io.github.morandiofficial.accelarator;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
@@ -27,10 +28,42 @@ final class Targets {
         }
     }
 
+    /** Signed links and ordinary public Release paths only. The Go side validates again. */
+    boolean canAccelerate(String url) {
+        if (url == null || url.length() > 16384 || url.getBytes(StandardCharsets.UTF_8).length > 16384
+                || !allows(url)) return false;
+        URI uri = URI.create(url);
+        String path = uri.getPath();
+        if (uri.getRawFragment() != null || !uri.getRawAuthority().equalsIgnoreCase(uri.getHost())
+                || path == null || path.contains("\\") || path.contains("%") || path.contains("#")
+                || uri.getRawPath().toLowerCase(Locale.ROOT).contains("%2f")) return false;
+        String[] parts = path.split("/", 8);
+        if (parts.length != 4 && parts.length != 7) return false;
+        for (int i = 1; i < parts.length; i++) {
+            if (parts[i].isEmpty() || ".".equals(parts[i]) || "..".equals(parts[i])
+                    || !parts[i].equals(safeFilename(parts[i]))) return false;
+        }
+        String query = uri.getRawQuery();
+        if ("release-assets.githubusercontent.com".equalsIgnoreCase(uri.getHost())) {
+            if (parts.length != 4 || !"github-production-release-asset".equals(parts[1])
+                    || query == null) return false;
+            for (String pair : query.split("&")) {
+                if (pair.startsWith("sig=") && pair.length() > 4) return true;
+            }
+            return false;
+        }
+        return "github.com".equalsIgnoreCase(uri.getHost()) && query == null && parts.length == 7
+                && url.getBytes(StandardCharsets.UTF_8).length <= 4096
+                && parts[1].matches("[a-zA-Z0-9][a-zA-Z0-9-]{0,38}") && parts[2].matches("[a-zA-Z0-9_.-]{1,100}")
+                && "releases".equals(parts[3]) && ("download".equals(parts[4])
+                || ("latest".equals(parts[4]) && "download".equals(parts[5])))
+                && !parts[6].matches("(?i)(con|prn|aux|nul|conin[$]|conout[$]|com[0-9¹²³]|lpt[0-9¹²³])(\\..*)?");
+    }
+
     static String safeFilename(String guessed) {
         String name = guessed.replaceAll("[\\p{C}/\\\\:*?\"<>|]", "_").trim();
         if (name.isEmpty() || name.startsWith(".") || name.endsWith(".")
-                || name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 220) {
+                || name.getBytes(StandardCharsets.UTF_8).length > 220) {
             return "github-download.bin";
         }
         return name;
