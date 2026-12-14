@@ -1,0 +1,122 @@
+name: Attach verified v0.3.1 packages
+on:
+  push:
+    branches: [packages/v0.3.1]
+    paths: [.github/workflows/attach.yml]
+permissions:
+  contents: write
+jobs:
+  attach:
+    if: github.repository == 'Morandi-official/Github-Accelarator' && github.actor == 'Morandi-official'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify files and attach to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach --quiet FETCH_HEAD
+          echo '6b04d79337dd2a351caf17d69c4f9d731839e2703352f957a17f15f31211c046  SHA256SUMS.txt' | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/481334641" --jq '[.draft, .tag_name, .author.login] | @tsv')
+          [[ "$draft" == $'true\tv0.3.1\tMorandi-official' ]]
+          while read -r hash name; do
+            gh release upload v0.3.1 "$name" --repo "$GITHUB_REPOSITORY"
+          done < SHA256SUMS.txt
+          gh release upload v0.3.1 SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+  windows:
+    if: github.repository == 'Morandi-official/Github-Accelarator' && github.actor == 'Morandi-official'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test direct HTTPS, Git, Release, Raw and public file API
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "Github-Accelarator-v0.3.1-windows-amd64.zip"
+          $expected = '0e4f9560f88dadbe2f9c0d3b9e56fa69c9b0d71f1870a3da202783e8532d4f85'
+          if ((Get-FileHash $zip).Hash -ne $expected) { throw 'Zip hash mismatch' }
+          Expand-Archive -Path $zip -DestinationPath win
+          $exe = (Resolve-Path .\win\ga.exe).Path
+          & $exe version
+          if (@(Get-ChildItem .\win -Recurse -Filter *.cmd).Count -ne 0) { throw 'Unexpected manual launcher' }
+          & $exe git ls-remote https://github.com/Morandi-official/Github-Accelarator.git HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Git failed' }
+          $base = 'http://127.0.0.1:17891'
+          $p = Start-Process -NoNewWindow -FilePath $exe -PassThru
+          try {
+            Start-Sleep 3
+            if ($p.HasExited) { throw 'Default startup failed' }
+            $state = Invoke-RestMethod "$base/api/status" -NoProxy
+            if (!$state.auto -or $state.mode -ne "direct" -or $state.version -ne "0.3.1") { throw 'Automatic direct mode not selected' }
+            Write-Output 'PASS default launch ga.exe in automatic direct mode'
+            $headers = @{Origin=$base; 'X-GA-Action'='check'}
+            $success = 0
+            foreach ($round in 1..3) {
+              $rows = Invoke-RestMethod -NoProxy -Method Post -Headers $headers -Uri "$base/api/check" -TimeoutSec 35
+              if ($rows.Count -ne 4) { throw 'Missing diagnostic rows' }
+              foreach ($row in $rows) {
+                Write-Output ("Round {0} {1} {2}/{3} median {4}ms {5}" -f $round,$row.host,$row.successes,$row.samples,$row.ms,$row.detail)
+                if ($row.planned -ne 3 -or $row.samples -ne 3 -or $row.successes -eq 0) { throw 'No connection or incomplete check' }
+                if ($row.attempts.Count -ne $row.samples) { throw 'Missing direct diagnostic samples' }
+                foreach ($sample in $row.attempts) {
+                  if (!$sample.endpoint -or $null -eq $sample.tcpMs -or $null -eq $sample.tlsMs) { throw 'Missing diagnostic details' }
+                }
+                $success += $row.successes
+              }
+            }
+            Write-Output "Successful TLS samples $success out of 36"
+            curl.exe -fsSI --noproxy '*' --connect-to github.com:443:127.0.0.1:17891 --max-time 45 https://github.com/ -o NUL
+            if ($LASTEXITCODE -ne 0) { throw 'Auto TLS relay for homepage failed' }
+            Write-Output 'PASS HTTPS homepage using mapped browser route'
+            $repo = "Morandi-official/Github-Accelarator"
+            curl.exe -fsS --noproxy '*' --connect-to github.com:443:127.0.0.1:17891 --max-time 45 "https://github.com/$repo" -o repo.html
+            if ($LASTEXITCODE -ne 0 -or !(Select-String -SimpleMatch -Path repo.html -Pattern $repo -Quiet)) {throw 'Repo page failed'}
+            curl.exe -fsS --noproxy '*' --connect-to api.github.com:443:127.0.0.1:17891 --max-time 45 "https://api.github.com/repos/$repo" -o repo.json
+            if ($LASTEXITCODE -ne 0 -or (Get-Content repo.json -Raw | ConvertFrom-Json).full_name -ne $repo) {throw 'Repo API failed'}
+            Write-Output 'PASS mapped repository page and repository API, per-sample detail'
+            curl.exe -fsS --proxy $base --max-time 60 "https://raw.githubusercontent.com/$repo/$env:GITHUB_SHA/$zip" -o backup.zip
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash backup.zip).Hash -ne $expected) {throw 'Raw package mismatch'}
+            Write-Output 'PASS Raw backup package SHA256'
+            $url = "https://raw.githubusercontent.com/$repo/v0.2.0/README.md"
+            curl.exe -fsS --proxy $base --max-time 45 $url -o original.txt
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash original.txt).Hash -ne 'c37ae9b74c3c101f9fbc99dc1847ec74c302e2f6dc3b436e9a2156c254ffd465') { throw 'Raw file mismatch' }
+            Write-Output 'PASS Raw file SHA256'
+            curl.exe -fsSL --proto-redir '=https' --proxy $base --max-time 60 "https://github.com/$repo/releases/download/v0.2.0/SHA256SUMS.txt" -o asset.txt
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash asset.txt).Hash -ne '1306da77f86e13426387f57f6503edbb7ca3216613bd4012fdaf3f61a68d8981') { throw 'Release asset mismatch' }
+            Write-Output 'PASS Release asset SHA256'
+            $headers = @{Origin=$base; 'X-GA-Action'='raw'}
+            $body = @{url=$url} | ConvertTo-Json -Compress
+            Invoke-WebRequest -NoProxy -Method Post -Headers $headers -ContentType application/json -Uri "$base/api/raw" -Body $body -OutFile api.txt
+            if ((Get-FileHash api.txt).Hash -ne (Get-FileHash original.txt).Hash) { throw 'API file mismatch' }
+            Write-Output 'PASS API matches Raw'
+            curl.exe -fsS --proxy $base --max-time 60 -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/$repo/contents/$($zip)?ref=packages%2Fv0.3.1" -o downloaded.zip
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash downloaded.zip).Hash -ne $expected) { throw 'Package from GitHub API mismatch' }
+            Write-Output 'PASS API package SHA256'
+            $asset = "https://github.com/$repo/releases/download/v0.2.2/Github-Accelarator-v0.2.2-android-arm64.apk"
+            $apkHash = '92197171a8178a23e7e4da0f9a69ca49b6019a20b6ff9d7576a9dbe6b1d69363'
+            $params = @{Origin=$base; 'X-GA-Action'='release'}
+            $meta = Invoke-RestMethod -NoProxy -Method Post -Headers $params -ContentType application/json -Uri "$base/api/release" -Body (@{url=$asset}|ConvertTo-Json -Compress) -TimeoutSec 80
+            if ($meta.workers -lt 2 -or $meta.size -ne 7922663) { throw 'Did not use parallel download' }
+            Invoke-WebRequest -NoProxy -Uri "$base$($meta.path)" -OutFile panel.apk -TimeoutSec 90
+            if ((Get-FileHash panel.apk).Hash -ne $apkHash) { throw 'Bad panel asset' }
+            Write-Output "PASS parallel release $($meta.workers) streams, SHA256"
+            & $exe download -j 4 -o cli.apk $asset
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash cli.apk).Hash -ne $apkHash) { throw 'Bad CLI asset' }
+            if (!$state.fetchPort -or !$state.pushPort -or $state.fetchPort -eq $state.pushPort) { throw 'Missing Git ports' }
+            & $exe git -port 17891 clone --depth=1 https://github.com/Morandi-official/Github-Accelarator.git cloned
+            if ($LASTEXITCODE -ne 0) { throw 'Git clone failed' }
+            $rates=Invoke-RestMethod "$base/api/traffic" -NoProxy
+            if ($rates.downloaded -lt 7922663 -or $rates.uploaded -le 0) {throw 'Missing counters'}
+            Write-Output 'PASS CLI release, Git clone, traffic counters'
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
