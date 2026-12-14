@@ -1,0 +1,3 @@
+6f30755193df706ee1cc9a1a6eb2fa457ccec899d5b2787cbbd68cc39dae4824  Github-Accelarator-v0.3.0-android-arm64-termux.zip
+906cda833d7ea3bbd2561bbddeed0c8ba1af3fa6ce0146245a331ce31eebfd21  Github-Accelarator-v0.3.0-windows-amd64.zip
+500c15f9baec5f0e36e1f3ee1dcf6912e9e0d95febb68ae355a4b09710575d69  Github-Accelarator-v0.3.0-android-arm64.apk
