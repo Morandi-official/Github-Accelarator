@@ -14,14 +14,14 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 cp README.md NOTICE.md LICENSE "$stage"
 mkdir "$stage/docs"
-cp docs/dashboard.png "$stage/docs/"
+cp docs/dashboard.png docs/bootstrap.md "$stage/docs/"
 cp "$(go env GOROOT)/LICENSE" "$stage/Go-LICENSE.txt"
 printf 'https://github.com/Morandi-official/Github-Accelarator/tree/v%s\n' "$version" > "$stage/SOURCE.txt"
 for target in windows-amd64 android-arm64; do
     os=${target%-*}
     arch=${target#*-}
     exe=ga
-    files=(LICENSE Go-LICENSE.txt NOTICE.md README.md SOURCE.txt docs/dashboard.png)
+    files=(LICENSE Go-LICENSE.txt NOTICE.md README.md SOURCE.txt docs/dashboard.png docs/bootstrap.md)
     if [[ $os == windows ]]; then
         exe=ga.exe
     fi

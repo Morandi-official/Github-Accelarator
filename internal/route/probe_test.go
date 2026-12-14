@@ -15,6 +15,8 @@ import (
 )
 
 func TestRetryVerifiedOnly(t *testing.T) {
+	// Keep the exact probe count independent of expiring DNS snapshots.
+	const target = "gist.github.com"
 	a, b := netip.MustParseAddr("140.82.112.3"), netip.MustParseAddr("140.82.112.4")
 	r := New("direct", 0, true)
 	r.lookup = func(context.Context, string, bool) ([]netip.Addr, error) {
@@ -22,7 +24,7 @@ func TestRetryVerifiedOnly(t *testing.T) {
 	}
 	var retries atomic.Int32
 	r.retry = func(_ context.Context, host string, doh bool) ([]netip.Addr, error) {
-		if host != "api.github.com" || !doh {
+		if host != target || !doh {
 			t.Error(host, doh)
 		}
 		retries.Add(1)
@@ -31,7 +33,7 @@ func TestRetryVerifiedOnly(t *testing.T) {
 	var attempts atomic.Int32
 	r.probe = func(ctx context.Context, host string, addr netip.AddrPort) error {
 		deadline, ok := ctx.Deadline()
-		if !ok || host != "api.github.com" || addr.Port() != 443 {
+		if !ok || host != target || addr.Port() != 443 {
 			t.Error(host, addr)
 		}
 		if attempts.Add(1) == 1 {
@@ -52,12 +54,12 @@ func TestRetryVerifiedOnly(t *testing.T) {
 		}
 		return pipe(), nil
 	}
-	c, err := r.Dial(context.Background(), "api.github.com")
+	c, err := r.Dial(context.Background(), target)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
-	<-r.cache["api.github.com"].finished
+	<-r.cache[target].finished
 	if retries.Load() != 1 || attempts.Load() != 3 {
 		t.Fatal(retries.Load(), attempts.Load())
 	}
@@ -122,9 +124,30 @@ func TestCertificateAndNetworkDetails(t *testing.T) {
 
 func TestScopedExpiringFallback(t *testing.T) {
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	raw, release := "raw.githubusercontent.com", "release-assets.githubusercontent.com"
-	if len(bootstrap(raw, now)) != 8 || len(bootstrap(release, now)) != 4 || len(bootstrap("github.com", now)) != 3 || len(bootstrap("api.github.com", now)) != 0 || len(bootstrap(raw, now.AddDate(0, 3, 0))) != 0 || len(bootstrap(raw, now.AddDate(0, 0, -2))) != 0 {
-		t.Fatal("fallback scope or expiry")
+	for host, count := range map[string]int{
+		"github.com": 6, "api.github.com": 5,
+		"raw.githubusercontent.com": 8, "release-assets.githubusercontent.com": 4,
+		"gist.github.com": 0, "example.org": 0, "github.com.example.org": 0,
+	} {
+		ips := bootstrap(host, now)
+		if len(ips) != count || !slices.Equal(candidates(ips), ips) {
+			t.Errorf("unexpected, duplicate or non-public candidates for %s: %v", host, ips)
+		}
+		if len(bootstrap(host, now.AddDate(0, 3, 0))) != 0 || len(bootstrap(host, now.AddDate(0, 0, -2))) != 0 {
+			t.Errorf("out-of-date candidates for %s", host)
+		}
+	}
+	// A campus resolver may return only one address for each host.
+	// Keep independent alternatives even when that answer is repeated.
+	web, api := bootstrap("github.com", now), bootstrap("api.github.com", now)
+	for _, addr := range web {
+		if slices.Contains(api, addr) {
+			t.Errorf("web and API responses conflated: %s", addr)
+		}
+	}
+	only := netip.MustParseAddr("20.205.243.168")
+	if got := candidates([]netip.Addr{only, only}, api); len(got) < 3 || got[0] != only || got[1] == only {
+		t.Errorf("missing API alternatives: %v", got)
 	}
 	a := netip.MustParseAddr("185.199.108.133")
 	b := netip.MustParseAddr("185.199.109.133")

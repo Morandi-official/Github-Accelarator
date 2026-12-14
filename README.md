@@ -27,7 +27,7 @@
 在 GitHub 发布页的 **Assets** 下右键点击具体的安装包或压缩包，复制链接地址。回到本地面板粘贴，点 **加速下载**。可试用下面的链接。
 
 ```text
-https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.3.0/Github-Accelarator-v0.3.0-windows-amd64.zip
+https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.3.1/Github-Accelarator-v0.3.1-windows-amd64.zip
 ```
 
 - 支持公开附件的 `/releases/download/标签/文件` 和 `/releases/latest/download/文件` 链接。请去掉参数和锚点。发布说明页、Source code、私有附件和临时签名网址请通过原网页访问。在 GitHub 网页里直接点击下载仍由浏览器处理。
@@ -37,25 +37,27 @@ https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.3.0/
 如需断点续传，Windows 在解压目录用 PowerShell 运行下面的命令。Termux 可将 `.\ga.exe` 换成 `"$HOME/ga/ga"`。
 
 ```powershell
-.\ga.exe download -j 4 -o GA.zip https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.3.0/Github-Accelarator-v0.3.0-windows-amd64.zip
+.\ga.exe download -j 4 -o GA.zip https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.3.1/Github-Accelarator-v0.3.1-windows-amd64.zip
 ```
 
 `-j` 可选 1 至 6，默认 4。若共享网络出现卡顿，可降到 2 或 1。支持续传时，按一次 Ctrl+C 等待退出，或遇到可恢复的中断，程序会保留已顺序写入的部分（如 `GA.zip.ga.part`）。再次运行相同命令会校验来源、已有内容的 SHA-256、文件大小和 ETag，核对成功后继续。请在保留断点文件的同时预留一个完整文件的磁盘空间。不会覆盖同名成品。强制结束进程、浏览器或 APK 退出后不保证续传。
 
 ### 校园网直连排查
 
+**首页 0/3，Raw 和 Release 3/3 时**，仓库网页和 HTTPS Git 仍可能无法使用。Release 测的是附件服务器。普通下载链接先到 `github.com` 获取跳转地址，这一步也可能失败。如果只是升级本软件，可在原浏览器使用 [Windows x64 的 Raw 备用链接](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.3.1/Github-Accelarator-v0.3.1-windows-amd64.zip) 或 [Android APK 的 Raw 备用链接](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.3.1/Github-Accelarator-v0.3.1-android-arm64.apk)。下载后请对照发布页核对 SHA-256。
+
 - **确认线路**　看到「自动 · 直连优选」即可直接使用校园网。无需启动 FlClash，也无需指定端口。若使用 TUN 或其他 VPN，实际出口仍由系统路由决定。
-- **读懂检测结果**　直连每个域名依次建立 3 次独立的 TCP 和 TLS 连接，单次最多 6.5 秒。绿色 3/3 表示本轮全部通过，橙色 1/3 或 2/3 表示有波动，红色 0/3 表示本轮都失败。提前结束会注明实际测试次数。中位数仅统计成功样本的 TCP 和 TLS 总耗时，选址时间另列。代理和 TUN 模式每项检测一次。
-- **只有首页失败**　首页和 Git 对应的 `github.com` 与 API、Raw、Release 下载域名互相独立。若当前地址连接失败，程序会尝试其他地址。已验证地址全都无法再次建立 TCP 连接时，同一批请求共享一轮重新选址，无需手动重启。已开始传输的请求不会重放。
+- **读懂检测结果**　直连对每个域名依次进行 3 次独立的 TCP 和 TLS 连接尝试，单次最多 6.5 秒。绿色 3/3 表示本轮全部通过，橙色 1/3 或 2/3 表示有波动，红色 0/3 表示本轮都失败。提前结束会注明实际测试次数。中位数仅统计成功样本的 TCP 和 TLS 总耗时，选址时间另列。展开 **连接明细** 可查看每次的目标地址、TCP 和 TLS 耗时及失败阶段。**复制诊断** 只将本次检测记录、版本和线路模式复制到剪贴板，不会附带粘贴的链接、凭据或本机代理信息。代理和 TUN 模式每项检测一次。
+- **只有首页失败**　首页和 Git 对应的 `github.com` 与 API、Raw、Release 下载域名互相独立。若当前地址连接失败，程序会尝试其他地址。已验证地址全都无法再次建立 TCP 连接时，同一批请求共享一轮重新选址，无需手动重启。已开始传输的请求不会重放。首页和 API 近期失败的地址会在 45 秒内降级，只有一个地址时仍会尝试。
 - **Edge 顶部出现一长串 MAP**　这是自动模式给专用浏览器设置的 GitHub 域名映射。面板由本机程序独立检测，顶部提示无法说明哪条线路出错。固定直连模式不传入这组参数。
 - **只有首页和 API 能连接**　粘贴公开仓库的 Raw 链接或带 `/blob/` 的文件链接，点 **通过 GitHub API 下载**。程序向 GitHub 官方 API 匿名请求目录和文件，核对文件大小及 Git 对象 ID。单文件上限 10 MiB，受匿名访问额度限制。请去掉链接参数和锚点，分支或标签名不能含斜杠。此方式不支持私有仓库、HTML 页面、符号链接、LFS 指针或 Release 附件。
 - **Release 下载失败**　普通 Release 附件仍需 GitHub 下载域名可达。点击 **重新检测** 会立即重试上轮失败的域名。查看分项中的 TCP 超时、TLS 中断或证书验证失败。若证书异常，请核对系统时间和校园网认证状态，保留证书校验。
 
-如果连本项目的 Release 附件也无法下载，已安装 Git 的用户可直接从本仓库的 [v0.3.0 安装包分支](https://github.com/Morandi-official/Github-Accelarator/tree/packages/v0.3.0) 获取相同文件。在 PowerShell 中运行以下命令，并核对 [发布页](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.0) 上的 Windows ZIP 校验值。
+如果连本项目的 Release 附件也无法下载，已安装 Git 的用户可直接从本仓库的 [v0.3.1 安装包分支](https://github.com/Morandi-official/Github-Accelarator/tree/packages/v0.3.1) 获取相同文件。在 PowerShell 中运行以下命令，并核对 [发布页](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1) 上的 Windows ZIP 校验值。
 
 ```powershell
-git clone --depth 1 --single-branch --branch packages/v0.3.0 https://github.com/Morandi-official/Github-Accelarator.git GA-0.3.0
-Get-FileHash .\GA-0.3.0\*windows-amd64.zip -Algorithm SHA256
+git clone --depth 1 --single-branch --branch packages/v0.3.1 https://github.com/Morandi-official/Github-Accelarator.git GA-0.3.1
+Get-FileHash .\GA-0.3.1\*windows-amd64.zip -Algorithm SHA256
 ```
 
 <a id="flclash"></a>
@@ -127,7 +129,7 @@ Get-FileHash .\GA-0.3.0\*windows-amd64.zip -Algorithm SHA256
 pkg install git unzip
 termux-setup-storage
 mkdir -p "$HOME/ga"
-unzip "$HOME/storage/downloads/Github-Accelarator-v0.3.0-android-arm64-termux.zip" -d "$HOME/ga"
+unzip "$HOME/storage/downloads/Github-Accelarator-v0.3.1-android-arm64-termux.zip" -d "$HOME/ga"
 chmod +x "$HOME/ga/ga"
 "$HOME/ga/ga" git clone https://github.com/Morandi-official/Github-Accelarator.git
 "$HOME/ga/ga" git -mode flclash -flclash-port 7890 -- -C Github-Accelarator fetch
@@ -141,7 +143,9 @@ chmod +x "$HOME/ga/ga"
 - **本机隧道** 只监听 IPv4 回环地址，默认端口 `17891`。桌面面板及独立 `serve` 服务还会为 Git 拉取和推送分别打开一个动态回环端口，仅接受 CONNECT。所有入口只转发[清单内的 GitHub 域名](internal/tunnel/tunnel.go)的 HTTPS（443）。对 CONNECT 隧道检查目标主机，对自动模式的浏览器直连流量读取 TLS ClientHello 中的域名（SNI）并原样转发。浏览器和 Git 自行完成端到端 TLS，不安装根证书，不解密登录凭据。局域网设备无法接入。本机其他进程也能访问该端口，请仅在可信设备上使用。
 - **直连优选** 同时尝试系统解析和阿里、Google 的 DNS over HTTPS（DoH），筛掉非公网、保留地址和常见 Clash Fake-IP。实际访问时每轮每个域名最多取 12 个 IPv4/IPv6 地址。首个通过原域名 TLS 证书验证的地址可立即使用，后台复测按失败比例和平均耗时排序。结果最多缓存 3 分钟。首选地址 350 毫秒仍未连通时，如有已验证的备选地址，会同时尝试第二条 TCP 连接。每轮最多尝试 4 个地址，使用首个连通的连接并关闭多余连接。
 - **按速度选路** 直连时按域名、地址和方向统计实际传输的字节。在忽略首批突发数据后，持续至少 350 毫秒且积累至少 128 KiB 才记录速度。大文件和 Git 的新连接综合近期速率、连接成功率和样本新鲜度选址，也会尝试其他已验证地址。记录仅保留在内存中，5 分钟后失效，检测到线路改变时清空。网页交互仍优先看连接成功率和耗时。FlClash 模式下保留其分流和选路。
-- **慢网重试** 实际访问时，首轮每个候选最多用 3.5 秒连接并验证证书。全部失败后，第二轮放宽至 7 秒。启用 DoH 时会等待较慢的解析结果，加查 DNSPod。在启用 DoH 且连接失败时，首页、Raw 和 Release 下载域名还可使用 2026 年 12 月 14 日核对的 DNS 记录作为备用候选，2027 年 3 月 14 日 UTC 起停用这组记录。所有地址都必须通过相同的证书验证。手动检测只对本轮新建连接计数，失败后优先更换地址。最后一次连接失败的地址会从本轮可用列表中剔除。
+- **首页和 API 的慢网恢复** 默认直连同时参考系统 DNS 和 DoH。在首次选址中，若首批候选开始验证约 850 毫秒仍无结果或提前全部失败，程序可并行验证最多两个备用地址。若已有失败记录，可更早启用备选。首轮单个地址验证上限 3.5 秒。整轮未通过时，补查 DNSPod 等来源，第二轮单个地址验证上限放宽到 7 秒。手动检测仍只统计真实进行的独立连接尝试。
+- **首次握手中断** 自动模式的专用浏览器直连首页或 API 时，若已完整发送独立的 TLS ClientHello，服务端在约 4 秒内没有回应或提前断开，可在同一条直连线路上换一个通过证书验证的 IP 重试一次。收到任何响应、包含 TLS 早期数据、线路发生变化时均不进行这个重试。程序自己通过首页、API 发起的下载也可在发送 HTTP 请求之前重新建立一次 TLS 连接。Git 和其他 CONNECT 隧道只为后续连接调整选址，不会重发推送。
+- **备用地址** 开启 DoH 时，首页、API、Raw 和 Release 附件域名可使用 2026 年 12 月 14 日核对的 DNS 记录。详见[候选地址和来源](docs/bootstrap.md)。2027 年 3 月 14 日 UTC 起停用本批记录。所有候选都必须通过原域名的证书验证。关闭 DoH 会停用内置地址和补充解析。
 - **隐私** DoH 服务可见查询的域名。Windows 可用 `ga.exe open -mode direct -doh=false` 只查系统 DNS 并禁用内置候选。Android 无 CGO 核心可能无法访问平台 DNS，直连依赖可用的 DoH。FlClash 和 WARP 模式由本机上游解析。手动点击 API 下载时，本机服务会解析所粘贴的公开文件路径，直接请求 GitHub API，不附带浏览器 Cookie 或 Git 凭据。程序不上传测速报告，不创建开机任务。
 - **分流范围** Windows 自动模式依赖 Edge 或 Chrome 支持启动参数指定的域名映射。映射只用于本地解析，不接管系统代理。手动模式下本机 PAC 加载失败时浏览器可能自行直连。请勿把本服务填入系统全局代理。Android 只处理应用内浏览与下载。
 - **效果边界** TLS 连通时间不能代表大文件带宽。多路下载有助于利用单条连接未用满的带宽。若总出口已饱和，并行连接也可能占用其他应用可用的带宽。单次 Git 推送仍受当前连接速度影响。若网络阻断所有可用路径、限速或 GitHub 服务异常，直连优选无法保证提速。请遵守所在网络的使用规定。

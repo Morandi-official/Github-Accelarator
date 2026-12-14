@@ -28,6 +28,10 @@ func (r *Router) selection(host string, exhausted *entry) *entry {
 }
 
 func (r *Router) dialDirect(ctx context.Context, host string) (net.Conn, error) {
+	return r.dialDirectExcept(ctx, host, netip.AddrPort{})
+}
+
+func (r *Router) dialDirectExcept(ctx context.Context, host string, exclude netip.AddrPort) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(r.lifetime, cancel)
@@ -53,10 +57,10 @@ func (r *Router) dialDirect(ctx context.Context, host string) (net.Conn, error) 
 		if err != nil {
 			return nil, err
 		}
-		if kind != browsing {
+		if kind != browsing || (coreHost(host) && r.doh) {
 			r.prepareBulk(ctx, host, e)
 		}
-		c, err := r.connectVerified(ctx, host, kind, e)
+		c, err := r.connectVerified(ctx, host, kind, e, exclude)
 		if err == nil || ctx.Err() != nil {
 			return c, err
 		}
@@ -79,14 +83,23 @@ func (r *Router) dialDirect(ctx context.Context, host string) (net.Conn, error) 
 // newly available endpoint cannot be missed between checking and waiting.
 func (r *Router) nextVerified(host string, kind transfer, e *entry, tried map[netip.AddrPort]bool) (netip.AddrPort, <-chan struct{}) {
 	r.mu.Lock()
-	var rows []rank.Result
+	var rows, deferred []rank.Result
+	now := time.Now()
 	for addr, row := range e.results {
-		if !tried[addr] {
+		if tried[addr] {
+			continue
+		}
+		if now.Before(r.failures[host][addr]) {
+			deferred = append(deferred, row)
+		} else {
 			rows = append(rows, row)
 		}
 	}
 	updated := e.updated
 	r.mu.Unlock()
+	if len(rows) == 0 {
+		rows = deferred
+	}
 	if best := rank.Top(rows); len(best) > 0 {
 		return r.traffic.choose(host, kind, best, time.Now()), nil
 	}
@@ -113,11 +126,14 @@ func (r *Router) tryTCP(ctx context.Context, target netip.AddrPort, replies chan
 	}
 }
 
-func (r *Router) connectVerified(ctx context.Context, host string, kind transfer, e *entry) (net.Conn, error) {
+func (r *Router) connectVerified(ctx context.Context, host string, kind transfer, e *entry, exclude netip.AddrPort) (net.Conn, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	replies := make(chan tcpResult)
 	tried := map[netip.AddrPort]bool{}
+	if exclude.IsValid() {
+		tried[exclude] = true
+	}
 	var stagger <-chan time.Time
 	active := 0
 	for {
@@ -159,6 +175,7 @@ func (r *Router) connectVerified(ctx context.Context, host string, kind transfer
 			}
 			r.mu.Lock()
 			delete(e.results, reply.addr)
+			r.recordOutcomeLocked(host, reply.addr, false)
 			r.mu.Unlock()
 			active--
 			stagger = nil
@@ -198,7 +215,7 @@ func (r *Router) discoverMore(host string, e *entry, existing netip.Addr) {
 	defer cancel()
 	ips, _ := r.lookup(ctx, host, r.doh)
 	var extra []netip.Addr
-	for _, ip := range candidates(ips) {
+	for _, ip := range candidates(ips, r.backups(host, candidates(ips, []netip.Addr{existing}), 2)) {
 		if ip != existing {
 			extra = append(extra, ip)
 		}

@@ -32,7 +32,7 @@ button {
 button:enabled:hover { background: #cdf0e7 }
 button:disabled { opacity: .62; cursor: default }
 [hidden] { display: none !important }
-button:focus-visible, input:focus-visible { outline: 3px solid #298bea; outline-offset: 2px }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #298bea; outline-offset: 2px }
 a { color: inherit; text-decoration: none }
 a:hover { text-decoration: underline }
 h1, h2, p { margin: 0 }
@@ -105,6 +105,9 @@ input::placeholder { color: #677586 }
 .panel ul { list-style: none; margin: 12px 0 0; padding: 0 }
 #summary strong { display: block; color: var(--ink); margin-bottom: 2px; text-wrap: balance }
 #summary span { display: block; margin-top: 4px }
+#copyReport { margin-left: auto }
+#copied:not(:empty) { color: var(--accent); margin-top: 6px }
+#report { width: 100%; padding: 8px; margin-top: 6px; border: 1px solid var(--line); border-radius: 6px }
 li {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px;
   align-items: baseline; border-top: 1px solid var(--line); padding: 13px 0;
@@ -124,6 +127,19 @@ li .error { color: #af2b31 }
 li .breakdown, li .address { display: flex; flex-wrap: wrap; column-gap: 10px }
 li .breakdown { margin-top: 2px }
 li .endpoint { font-size: 12px }
+.attempts { grid-column: 1 / -1; margin-top: 4px; font-size: 12px }
+.attempts summary { color: var(--accent); cursor: pointer; padding: 3px 0 }
+.attempts summary:hover { text-decoration: underline }
+.attempts summary .breakdown { display: inline; margin-left: 10px }
+.attempts summary .breakdown span { display: inline-block; margin-right: 9px }
+.samples { margin-top: 5px; padding: 0 12px; background: #f4f7f9; border-radius: 8px }
+.sample {
+  display: grid; gap: 1px 9px; align-items: baseline; grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 7px 0; color: var(--muted);
+}
+.sample + .sample { border-top: 1px solid var(--line) }
+.sample code { font-size: inherit; color: var(--ink) }
+.sample .duration { grid-column: 2 / -1 }
 .commands { display: flex; flex-direction: column; justify-content: space-between }
 .commands section + section { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px }
 .copy { padding: 6px 9px; background: transparent; font-size: 13px }
@@ -182,6 +198,8 @@ footer svg { margin-top: 2px }
 }
 @media (max-width: 380px) {
   .rate strong { flex-basis: 100%; font-size: 16px }
+  #copyReport { padding-inline: 6px }
+  #copyReport span { display: none }
 }
 </style>
 </head>
@@ -308,9 +326,14 @@ footer svg { margin-top: 2px }
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1 12h5l4-9 5 18 3-9h5"/></svg>
           连通性诊断
         </h2>
+        <button id="copyReport" class="copy" hidden aria-label="复制诊断" title="仅复制版本、线路模式和各域名的连接记录">
+          <svg width="16" height="16" aria-hidden="true"><use href="#copy"/></svg><span>复制诊断</span>
+        </button>
         <button id="check" disabled>开始检测</button>
       </div>
       <p id="summary" role="status">检测当前线路能否连接 GitHub 的各项服务。</p>
+      <p id="copied" role="status"></p>
+      <textarea readonly hidden id="report" class="mono" aria-label="诊断记录" rows="5"></textarea>
       <ul id="results"></ul>
     </section>
     <div class="panel commands">
@@ -379,8 +402,60 @@ function outcome(result) {
   };
 }
 
+// Restrict the optional clipboard report to this check's public endpoint
+// records. Never copy input URLs, raw error text, status details or ports of
+// the local proxy. Old services and proxy checks have no direct-IP samples.
+function attemptDetails(result, breakdown, lines) {
+  if (settings.mode !== 'direct' || !Array.isArray(result.attempts)) return breakdown;
+  const samples = element('div', '', 'samples');
+  const records = [];
+  const address = /^(?:(?:\d{1,3}\.){3}\d{1,3}|\[[a-f\d:]{2,39}\]):443$/i;
+  const failure = /^(?:(?:TCP|TLS|连接) (?:超时|中断|被拒绝|失败)|证书验证失败|网络不可达|线路已切换或检测取消)$/;
+  const ms = value => value ? value + ' ms' : '<1 ms';
+  for (const [index, item] of result.attempts.slice(0, 3).entries()) {
+    if (!item || typeof item.endpoint !== 'string' || !address.test(item.endpoint) ||
+        typeof item.error !== 'string' || !Number.isSafeInteger(item.tcpMs) || !Number.isSafeInteger(item.tlsMs) ||
+        item.tcpMs < 0 || item.tlsMs < 0) return breakdown;
+    const state = item.error ? (failure.test(item.error) ? item.error : '未连接') : '成功';
+    let duration = 'TCP ' + ms(item.tcpMs);
+    if (!item.error || state.startsWith('TLS') || state === '证书验证失败' || (!state.startsWith('TCP') && item.tlsMs)) {
+      duration += ' · TLS ' + ms(item.tlsMs);
+    }
+    const row = element('div', '', 'sample');
+    row.append(element('span', index + 1), element('code', item.endpoint),
+      element('span', state, item.error ? 'bad' : 'good'), element('span', duration, 'duration'));
+    samples.append(row);
+    records.push(result.host + ' #' + (index + 1) + ' ' + item.endpoint + '  ' + duration + '  ' + state);
+  }
+  if (!samples.childElementCount) return breakdown;
+  lines.push(...records);
+  const details = element('details', '', 'attempts');
+  const summary = element('summary', '连接明细');
+  summary.setAttribute('aria-label', labels.get(result.host) + '连接明细');
+  summary.append(breakdown);
+  details.append(summary, samples);
+  return details;
+}
+
+$('copyReport').addEventListener('click', async () => {
+  const report = $('report');
+  const text = report.value;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (report.value === text) $('copied').textContent = '已复制版本、线路模式和连接明细。';
+  } catch {
+    if (report.value !== text) return;
+    $('copied').textContent = '请手动复制下方的诊断记录。';
+    report.hidden = false;
+    report.focus();
+    report.select();
+  }
+});
+
 function renderResults(results, pending = '待检测') {
   const rows = [];
+  const lines = [];
   const outcomes = new Map();
   for (const [host, title] of labels) {
     const result = results?.find(item => item.host === host);
@@ -428,10 +503,20 @@ function renderResults(results, pending = '待检测') {
       if (result.detail && !problem.includes(result.detail)) {
         for (const part of result.detail.split(' · ')) details.append(element('span', part));
       }
-      if (details.childElementCount) row.append(details);
+      const view = attemptDetails(result, details, lines);
+      if (view.childElementCount) row.append(view);
     }
   }
   $('results').replaceChildren(...rows);
+  $('copyReport').hidden = $('copyReport').disabled = !lines.length;
+  $('copied').textContent = '';
+  $('report').hidden = true;
+  if (lines.length) {
+    const version = /^v?\d+\.\d+\.\d+$/.test(settings.version) ? 'v' + settings.version.replace(/^v/, '') : '';
+    lines.unshift(['Github-Accelarator', version, settings.auto ? '自动直连' : '手动直连',
+      settings.doh ? '系统 DNS + DoH' : '系统 DNS'].join(' · '));
+  }
+  $('report').value = lines.join('\n');
   return outcomes;
 }
 
@@ -454,16 +539,23 @@ function summarize(outcomes) {
   if (passed === values.length) return;
   const raw = outcomes.get('raw.githubusercontent.com');
   const api = outcomes.get('api.github.com');
-  const advice = {
-    direct: failed === values.length ? '请确认校园网已登录后重试。'
-      : outcomes.get('github.com').state === 'bad' ? '首页连接失败，网页和 Git 操作可能受影响。API 和文件下载使用不同域名。'
-      : '可稍后重新检测，比较各项成功次数。',
-    tun: '请检查 TUN 连接和分流规则。'
-  }[settings.mode] || '请检查上游代理及端口。';
-  const fileTip = supportsTransfers()
-    ? '公开文件可粘贴 Raw 或 blob 链接，用 GitHub API 下载。Release 附件请粘贴下载直链，点击「加速下载」。'
-    : '粘贴 Raw 或 blob 链接，可尝试用 GitHub API 下载公开文件。此 API 不支持 Release 附件。';
-  summary.append(element('span', raw.state !== 'good' && api.state !== 'bad' ? fileTip : advice));
+  const tips = [];
+  if (settings.mode !== 'direct') {
+    tips.push(settings.mode === 'tun' ? '请检查 TUN 连接和分流规则。' : '请检查上游代理及端口。');
+  } else if (failed === values.length) {
+    tips.push('请确认校园网已登录后重试。');
+  } else {
+    if (outcomes.get('github.com').state !== 'good') {
+      tips.push('浏览仓库、通过 HTTPS 使用 Git 和获取 Release 下载跳转链接都要先连上 github.com。');
+    }
+    if (api.state !== 'good') tips.push('API 连接不稳，公开文件的备用下载可能失败。');
+  }
+  if (raw.state !== 'good' && api.state !== 'bad') {
+    tips.push('粘贴 Raw 或 blob 链接，可尝试用 GitHub API 下载公开文件。');
+    if (!supportsTransfers()) tips.push('此 API 不支持 Release 附件。');
+    else if (outcomes.get('github.com').state === 'good') tips.push('Release 附件请粘贴下载直链，点击「加速下载」。');
+  }
+  summary.append(element('span', tips.join('') || '可稍后重新检测，比较各项成功次数。'));
 }
 
 async function request(path, timeout, options, controller = new AbortController()) {
@@ -720,7 +812,7 @@ $('visit').addEventListener('submit', event => {
   window.open(url.href, '_blank', 'noopener,noreferrer');
 });
 
-for (const button of document.querySelectorAll('.copy')) {
+for (const button of document.querySelectorAll('.copy[data-target]')) {
   button.addEventListener('click', async () => {
     const code = $(button.dataset.target);
     try {
@@ -748,7 +840,7 @@ function resetDiagnosis(message, disabled) {
 function showRoute(config) {
   const { mode, auto, port, upstreamPort } = config;
   const blocked = mode === 'blocked';
-  const changed = !settings || settings.generation !== config.generation || settings.mode !== mode || settings.port !== port ||
+  const changed = !settings || settings.version !== config.version || settings.generation !== config.generation || settings.mode !== mode || settings.port !== port ||
     settings.upstreamPort !== upstreamPort || settings.doh !== config.doh || settings.auto !== auto;
   if (changed) {
     for (const key of trafficFields) $(key).textContent = '—';

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/rank"
@@ -158,6 +159,10 @@ type meteredConn struct {
 	host      string
 	addr      netip.AddrPort
 	intervals [2]interval
+	manager   *Manager
+	owner     *Router
+	retried   atomic.Bool
+	retired   atomic.Bool
 }
 
 func (r *Router) track(host string, conn net.Conn) net.Conn {
@@ -168,6 +173,9 @@ func (r *Router) track(host string, conn net.Conn) net.Conn {
 		if remote, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
 			a := remote.AddrPort()
 			c.addr = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+			if coreHost(host) && c.addr.Port() == 443 {
+				c.owner = r
+			}
 		}
 	}
 	return c
@@ -177,6 +185,8 @@ func (c *meteredConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		c.observe(download, n, time.Now())
+	} else if err != nil && c.owner != nil && !errors.Is(err, net.ErrClosed) {
+		c.retireSilent()
 	}
 	return n, err
 }

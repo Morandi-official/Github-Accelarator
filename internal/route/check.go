@@ -19,18 +19,31 @@ const (
 	// Three samples plus both DNS passes and the gaps fit within 29 s.
 	sampleLimit = 6500 * time.Millisecond
 	sampleGap   = 200 * time.Millisecond
+	// Do not spend another 3.5 s on slow DNS when there are already
+	// different, untried public candidates available for the next sample.
+	retryGrace = 300 * time.Millisecond
 )
 
+// Attempt contains only the public endpoint and the outcome of a completed
+// diagnostic handshake. Never include raw errors, proxy details or URLs.
+type Attempt struct {
+	Endpoint string `json:"endpoint"`
+	TCPMS    int64  `json:"tcpMs"`
+	TLSMS    int64  `json:"tlsMs"`
+	Error    string `json:"error"`
+}
+
 type Report struct {
-	Host      string `json:"host"`
-	Endpoint  string `json:"endpoint"`
-	MS        int64  `json:"ms"`
-	Detail    string `json:"detail"`
-	Attempted int    `json:"attempted"`
-	Successes int    `json:"successes"`
-	Samples   int    `json:"samples"`
-	Planned   int    `json:"planned"`
-	Error     string `json:"error"`
+	Host      string    `json:"host"`
+	Endpoint  string    `json:"endpoint"`
+	MS        int64     `json:"ms"`
+	Detail    string    `json:"detail"`
+	Attempted int       `json:"attempted"`
+	Successes int       `json:"successes"`
+	Samples   int       `json:"samples"`
+	Planned   int       `json:"planned"`
+	Error     string    `json:"error"`
+	Attempts  []Attempt `json:"attempts,omitempty"`
 }
 
 type timing struct {
@@ -77,36 +90,49 @@ type checkPool struct {
 	base                   *entry
 	initial                map[netip.AddrPort]bool
 	queue                  []netip.AddrPort
+	delayed                []netip.AddrPort
+	recent                 map[netip.AddrPort]bool
 	seen                   map[netip.AddrPort]bool
 	lookedUp, supplemented bool
 }
 
 func (r *Router) pool(host string) *checkPool {
+	p := &checkPool{initial: make(map[netip.AddrPort]bool), seen: make(map[netip.AddrPort]bool)}
+	if coreHost(host) {
+		p.recent = r.failureSnapshot(host)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.cache[host]
-	p := &checkPool{base: e, initial: make(map[netip.AddrPort]bool), seen: make(map[netip.AddrPort]bool)}
+	p.base = e
 	if e != nil && e.err == nil && time.Now().Before(e.expires) {
 		var rows []rank.Result
 		for _, row := range e.results {
 			rows = append(rows, row)
 		}
 		for _, row := range rank.Top(rows) {
-			p.queue = append(p.queue, row.Endpoint)
-			p.seen[row.Endpoint] = true
+			p.offer(row.Endpoint)
 			p.initial[row.Endpoint] = true
 		}
 	}
 	return p
 }
 
+func (p *checkPool) offer(addr netip.AddrPort) {
+	if p.seen[addr] {
+		return
+	}
+	p.seen[addr] = true
+	if p.recent[addr] {
+		p.delayed = append(p.delayed, addr)
+	} else {
+		p.queue = append(p.queue, addr)
+	}
+}
+
 func (p *checkPool) add(ips []netip.Addr) {
 	for _, ip := range ips {
-		addr := netip.AddrPortFrom(ip, 443)
-		if !p.seen[addr] {
-			p.queue = append(p.queue, addr)
-			p.seen[addr] = true
-		}
+		p.offer(netip.AddrPortFrom(ip, 443))
 	}
 }
 
@@ -115,13 +141,32 @@ func (p *checkPool) add(ips []netip.Addr) {
 func (p *checkPool) next(ctx context.Context, r *Router, host string, tried []netip.AddrPort) netip.AddrPort {
 	if len(p.queue) == 0 && !p.lookedUp && ctx.Err() == nil {
 		p.lookedUp = true
-		ips, _ := r.lookup(ctx, host, r.doh)
-		p.add(candidates(ips))
+		// A warm address already failed. Retry includes the system and
+		// primary DoH providers, so do not run both lookups back to back.
+		if len(tried) == 0 || !coreHost(host) || !r.doh {
+			ips, _ := r.lookup(ctx, host, r.doh)
+			p.add(candidates(ips))
+		}
 	}
 	if len(p.queue) == 0 && !p.supplemented && r.doh && ctx.Err() == nil {
 		p.supplemented = true
-		ips, _ := r.retry(ctx, host, true)
-		p.add(candidates(ips, bootstrap(host, time.Now())))
+		backup := candidates(bootstrap(host, time.Now()))
+		lookup := ctx
+		if coreHost(host) && slices.ContainsFunc(backup, func(ip netip.Addr) bool {
+			addr := netip.AddrPortFrom(ip, 443)
+			return !p.seen[addr] && !p.recent[addr]
+		}) {
+			var stop context.CancelFunc
+			lookup, stop = context.WithTimeout(ctx, retryGrace)
+			defer stop()
+		}
+		ips, _ := r.retry(lookup, host, true)
+		p.add(candidates(ips, backup))
+	}
+	// Never blacklist the last usable route. Once no fresh alternatives
+	// remain, even recently failed addresses can recover on this check.
+	if len(p.queue) == 0 {
+		p.queue, p.delayed = p.delayed, nil
 	}
 	if len(p.queue) > 0 {
 		addr := p.queue[0]
@@ -145,11 +190,11 @@ func (p *checkPool) next(ctx context.Context, r *Router, host string, tried []ne
 // refresh or eviction must win over an older diagnostic. Untested verified
 // backups keep their original expiry and an endpoint ending on failure is
 // removed, even when its last TCP dial succeeded.
-func (r *Router) remember(host string, pool *checkPool, tested map[netip.AddrPort]sample, good map[netip.AddrPort]bool) {
+func (r *Router) remember(ctx context.Context, host string, pool *checkPool, tested map[netip.AddrPort]sample, good map[netip.AddrPort]bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	base := pool.base
-	if r.cache[host] != base || r.lifetime.Err() != nil {
+	if r.cache[host] != base || r.lifetime.Err() != nil || ctx.Err() != nil {
 		return
 	}
 	now := time.Now()
@@ -171,6 +216,9 @@ func (r *Router) remember(host string, pool *checkPool, tested map[netip.AddrPor
 			if _, live := base.results[addr]; !live {
 				continue
 			}
+		}
+		if coreHost(host) {
+			r.recordOutcomeLocked(host, addr, good[addr])
 		}
 		if good[addr] {
 			next.results[addr] = rank.Result{Endpoint: addr, Delay: s.elapsed / time.Duration(s.successful), Loss: float64(s.sent-s.successful) / float64(s.sent)}
@@ -240,7 +288,7 @@ func (r *Router) directCheck(ctx context.Context, host string, probe checkProbe,
 		if ctx.Err() != nil {
 			break
 		}
-		res.Samples++
+		outcome := Attempt{Endpoint: target.String(), TCPMS: t.tcp.Milliseconds(), TLSMS: t.tls.Milliseconds()}
 		tried = append(tried, target)
 		s := m.byAddress[target]
 		s.sent++
@@ -252,13 +300,16 @@ func (r *Router) directCheck(ctx context.Context, host string, probe checkProbe,
 			s.elapsed += t.tcp + t.tls
 			times = append(times, t.tcp+t.tls)
 		} else {
-			m.failed[failureKind(err)]++
+			outcome.Error = failureKind(err)
+			m.failed[outcome.Error]++
 		}
+		res.Attempts = append(res.Attempts, outcome)
 		m.byAddress[target] = s
 		if err != nil {
 			target = netip.AddrPort{}
 		}
 	}
+	res.Samples = len(res.Attempts)
 	res.Successes = len(times)
 	res.MS = medianMS(times)
 	res.Attempted = len(m.byAddress)
@@ -281,7 +332,7 @@ func (r *Router) directCheck(ctx context.Context, host string, probe checkProbe,
 		}
 		parts = append(parts, failureKind(ctx.Err()))
 	} else if res.Samples > 0 {
-		r.remember(host, pool, m.byAddress, good)
+		r.remember(ctx, host, pool, m.byAddress, good)
 	}
 	res.Detail = strings.Join(parts, " · ")
 	return res

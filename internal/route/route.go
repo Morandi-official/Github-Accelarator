@@ -24,14 +24,15 @@ type Router struct {
 	port       int
 	doh        bool
 
-	traffic traffic
-	mu      sync.Mutex
-	cache   map[string]*entry
-	slots   chan struct{}
-	lookup  func(context.Context, string, bool) ([]netip.Addr, error)
-	retry   func(context.Context, string, bool) ([]netip.Addr, error)
-	probe   func(context.Context, string, netip.AddrPort) error
-	connect func(context.Context, string, string) (net.Conn, error)
+	traffic  traffic
+	mu       sync.Mutex
+	cache    map[string]*entry
+	failures map[string]map[netip.AddrPort]time.Time
+	slots    chan struct{}
+	lookup   func(context.Context, string, bool) ([]netip.Addr, error)
+	retry    func(context.Context, string, bool) ([]netip.Addr, error)
+	probe    func(context.Context, string, netip.AddrPort) error
+	connect  func(context.Context, string, string) (net.Conn, error)
 }
 
 type entry struct {

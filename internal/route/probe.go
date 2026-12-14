@@ -18,21 +18,35 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/resolve"
 )
 
-// Small, expiring DNS snapshot, independently checked on 2026-12-14 with
-// AliDNS, DNSPod, Google and Cloudflare DoH. Only used on failure, never to replace
-// hostname or certificate checks. No AAAA was published for Release assets.
+// Expiring DNS snapshot collected on 2026-12-14. These are candidates,
+// never verified routes. Every address still needs a valid TLS handshake
+// for the requested hostname. No AAAA was published for Release assets.
 func bootstrap(host string, now time.Time) []netip.Addr {
-	if host != "github.com" && host != "raw.githubusercontent.com" && host != "release-assets.githubusercontent.com" {
-		return nil
-	}
 	observed := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	if now.Before(observed.Add(-24*time.Hour)) || !now.Before(observed.AddDate(0, 3, 0)) {
 		return nil
 	}
-	if host == "github.com" {
-		// Individual DNS answers for github.com, also checked against
-		// GitHub's published /meta web ranges. Never expand IP ranges.
-		return []netip.Addr{netip.MustParseAddr("20.172.24.160"), netip.MustParseAddr("140.82.112.4"), netip.MustParseAddr("57.155.223.240")}
+	// Web and API A records, checked independently against the web and
+	// api lists at https://api.github.com/meta. See docs/bootstrap.md
+	// for the Google and Cloudflare DoH answers. No subnet hints are
+	// sent at runtime, and no IP ranges are expanded.
+	switch host {
+	case "github.com":
+		return []netip.Addr{
+			netip.MustParseAddr("20.27.177.113"), netip.MustParseAddr("20.200.245.247"),
+			netip.MustParseAddr("20.247.166.64"), netip.MustParseAddr("140.82.114.3"),
+			netip.MustParseAddr("172.182.252.133"), netip.MustParseAddr("57.155.223.240"),
+		}
+	case "api.github.com":
+		return []netip.Addr{
+			netip.MustParseAddr("20.27.177.116"), netip.MustParseAddr("20.200.245.245"),
+			netip.MustParseAddr("20.205.243.168"), netip.MustParseAddr("140.82.114.5"),
+			netip.MustParseAddr("172.182.252.137"),
+		}
+	case "raw.githubusercontent.com", "release-assets.githubusercontent.com":
+		// AliDNS, DNSPod, Google and Cloudflare DoH.
+	default:
+		return nil
 	}
 	ips := []netip.Addr{
 		netip.MustParseAddr("185.199.108.133"), netip.MustParseAddr("185.199.109.133"),
@@ -131,28 +145,61 @@ type measurements struct {
 
 // The first valid connection releases callers. Collect other samples without
 // holding the cache lock during DNS, TCP or certificate verification.
-func (r *Router) batch(ctx context.Context, host string, e *entry, m *measurements, ips []netip.Addr, limit time.Duration) {
-	observed := make(chan observation, len(ips))
-	for _, ip := range ips {
-		addr := netip.AddrPortFrom(ip, 443)
-		go func() {
-			select {
-			case r.slots <- struct{}{}:
-			case <-ctx.Done():
-				observed <- observation{addr: addr, err: ctx.Err()}
-				return
-			}
-			attempt, stop := context.WithTimeout(ctx, limit)
-			start := time.Now()
-			err := r.probe(attempt, host, addr)
-			delay := time.Since(start)
-			stop()
-			<-r.slots
-			observed <- observation{addr, delay, err}
-		}()
+func (r *Router) batch(ctx context.Context, host string, e *entry, m *measurements, ips []netip.Addr, limit time.Duration, standby ...netip.Addr) {
+	observed := make(chan observation, len(ips)+len(standby))
+	pending := 0
+	launch := func(addresses []netip.Addr) {
+		for _, ip := range addresses {
+			pending++
+			addr := netip.AddrPortFrom(ip, 443)
+			go func() {
+				select {
+				case r.slots <- struct{}{}:
+				case <-ctx.Done():
+					observed <- observation{addr: addr, err: ctx.Err()}
+					return
+				}
+				attempt, stop := context.WithTimeout(ctx, limit)
+				start := time.Now()
+				err := r.probe(attempt, host, addr)
+				delay := time.Since(start)
+				stop()
+				<-r.slots
+				observed <- observation{addr, delay, err}
+			}()
+		}
 	}
-	for range ips {
-		o := <-observed
+	launch(ips)
+	// A healthy first answer suppresses the extra probes. When a campus DNS
+	// result stalls, begin checking a small independent set without waiting
+	// for all initial timeouts and a second round of DNS lookups.
+	var rescue <-chan time.Time
+	if len(standby) > 0 {
+		rescue = time.After(850 * time.Millisecond)
+	}
+	for pending > 0 || rescue != nil {
+		if pending == 0 {
+			if ctx.Err() != nil {
+				break
+			}
+			launch(standby)
+			rescue = nil
+		}
+		var o observation
+		select {
+		case <-rescue:
+			rescue = nil
+			if ctx.Err() == nil {
+				launch(standby)
+			}
+			continue
+		case o = <-observed:
+			pending--
+		}
+		if o.err == nil {
+			rescue = nil
+		}
+
 		s := m.byAddress[o.addr]
 		previouslyVerified := s.successful > 0
 		s.sent++
@@ -163,10 +210,17 @@ func (r *Router) batch(ctx context.Context, host string, e *entry, m *measuremen
 			s.successful++
 		}
 		m.byAddress[o.addr] = s
+		r.mu.Lock()
+		if ctx.Err() == nil && r.cache[host] == e && coreHost(host) {
+			// The observation may predate a user-visible failure and eviction.
+			if _, live := e.results[o.addr]; live || !previouslyVerified {
+				r.recordOutcomeLocked(host, o.addr, o.err == nil)
+			}
+		}
 		if s.successful == 0 {
+			r.mu.Unlock()
 			continue
 		}
-		r.mu.Lock()
 		// A live connection may have failed and evicted this IP during
 		// the second sample. A background ranking update must not undo it.
 		if _, ok := e.results[o.addr]; !ok && previouslyVerified {
@@ -221,16 +275,32 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 	ctx, cancel := context.WithTimeout(r.lifetime, 19*time.Second)
 	defer cancel()
 	ips, _ := r.lookup(ctx, host, r.doh)
-	if refresh && r.doh {
-		// An initial TLS probe worked but the subsequent TCP dial failed.
-		// Include additional choices now, even if the same resolver wins.
+	ips = candidates(ips)
+	var standby []netip.Addr
+	if coreHost(host) && r.doh {
+		recent := r.failureSnapshot(host)
+		standby = r.backups(host, ips, min(2, 12-len(ips)))
+		if refresh || len(ips) == 0 || len(recent) > 0 {
+			// Never wait behind a known failed address when another path can
+			// be validated now. A full second pass can still recover the old one.
+			all := candidates(ips, standby)
+			ips = nil
+			for _, ip := range all {
+				if !recent[netip.AddrPortFrom(ip, 443)] {
+					ips = append(ips, ip)
+				}
+			}
+			if len(ips) == 0 {
+				ips = all
+			}
+			standby = nil
+		}
+	} else if refresh && r.doh {
 		ips = candidates(ips, bootstrap(host, time.Now()))
-	} else {
-		ips = candidates(ips)
 	}
 	m := &measurements{byAddress: map[netip.AddrPort]sample{}, failed: map[string]int{}}
 	first, stop := context.WithTimeout(ctx, 4*time.Second)
-	r.batch(first, host, e, m, ips, 3500*time.Millisecond)
+	r.batch(first, host, e, m, ips, 3500*time.Millisecond, standby...)
 	stop()
 	if m.verified {
 		r.finishDiscovery(e)
@@ -246,8 +316,17 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 		return
 	}
 	if r.doh && ctx.Err() == nil {
-		retry, _ := r.retry(ctx, host, true)
-		ips = candidates(retry, bootstrap(host, time.Now()), ips)
+		// If the initial set failed, do not block the unused, independently
+		// sourced alternatives behind a second slow resolver. Other hosts
+		// retain the full late-answer allowance.
+		lookup := ctx
+		stop := func() {}
+		if len(r.backups(host, candidates(ips, standby), 1)) != 0 {
+			lookup, stop = context.WithTimeout(ctx, 900*time.Millisecond)
+		}
+		retry, _ := r.retry(lookup, host, true)
+		stop()
+		ips = candidates(retry, bootstrap(host, time.Now()), ips, standby)
 	}
 	if ctx.Err() == nil {
 		r.batch(ctx, host, e, m, ips, 7*time.Second)

@@ -328,3 +328,20 @@ func TestNoAmbiguousAlias(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBriefRetryKeepsCompletedAnswers(t *testing.T) {
+	// One responsive resolver, all others stall beyond the rescue deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	system := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("20.205.243.168")}, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+	ips, err := collect(ctx, "api.github.com", true, true, system, client)
+	if err != nil || len(ips) != 1 || ips[0].String() != "20.205.243.168" {
+		t.Fatal("usable answer discarded", ips, err)
+	}
+}

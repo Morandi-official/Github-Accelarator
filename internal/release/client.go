@@ -6,7 +6,6 @@ package release
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -107,15 +106,14 @@ func Client(router *route.Manager) *http.Client {
 	tr := &http.Transport{
 		DisableCompression: true, ForceAttemptHTTP2: false,
 		MaxIdleConns: 8, MaxIdleConnsPerHost: 6, MaxConnsPerHost: 6, IdleConnTimeout: 35 * time.Second,
-		MaxResponseHeaderBytes: 64 << 10, TLSHandshakeTimeout: 12 * time.Second, ResponseHeaderTimeout: 20 * time.Second,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 20 * time.Second,
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			host = strings.ToLower(host)
 			if err != nil || port != "443" || (host != GitHub && host != assets) {
 				return nil, ErrLink
 			}
-			return router.Dial(route.WithBulk(ctx), host)
+			return route.DialHTTPS(route.WithBulk(ctx), host, router.Dial)
 		},
 	}
 	return &http.Client{Transport: restricted{tr}, CheckRedirect: func(req *http.Request, via []*http.Request) error {

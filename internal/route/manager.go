@@ -79,7 +79,12 @@ func (m *Manager) Dial(ctx context.Context, host string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.track(host, conn), nil
+	tracked := r.track(host, conn)
+	if r.mode == "direct" && coreHost(host) {
+		c := tracked.(*meteredConn)
+		c.manager = m
+	}
+	return tracked, nil
 }
 
 func (m *Manager) Close() {

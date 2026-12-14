@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
 )
 
 const (
@@ -103,12 +105,12 @@ func parse(link string) (file, bool) {
 func Serve(w http.ResponseWriter, req *http.Request, dial func(context.Context, string) (net.Conn, error)) {
 	transport := &http.Transport{
 		DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
-		TLSHandshakeTimeout: 12 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
-		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+		ResponseHeaderTimeout: 15 * time.Second,
+		DialTLSContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			if address != api+":443" {
 				return nil, fmt.Errorf("仅允许 GitHub API")
 			}
-			return dial(ctx, api)
+			return route.DialHTTPS(ctx, api, dial)
 		},
 	}
 	defer transport.CloseIdleConnections()

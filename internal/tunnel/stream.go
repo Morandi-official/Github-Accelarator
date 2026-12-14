@@ -113,8 +113,13 @@ func (s *streamListener) classify(client net.Conn) {
 		return
 	}
 	client.SetReadDeadline(time.Time{})
-	ctx, cancel := context.WithTimeout(s.ctx, 25*time.Second)
-	upstream, err := s.dial(ctx, host)
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	dialCtx, stopDial := context.WithTimeout(ctx, 25*time.Second)
+	upstream, err := s.dial(dialCtx, host)
+	stopDial()
+	if err == nil {
+		upstream, err = startMapped(ctx, upstream, host, hello, 4*time.Second)
+	}
 	cancel()
 	if err != nil {
 		return
@@ -122,11 +127,6 @@ func (s *streamListener) classify(client net.Conn) {
 	defer upstream.Close()
 	stopUpstream := context.AfterFunc(s.ctx, func() { upstream.Close() })
 	defer stopUpstream()
-	upstream.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := upstream.Write(hello); err != nil {
-		return
-	}
-	upstream.SetWriteDeadline(time.Time{})
 	done := make(chan struct{})
 	go func() {
 		copyStream(upstream, client)

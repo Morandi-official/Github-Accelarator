@@ -119,6 +119,14 @@ func collect(parent context.Context, host string, doh, retry bool, system system
 	budget := 2500 * time.Millisecond
 	if retry {
 		budget = 3500 * time.Millisecond
+		// Reserve a small window to use already completed responses before a
+		// short caller deadline expires. Cancellation still discards all data.
+		if deadline, ok := parent.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining > 0 {
+				budget = min(budget, remaining-min(50*time.Millisecond, remaining/5))
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()

@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -83,7 +84,8 @@ func TestHomeStaleTCPAndSlowTLSAnswers(t *testing.T) {
 		}
 		return timing{tcp: 1304 * time.Millisecond, tls: 3711 * time.Millisecond}, nil
 	}, 0)
-	if res.Successes != 2 || res.MS != 5015 || res.Attempted != 2 || calls != 3 || primary != 1 || extra != 1 || !strings.Contains(res.Detail, "TCP 超时 1 次") {
+	// Retry already includes primary DNS, so no extra lookup is needed.
+	if res.Successes != 2 || res.MS != 5015 || res.Attempted != 2 || calls != 3 || primary != 0 || extra != 1 || !strings.Contains(res.Detail, "TCP 超时 1 次") {
 		t.Fatal(res, calls, primary, extra)
 	}
 }
@@ -174,7 +176,7 @@ func TestCanceledCheckPreservesCacheAndCountsOnlyCompletedSamples(t *testing.T) 
 		cancel()
 		return timing{}, context.Canceled
 	}, 0)
-	if res.Successes != 1 || res.Samples != 1 || res.Planned != 3 || r.cache[host] != e || res.MS != 1000 || res.Error != "" {
+	if res.Successes != 1 || res.Samples != 1 || res.Planned != 3 || r.cache[host] != e || res.MS != 1000 || res.Error != "" || len(res.Attempts) != 1 || len(r.failureSnapshot(host)) != 0 {
 		t.Fatal(res)
 	}
 	r.lifetime = ctx
@@ -213,6 +215,9 @@ func TestAutomaticChangeDuringFailedSelection(t *testing.T) {
 		return nil, errors.New("no answers")
 	}
 	first.retry = func(context.Context, string, bool) ([]netip.Addr, error) { return nil, nil }
+	first.probe = func(context.Context, string, netip.AddrPort) error {
+		return &probeError{"TCP", context.DeadlineExceeded}
+	}
 	if c, err := m.Dial(context.Background(), "api.github.com"); c != nil || err == nil || err.Error() != state.Detail {
 		t.Fatal(c, err)
 	}
@@ -268,5 +273,110 @@ func TestNoDNSAnswerDoesNotCountAsTCPFailure(t *testing.T) {
 	res := r.directCheck(context.Background(), "github.com", r.checkTLS, 0)
 	if res.Error == "" || res.Samples != 0 || res.Successes != 0 || !strings.Contains(res.Error, "DNS") {
 		t.Fatal(res)
+	}
+}
+
+func TestCheckRotatesFailedPublicAnswersAndCountsOnlyRealSamples(t *testing.T) {
+	const host = "github.com"
+	r := New("direct", 0, false)
+	ips := []netip.Addr{
+		netip.MustParseAddr("20.205.243.166"), netip.MustParseAddr("20.247.166.64"),
+		netip.MustParseAddr("20.27.177.113"), netip.MustParseAddr("20.200.245.247"),
+	}
+	r.lookup = func(_ context.Context, _ string, doh bool) ([]netip.Addr, error) {
+		if doh {
+			t.Fatal("DoH was disabled")
+		}
+		return ips, nil
+	}
+	r.retry = func(context.Context, string, bool) ([]netip.Addr, error) {
+		t.Fatal("unexpected encrypted lookup")
+		return nil, nil
+	}
+	check := func() Report {
+		return r.directCheck(context.Background(), host, func(_ context.Context, _ string, a netip.AddrPort) (timing, error) {
+			switch a.Addr() {
+			case ips[1]:
+				return timing{tcp: 280 * time.Millisecond, tls: 6220 * time.Millisecond}, &probeError{"TLS", context.DeadlineExceeded}
+			case ips[3]:
+				return timing{tcp: 281 * time.Millisecond, tls: 251 * time.Millisecond}, nil
+			default:
+				return timing{tcp: 5 * time.Second}, &probeError{"TCP", context.DeadlineExceeded}
+			}
+		}, 0)
+	}
+	first := check()
+	want := []Attempt{
+		{Endpoint: "20.205.243.166:443", TCPMS: 5000, Error: "TCP 超时"},
+		{Endpoint: "20.247.166.64:443", TCPMS: 280, TLSMS: 6220, Error: "TLS 超时"},
+		{Endpoint: "20.27.177.113:443", TCPMS: 5000, Error: "TCP 超时"},
+	}
+	if !slices.Equal(first.Attempts, want) || first.Successes != 0 || first.Samples != 3 || first.Error == "" || r.cache[host] != nil {
+		t.Fatal(first)
+	}
+	second := check()
+	if second.Successes != 3 || second.Attempted != 1 || second.MS != 532 || second.Endpoint != "20.200.245.247:443" || len(second.Attempts) != 3 {
+		t.Fatal(second)
+	}
+}
+
+func TestCheckAPIUsesDifferentCandidateAfterStalledRetry(t *testing.T) {
+	const host = "api.github.com"
+	if len(bootstrap(host, time.Now())) < 2 {
+		t.Skip("temporary DNS snapshot expired")
+	}
+	r := New("direct", 0, true)
+	old := netip.MustParseAddr("20.205.243.168")
+	r.lookup = func(context.Context, string, bool) ([]netip.Addr, error) { return []netip.Addr{old}, nil }
+	r.retry = func(ctx context.Context, _ string, _ bool) ([]netip.Addr, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > retryGrace {
+			t.Fatal("supplementary lookup unbounded", deadline)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	res := r.directCheck(context.Background(), host, func(_ context.Context, _ string, a netip.AddrPort) (timing, error) {
+		if a.Addr() == old {
+			return timing{tcp: 317 * time.Millisecond, tls: 6183 * time.Millisecond}, &probeError{"TLS", context.DeadlineExceeded}
+		}
+		if !slices.Contains(bootstrap(host, time.Now()), a.Addr()) {
+			t.Fatal("unexpected target", a)
+		}
+		return timing{tcp: 317 * time.Millisecond, tls: 582 * time.Millisecond}, nil
+	}, 0)
+	if res.Successes != 2 || res.MS != 899 || res.Samples != 3 || res.Attempted != 2 || len(res.Attempts) != 3 || res.Attempts[1].Endpoint == res.Attempts[0].Endpoint || res.Attempts[1].Endpoint != res.Attempts[2].Endpoint {
+		t.Fatal(res)
+	}
+	if len(r.cache[host].results) != 1 || !r.failureSnapshot(host)[netip.AddrPortFrom(old, 443)] {
+		t.Fatal("failed address promoted to active route")
+	}
+}
+
+func TestCheckDoesNotBlacklistOnlyCandidateOrLeakErrors(t *testing.T) {
+	const host = "api.github.com"
+	r := New("direct", 0, false)
+	old := netip.MustParseAddr("20.205.243.168")
+	r.lookup = func(context.Context, string, bool) ([]netip.Addr, error) { return []netip.Addr{old}, nil }
+	check := func(err error) Report {
+		return r.directCheck(context.Background(), host, func(context.Context, string, netip.AddrPort) (timing, error) {
+			return timing{tcp: 3 * time.Millisecond}, err
+		}, 0)
+	}
+	failed := check(&probeError{"TCP", errors.New("sensitive internal error")})
+	js, err := json.Marshal(failed)
+	if err != nil || strings.Contains(string(js), "sensitive") || !strings.Contains(string(js), `"attempts":[{"endpoint":"20.205.243.168:443","tcpMs":3,"tlsMs":0,"error":"TCP 失败"}`) {
+		t.Fatal(string(js), err)
+	}
+	if len(r.failureSnapshot(host)) != 1 {
+		t.Fatal("missing failure history")
+	}
+	recovered := check(nil)
+	if recovered.Successes != 3 || recovered.Attempted != 1 || len(r.failureSnapshot(host)) != 0 {
+		t.Fatal(recovered)
+	}
+	js, err = json.Marshal(New("blocked", 0, false).singleCheck(context.Background(), host))
+	if err != nil || strings.Contains(string(js), `"attempts"`) {
+		t.Fatal(string(js), err)
 	}
 }
