@@ -113,7 +113,7 @@ func (s *streamListener) classify(client net.Conn) {
 		return
 	}
 	client.SetReadDeadline(time.Time{})
-	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 25*time.Second)
 	upstream, err := s.dial(ctx, host)
 	cancel()
 	if err != nil {

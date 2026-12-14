@@ -29,7 +29,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -99,7 +99,7 @@ func run(ctx context.Context, args []string) error {
 	mode := flags.String("mode", defaultMode, "auto（Windows 自动识别）、direct（直连优选）、flclash 或 warp")
 	flPort := flags.Int("flclash-port", 7890, "FlClash HTTP 或混合端口")
 	warpPort := flags.Int("warp-port", 40000, "WARP 本地 SOCKS5 端口")
-	doh := flags.Bool("doh", true, "直连同时使用阿里和 Google 加密 DNS")
+	doh := flags.Bool("doh", true, "直连使用阿里和 Google 加密 DNS，失败时加查 DNSPod")
 	var port int
 	var browser string
 	var parent bool
@@ -152,16 +152,16 @@ func run(ctx context.Context, args []string) error {
 		if *mode == "auto" {
 			fmt.Println(state.Mode, state.Detail)
 		}
-		bounded, cancel := context.WithTimeout(ctx, 17*time.Second)
+		bounded, cancel := context.WithTimeout(ctx, 29*time.Second)
 		defer cancel()
 		ok := true
 		for _, res := range router.Check(bounded) {
 			if res.Error != "" {
-				fmt.Printf("× %-40s %s\n", res.Host, res.Error)
+				fmt.Printf("× %-40s %s  %s\n", res.Host, res.Error, res.Detail)
 				ok = false
 				continue
 			}
-			fmt.Printf("✓ %-40s %5d ms   %s\n", res.Host, res.MS, res.Endpoint)
+			fmt.Printf("✓ %-40s %5d ms   %s  %s\n", res.Host, res.MS, res.Endpoint, res.Detail)
 		}
 		if !ok {
 			return errors.New("部分域名未能建立可信 TLS 连接")

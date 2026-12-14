@@ -43,8 +43,8 @@ func TestBootstrap(t *testing.T) {
 		t.Fatal("DoH must use direct, certificate-verified HTTPS")
 	}
 	for host, pair := range providers {
-		v4, v6 := netip.MustParseAddr(pair[0]), netip.MustParseAddr(pair[1])
-		if !v4.Is4() || !v6.Is6() || !Public(v4) || !Public(v6) {
+		first, second := netip.MustParseAddr(pair[0]), netip.MustParseAddr(pair[1])
+		if !first.Is4() || second.Is4() != (host == retryOnlyProvider) || first == second || !Public(first) || !Public(second) {
 			t.Fatalf("bad bootstrap addresses for %s", host)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -222,5 +222,109 @@ func TestFastDoHShortensWaitForBlockedPeer(t *testing.T) {
 	got, err := lookup(ctx, "github.com", true, system, client)
 	if err != nil || fmt.Sprint(got) != "[140.82.113.4]" {
 		t.Fatalf("expected a fast, deduplicated result: %v, %v", got, err)
+	}
+}
+
+func TestRetryWaitsForDNSPodAndFiltersAnswers(t *testing.T) {
+	// Simulate a campus resolver and a fast DoH source agreeing on an
+	// unreachable public address. The useful encrypted answer arrives later.
+	const host = "raw.githubusercontent.com"
+	const early = "140.82.113.4"
+	const late = "185.199.108.133"
+	const payload = `{"Status":0,"TC":false,"Question":[{"name":"raw.githubusercontent.com.","type":1}],
+		"Answer":[{"name":"raw.githubusercontent.com.","type":5,"data":"assets.example."},
+		{"name":"assets.example.","type":1,"data":"185.199.108.133"},
+		{"name":"assets.example.","type":1,"data":"198.18.0.1"},
+		{"name":"other.example.","type":1,"data":"140.82.113.5"}]}`
+	var dnsPodCalls atomic.Int32
+	system := func(_ context.Context, network, name string) ([]netip.Addr, error) {
+		if network != "ip" || name != host+"." {
+			t.Errorf("bad system lookup %s %s", network, name)
+		}
+		return []netip.Addr{netip.MustParseAddr(early)}, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme != "https" || req.URL.Path != "/resolve" || req.URL.Query().Get("name") != host || req.Header.Get("Accept") != "application/dns-json" {
+			t.Errorf("invalid encrypted query: %s", req.URL)
+		}
+		body := strings.ReplaceAll(aReply, "GitHub.com", host)
+		if req.URL.Host == "doh.pub" {
+			dnsPodCalls.Add(1)
+			switch req.URL.Query().Get("type") {
+			case "A":
+				select {
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				case <-time.After(420 * time.Millisecond):
+				}
+				body = payload
+			case "AAAA":
+				body = "{}"
+			default:
+				t.Error("unexpected query type")
+			}
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	if ips, err := lookup(context.Background(), host, true, system, client); err != nil || fmt.Sprint(ips) != "[140.82.113.4]" || dnsPodCalls.Load() != 0 {
+		t.Fatalf("unexpected first pass %v %v, DNSPod calls %d", ips, err, dnsPodCalls.Load())
+	}
+	got, err := collect(context.Background(), host, true, true, system, client)
+	if err != nil || len(got) != 2 || !slices.Contains(got, netip.MustParseAddr(late)) || dnsPodCalls.Load() != 2 {
+		t.Fatalf("missing DNSPod retry result or invalid answer leaked %v %v, DNSPod calls %d", got, err, dnsPodCalls.Load())
+	}
+}
+
+func TestRetryRespectsSystemOnlyAndCancellation(t *testing.T) {
+	system := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("140.82.113.4")}, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("DoH request made with DoH disabled")
+		return nil, errors.New("unexpected request")
+	})}
+	if ips, err := collect(context.Background(), "github.com", false, true, system, client); err != nil || len(ips) != 1 {
+		t.Fatal(ips, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ips, err := Retry(ctx, "github.com", true); !errors.Is(err, context.Canceled) || len(ips) != 0 {
+		t.Fatal(ips, err)
+	}
+	entered := make(chan struct{}, 6)
+	exited := make(chan struct{}, 6)
+	client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		entered <- struct{}{}
+		<-req.Context().Done()
+		exited <- struct{}{}
+		return nil, req.Context().Err()
+	})
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := collect(ctx, "github.com", true, true, system, client); result <- err }()
+	all := func(ch <-chan struct{}) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for range 6 {
+			select {
+			case <-ch:
+			case <-deadline:
+				t.Fatal("timeout waiting for all encrypted requests")
+			}
+		}
+	}
+	all(entered)
+	cancel()
+	all(exited)
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestNoAmbiguousAlias(t *testing.T) {
+	bad := strings.Replace(aReply, `"Answer":[`, `"Answer":[{"name":"github.com","type":5,"data":"other.com"},`, 1)
+	if got := answers([]byte(bad), "github.com", 1); len(got) != 0 {
+		t.Fatal(got)
 	}
 }

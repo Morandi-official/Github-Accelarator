@@ -55,7 +55,7 @@ func Public(ip netip.Addr) bool {
 var dnsClient = &http.Client{
 	Transport: &http.Transport{
 		DialContext:            dialDNS,
-		TLSHandshakeTimeout:    2 * time.Second,
+		TLSHandshakeTimeout:    3 * time.Second,
 		ForceAttemptHTTP2:      true,
 		IdleConnTimeout:        30 * time.Second,
 		MaxConnsPerHost:        4,
@@ -67,9 +67,13 @@ var dnsClient = &http.Client{
 // Bootstrap independently of local DNS (e.g. Android without cgo). Only
 // the TCP destination changes. HTTP Host, SNI and TLS verification use
 // the resolver's original hostname.
+const retryOnlyProvider = "doh.pub"
+
 var providers = map[string][2]string{
 	"dns.alidns.com": {"223.5.5.5", "2400:3200::1"},
 	"dns.google":     {"8.8.8.8", "2001:4860:4860::8888"},
+	// DNSPod publishes two A records for doh.pub and no AAAA record.
+	retryOnlyProvider: {"1.12.12.12", "120.53.53.53"},
 }
 
 func dialDNS(ctx context.Context, network, address string) (net.Conn, error) {
@@ -78,7 +82,7 @@ func dialDNS(ctx context.Context, network, address string) (net.Conn, error) {
 	if err != nil || !known || port != "443" {
 		return nil, fmt.Errorf("未知的 DNS 服务地址 %q", address)
 	}
-	d := net.Dialer{Timeout: 900 * time.Millisecond}
+	d := net.Dialer{Timeout: 1500 * time.Millisecond}
 	conn, err := d.DialContext(ctx, network, net.JoinHostPort(ips[0], port))
 	if err != nil && ctx.Err() == nil {
 		return d.DialContext(ctx, network, net.JoinHostPort(ips[1], port))
@@ -93,12 +97,30 @@ func Lookup(ctx context.Context, host string, doh bool) ([]netip.Addr, error) {
 	return lookup(ctx, host, doh, net.DefaultResolver.LookupNetIP, dnsClient)
 }
 
+// Retry collects late responses after a failed TLS selection. A quick but
+// incorrect address must not cut off slower encrypted sources. DNSPod is only
+// queried on this second pass and only when the user enabled DoH.
+func Retry(ctx context.Context, host string, doh bool) ([]netip.Addr, error) {
+	return collect(ctx, host, doh, true, net.DefaultResolver.LookupNetIP, dnsClient)
+}
+
 type systemLookup func(context.Context, string, string) ([]netip.Addr, error)
 
 const maxCandidates = 12
 
 func lookup(parent context.Context, host string, doh bool, system systemLookup, client *http.Client) ([]netip.Addr, error) {
-	ctx, cancel := context.WithTimeout(parent, 2500*time.Millisecond)
+	return collect(parent, host, doh, false, system, client)
+}
+
+func collect(parent context.Context, host string, doh, retry bool, system systemLookup, client *http.Client) ([]netip.Addr, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	budget := 2500 * time.Millisecond
+	if retry {
+		budget = 3500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	host = normalize(host)
 	// One buffered slot per query allows late results to finish after cancellation.
@@ -114,6 +136,9 @@ func lookup(parent context.Context, host string, doh bool, system systemLookup, 
 	}()
 	if doh {
 		for provider := range providers {
+			if provider == retryOnlyProvider && !retry {
+				continue
+			}
 			endpoint := "https://" + provider + "/resolve"
 			for _, typ := range []int{1, 28} {
 				pending++
@@ -150,6 +175,9 @@ collect:
 				continue
 			}
 			batches = append(batches, batch)
+			if retry {
+				continue
+			}
 			// A plausible public IP from campus DNS can still be incorrect.
 			// Wait longer for one usable encrypted response, then give
 			// sibling A/AAAA replies a short chance to catch up.
@@ -241,7 +269,7 @@ func answers(body []byte, host string, typ int) []netip.Addr {
 	if json.Unmarshal(body, &msg) != nil || msg.Status == nil || *msg.Status != 0 || msg.TC {
 		return nil
 	}
-	// AliDNS returns one object, Google a one-element array.
+	// AliDNS returns one object, Google and DNSPod a one-element array.
 	var questions []record
 	if json.Unmarshal(msg.Question, &questions) != nil {
 		var q record
@@ -258,7 +286,11 @@ func answers(body []byte, host string, typ int) []netip.Addr {
 	aliases := map[string]string{}
 	for _, rr := range msg.Answer {
 		if rr.Type == 5 {
-			aliases[normalize(rr.Name)] = normalize(rr.Data)
+			owner, target := normalize(rr.Name), normalize(rr.Data)
+			if old, ok := aliases[owner]; ok && old != target {
+				return nil
+			}
+			aliases[owner] = target
 		}
 	}
 	for depth := 0; ; depth++ {

@@ -18,6 +18,7 @@ cp docs/dashboard.png "$stage/docs/"
 cp "$(go env GOROOT)/LICENSE" "$stage/Go-LICENSE.txt"
 printf 'https://github.com/Morandi-official/Github-Accelarator/tree/v%s\n' "$version" > "$stage/SOURCE.txt"
 printf '%s\r\n' '@echo off' 'chcp 65001 >nul' '"%~dp0ga.exe" open -mode flclash -flclash-port 7890' 'if errorlevel 1 pause' > "$stage/FlClash.cmd"
+printf '%s\r\n' '@echo off' 'chcp 65001 >nul' '"%~dp0ga.exe" open -mode direct' 'if errorlevel 1 pause' > "$stage/Campus.cmd"
 for target in windows-amd64 android-arm64; do
     os=${target%-*}
     arch=${target#*-}
@@ -25,7 +26,7 @@ for target in windows-amd64 android-arm64; do
     files=(LICENSE Go-LICENSE.txt NOTICE.md README.md SOURCE.txt docs/dashboard.png)
     if [[ $os == windows ]]; then
         exe=ga.exe
-        files+=(FlClash.cmd)
+        files+=(FlClash.cmd Campus.cmd)
     fi
     GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$version" -o "$stage/$exe" .
     name="Github-Accelarator-v$version-$target"

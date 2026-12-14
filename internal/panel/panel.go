@@ -1,4 +1,4 @@
-// Package panel provides the local start page and read-only diagnostics.
+// Package panel provides the local start page, diagnostics and public file downloads.
 package panel
 
 import (
@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/rawfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 )
 
@@ -53,6 +54,12 @@ func Handler(addr string, status Status, router *route.Manager, proxy http.Handl
 			snapshot.Mode, snapshot.UpstreamPort, snapshot.Detail = s.Mode, s.Port, s.Detail
 			snapshot.DoH = status.DoH && s.Mode == "direct"
 			json.NewEncoder(w).Encode(snapshot)
+		case r.Method == "POST" && r.URL.Path == "/api/raw":
+			if r.Header.Get("X-GA-Action") != "raw" || r.Header.Get("Origin") != "http://"+addr {
+				http.Error(w, "local only", http.StatusForbidden)
+				return
+			}
+			rawfile.Serve(w, r, router.Dial)
 		case r.Method == "POST" && r.URL.Path == "/api/check":
 			if r.Header.Get("X-GA-Action") != "check" || r.Header.Get("Origin") != "http://"+addr {
 				http.Error(w, "local only", http.StatusForbidden)
@@ -65,7 +72,7 @@ func Handler(addr string, status Status, router *route.Manager, proxy http.Handl
 				http.Error(w, "busy", http.StatusTooManyRequests)
 				return
 			}
-			ctx, cancel := context.WithTimeout(r.Context(), 17*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 29*time.Second)
 			defer cancel()
 			w.Header().Set("Content-Type", "application/json")
 			r, _ := router.Snapshot()

@@ -28,28 +28,35 @@ type Router struct {
 	cache   map[string]*entry
 	slots   chan struct{}
 	lookup  func(context.Context, string, bool) ([]netip.Addr, error)
+	retry   func(context.Context, string, bool) ([]netip.Addr, error)
 	probe   func(context.Context, string, netip.AddrPort) error
 	connect func(context.Context, string, string) (net.Conn, error)
 }
 
 type entry struct {
-	ready   chan struct{}
-	expires time.Time
-	results map[netip.AddrPort]rank.Result
-	err     error
+	attempted int
+	detail    string
+	finished  chan struct{}
+	ready     chan struct{}
+	expires   time.Time
+	results   map[netip.AddrPort]rank.Result
+	err       error
 }
 
 func New(mode string, port int, doh bool) *Router {
-	dial := (&net.Dialer{Timeout: 1800 * time.Millisecond}).DialContext
+	dial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	r := &Router{lifetime: context.Background(), mode: mode, port: port, doh: doh, cache: make(map[string]*entry),
-		slots: make(chan struct{}, 12), lookup: resolve.Lookup, connect: dial}
+		slots: make(chan struct{}, 16), lookup: resolve.Lookup, retry: resolve.Retry, connect: dial}
 	r.probe = func(ctx context.Context, host string, addr netip.AddrPort) error {
 		conn, err := dial(ctx, "tcp", addr.String())
 		if err != nil {
-			return err
+			return &probeError{"TCP", err}
 		}
 		defer conn.Close()
-		return handshake(ctx, host, conn)
+		if err := handshake(ctx, host, conn); err != nil {
+			return &probeError{"TLS", err}
+		}
+		return nil
 	}
 	return r
 }
@@ -62,6 +69,10 @@ func handshake(ctx context.Context, host string, conn net.Conn) error {
 }
 
 func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
+	return r.dial(ctx, host, nil)
+}
+
+func (r *Router) dial(ctx context.Context, host string, report *Report) (net.Conn, error) {
 	if !tunnel.Allowed(host) {
 		return nil, errors.New("仅支持 GitHub HTTPS")
 	}
@@ -74,12 +85,12 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 	default:
 		return upstream.Dial(ctx, r.mode, r.port, host)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 24*time.Second)
 	defer cancel()
 	r.mu.Lock()
 	e := r.cache[host]
-	if e == nil || time.Now().After(e.expires) {
-		e = &entry{ready: make(chan struct{}), expires: time.Now().Add(3 * time.Minute), results: make(map[netip.AddrPort]rank.Result)}
+	if e == nil || time.Now().After(e.expires) || (report != nil && e.err != nil) {
+		e = &entry{finished: make(chan struct{}), ready: make(chan struct{}), expires: time.Now().Add(3 * time.Minute), results: make(map[netip.AddrPort]rank.Result)}
 		r.cache[host] = e
 		go r.measure(host, e)
 	}
@@ -89,6 +100,13 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 		return nil, ctx.Err()
 	case <-e.ready:
 	}
+	if report != nil {
+		r.mu.Lock()
+		report.Detail, report.Attempted = e.detail, e.attempted
+		report.selection = time.Since(report.start)
+		r.mu.Unlock()
+	}
+	waitForMore := e.finished
 	// Refresh the list between attempts. Other candidates may have completed
 	// their TLS checks while the first TCP connection was in progress.
 	tried := map[netip.AddrPort]bool{}
@@ -107,6 +125,15 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 		}
 		best := rank.Top(rows)
 		if len(best) == 0 {
+			if waitForMore != nil {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-waitForMore:
+					waitForMore = nil
+					continue
+				}
+			}
 			break
 		}
 		target := best[0].Endpoint
@@ -127,74 +154,18 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 		delete(r.cache, host)
 	}
 	r.mu.Unlock()
-	return nil, fmt.Errorf("%s 的已验证地址暂时无法连接，请重试或改用 FlClash", host)
-}
-
-// measure adapts the bounded worker and repeated-success measurements of
-// XIU2/CloudflareSpeedTest task/tcping.go to full TLS handshakes. The first
-// verified path unblocks waiting clients while ranking continues in the
-// background. A cancelled request must not cancel another client's probe.
-func (r *Router) measure(host string, e *entry) {
-	ctx, cancel := context.WithTimeout(r.lifetime, 10*time.Second)
-	defer cancel()
-	ips, err := r.lookup(ctx, host, r.doh)
-	var once sync.Once
-	ready := func() { close(e.ready) }
-	var wg sync.WaitGroup
-	for _, ip := range ips {
-		if !resolve.Public(ip) {
-			continue
-		}
-		addr := netip.AddrPortFrom(ip, 443)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			var total time.Duration
-			var successes int
-			for sent := 1; sent <= 2; sent++ {
-				select {
-				case r.slots <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
-				timeout, stop := context.WithTimeout(ctx, 2800*time.Millisecond)
-				start := time.Now()
-				probeErr := r.probe(timeout, host, addr)
-				delay := time.Since(start)
-				stop()
-				<-r.slots
-				if probeErr == nil {
-					total += delay
-					successes++
-				}
-				if successes == 0 {
-					continue
-				}
-				r.mu.Lock()
-				e.results[addr] = rank.Result{Endpoint: addr, Loss: float64(sent-successes) / float64(sent), Delay: total / time.Duration(successes)}
-				r.mu.Unlock()
-				once.Do(ready)
-			}
-		}()
-	}
-	wg.Wait()
-	once.Do(func() {
-		if err == nil {
-			err = fmt.Errorf("%s 没有通过 TLS 验证的地址，请检查网络、系统时间或使用 FlClash", host)
-		}
-		r.mu.Lock()
-		e.err = err
-		e.expires = time.Now().Add(3 * time.Second)
-		r.mu.Unlock()
-		ready()
-	})
+	return nil, errors.New("已验证地址再次连接失败，请重新检测")
 }
 
 type Report struct {
-	Host     string `json:"host"`
-	Endpoint string `json:"endpoint"`
-	MS       int64  `json:"ms"`
-	Error    string `json:"error"`
+	start     time.Time
+	selection time.Duration
+	Detail    string `json:"detail"`
+	Attempted int    `json:"attempted"`
+	Host      string `json:"host"`
+	Endpoint  string `json:"endpoint"`
+	MS        int64  `json:"ms"`
+	Error     string `json:"error"`
 }
 
 // Check times a fresh TLS connection using the same route as a real client.
@@ -207,15 +178,23 @@ func (r *Router) Check(ctx context.Context) []Report {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res := Report{Host: host}
-			start := time.Now()
-			conn, err := r.Dial(ctx, host)
+			res := Report{Host: host, start: time.Now()}
+			conn, err := r.dial(ctx, host, &res)
+			connected := time.Since(res.start)
 			if err == nil {
 				defer conn.Close()
 				res.Endpoint = conn.RemoteAddr().String()
-				err = handshake(ctx, host, conn)
+				if handshakeErr := handshake(ctx, host, conn); handshakeErr != nil {
+					err = errors.New(failureKind(&probeError{"TLS", handshakeErr}))
+				}
+				tlsTime := time.Since(res.start) - connected
+				if r.mode == "direct" {
+					res.Detail = fmt.Sprintf("选址 %d ms · TCP %d ms · TLS %d ms", res.selection.Milliseconds(), (connected - res.selection).Milliseconds(), tlsTime.Milliseconds())
+				} else {
+					res.Detail = fmt.Sprintf("建连 %d ms · TLS %d ms", connected.Milliseconds(), tlsTime.Milliseconds())
+				}
 			}
-			res.MS = time.Since(start).Milliseconds()
+			res.MS = time.Since(res.start).Milliseconds()
 			if err != nil {
 				res.Error = err.Error()
 			}

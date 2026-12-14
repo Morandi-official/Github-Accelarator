@@ -38,6 +38,9 @@ func TestPanelOriginAndScope(t *testing.T) {
 		{"POST", addr, "/api/check", "http://unrelated.example", 403},
 		{"POST", addr, "/api/check", "", 403},
 		{"GET", addr, "/api/check", "", 404},
+		{"POST", addr, "/api/raw", "http://unrelated.example", 403},
+		{"POST", addr, "/api/raw", "http://" + addr, 403},
+		{"GET", addr, "/api/raw", "", 404},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.Host = tc.host
