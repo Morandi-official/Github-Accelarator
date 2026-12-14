@@ -8,11 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Browser opens a dedicated Chromium profile. The caller keeps the PAC server
 // running for the lifetime of the browsing session.
-func Browser(pacURL, executable, startURL string) error {
+func Browser(pacURL, executable, startURL string, mapped ...string) error {
 	if executable == "" {
 		executable = findBrowser()
 		if executable == "" {
@@ -23,7 +24,7 @@ func Browser(pacURL, executable, startURL string) error {
 	if err != nil {
 		return err
 	}
-	cmd, err := browserCommand(pacURL, executable, configDir, startURL)
+	cmd, err := browserCommand(pacURL, executable, configDir, startURL, mapped...)
 	if err != nil {
 		return err
 	}
@@ -34,7 +35,7 @@ func Browser(pacURL, executable, startURL string) error {
 	return nil
 }
 
-func browserCommand(pacURL, executable, configDir, startURL string) (*exec.Cmd, error) {
+func browserCommand(pacURL, executable, configDir, startURL string, mapped ...string) (*exec.Cmd, error) {
 	u, err := url.Parse(pacURL)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil {
 		return nil, fmt.Errorf("PAC 地址必须指向本机服务")
@@ -50,13 +51,25 @@ func browserCommand(pacURL, executable, configDir, startURL string) (*exec.Cmd, 
 	}
 	// An already running Chromium instance ignores new PAC arguments when
 	// reusing its profile. Keep separate profiles for different service ports.
-	profile := filepath.Join(configDir, "Github-Accelarator", "browser", filepath.Base(executable)+"-"+u.Port())
+	name := filepath.Base(executable) + "-" + u.Port()
+	routeFlag := "--proxy-pac-url=" + pacURL
+	if len(mapped) > 0 {
+		// Do not override Chromium's system proxy in auto mode. These
+		// mappings only apply when the browser would resolve a host locally.
+		var rules []string
+		for _, host := range mapped {
+			rules = append(rules, "MAP "+host+":443 "+u.Host)
+		}
+		routeFlag = "--host-resolver-rules=" + strings.Join(rules, ", ")
+		name += "-auto"
+	}
+	profile := filepath.Join(configDir, "Github-Accelarator", "browser", name)
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return nil, err
 	}
 	return exec.Command(executable,
 		"--user-data-dir="+profile,
-		"--proxy-pac-url="+pacURL,
+		routeFlag,
 		"--no-first-run", "--no-default-browser-check", "--new-window",
 		startURL), nil
 }

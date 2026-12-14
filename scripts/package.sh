@@ -18,7 +18,7 @@ cp docs/dashboard.png "$stage/docs/"
 cp "$(go env GOROOT)/LICENSE" "$stage/Go-LICENSE.txt"
 printf 'https://github.com/Morandi-official/Github-Accelarator/tree/v%s\n' "$version" > "$stage/SOURCE.txt"
 printf '%s\r\n' '@echo off' 'chcp 65001 >nul' '"%~dp0ga.exe" open -mode flclash -flclash-port 7890' 'if errorlevel 1 pause' > "$stage/FlClash.cmd"
-for target in windows-amd64 windows-arm64 android-arm64; do
+for target in windows-amd64 android-arm64; do
     os=${target%-*}
     arch=${target#*-}
     exe=ga

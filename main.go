@@ -29,7 +29,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -50,7 +50,8 @@ func main() {
 
 func usage() {
 	fmt.Printf("%s %s · Morandi-official\n", app, version)
-	fmt.Println(`ga open                       启动服务并打开独立浏览器
+	fmt.Println(`ga open                       Windows 默认自动跟随 FlClash，打开独立浏览器
+ga open -mode direct          手动选择直连优选
 ga open -mode flclash         经本机 FlClash 的 HTTP 混合端口
 ga open -mode warp            经已启用的 WARP SOCKS5 代理
 ga serve                      仅启动本机服务和 PAC
@@ -91,7 +92,11 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("未知命令")
 	}
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	mode := flags.String("mode", "direct", "direct（直连优选）、flclash 或 warp")
+	defaultMode := "direct"
+	if runtime.GOOS == "windows" {
+		defaultMode = "auto"
+	}
+	mode := flags.String("mode", defaultMode, "auto（Windows 自动识别）、direct（直连优选）、flclash 或 warp")
 	flPort := flags.Int("flclash-port", 7890, "FlClash HTTP 或混合端口")
 	warpPort := flags.Int("warp-port", 40000, "WARP 本地 SOCKS5 端口")
 	doh := flags.Bool("doh", true, "直连同时使用阿里和 Google 加密 DNS")
@@ -119,15 +124,15 @@ func run(ctx context.Context, args []string) error {
 	}
 	upstream := 0
 	switch *mode {
-	case "direct":
+	case "direct", "auto":
 	case "flclash":
 		upstream = *flPort
 	case "warp":
 		upstream = *warpPort
 	default:
-		return errors.New("未知线路，请使用 direct、flclash 或 warp")
+		return errors.New("未知线路，请使用 auto、direct、flclash 或 warp")
 	}
-	if port < 0 || port > 65535 || (*mode != "direct" && (upstream < 1 || upstream > 65535)) {
+	if port < 0 || port > 65535 || ((*mode == "flclash" || *mode == "warp") && (upstream < 1 || upstream > 65535)) {
 		return errors.New("端口无效")
 	}
 	if cmd == "git" && port > 0 {
@@ -140,8 +145,13 @@ func run(ctx context.Context, args []string) error {
 		}
 		return launch.Git(ctx, base, tunnel.Hosts(), flags.Args())
 	}
-	router := route.New(*mode, upstream, *doh)
 	if cmd == "check" {
+		manager := route.Manage(*mode, upstream, 0, *doh)
+		defer manager.Close()
+		router, state := manager.Snapshot()
+		if *mode == "auto" {
+			fmt.Println(state.Mode, state.Detail)
+		}
 		bounded, cancel := context.WithTimeout(ctx, 17*time.Second)
 		defer cancel()
 		ok := true
@@ -172,8 +182,14 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("端口冲突，请重试")
 	}
 	base := "http://" + addr
-	status := panel.Status{App: app, Version: version, Mode: *mode, Port: port, UpstreamPort: upstream, Hosts: tunnel.Hosts(), DoH: *doh && *mode == "direct"}
+	router := route.Manage(*mode, upstream, port, *doh)
+	defer router.Close()
+	auto := *mode == "auto"
+	status := panel.Status{App: app, Version: version, Auto: auto, Port: port, Hosts: tunnel.Hosts(), DoH: *doh}
 	proxy := tunnel.Handler(router.Dial, addr)
+	if auto && cmd == "open" {
+		listener = tunnel.WithTLS(listener, router.Dial)
+	}
 	server := http.Server{Handler: panel.Handler(addr, status, router, proxy), ReadHeaderTimeout: 6 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 << 10}
 	defer server.Close()
 	done := make(chan error, 1)
@@ -184,7 +200,11 @@ func run(ctx context.Context, args []string) error {
 	fmt.Println("READY", addr)
 	fmt.Printf("%s %s · %s\n本机面板 %s/\n保持此窗口运行，按 Ctrl+C 退出。\n", app, version, *mode, base)
 	if cmd == "open" {
-		if err := launch.Browser(base+"/proxy.pac", browser, base+"/"); err != nil {
+		var mapped []string
+		if auto {
+			mapped = tunnel.Hosts()
+		}
+		if err := launch.Browser(base+"/proxy.pac", browser, base+"/", mapped...); err != nil {
 			return fmt.Errorf("启动浏览器失败，%w", err)
 		}
 	}

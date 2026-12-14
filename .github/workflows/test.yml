@@ -1,0 +1,27 @@
+name: Test
+on:
+  push:
+    branches: [main, 'verify/**']
+    paths: ['**.go', 'go.mod', 'internal/panel/**', '.github/workflows/test.yml']
+  pull_request:
+    paths: ['**.go', 'go.mod', 'internal/panel/**', '.github/workflows/test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: go version
+      - run: go vet ./...
+      - if: runner.os == 'Windows'
+        run: go test -v ./...
+      - if: runner.os == 'Linux'
+        run: go test -race ./...

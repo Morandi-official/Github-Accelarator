@@ -132,3 +132,23 @@ func TestGitConnect(t *testing.T) {
 		t.Fatal("parent environment changed")
 	}
 }
+
+func TestBrowserAutoPreservesSystemProxy(t *testing.T) {
+	dir := t.TempDir()
+	cmd, err := browserCommand("http://127.0.0.1:17891/proxy.pac", "chrome.exe", dir, "", "github.com", "api.github.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--host-resolver-rules=MAP github.com:443 127.0.0.1:17891, MAP api.github.com:443 127.0.0.1:17891"
+	if !slices.Contains(cmd.Args, want) {
+		t.Fatal(cmd.Args)
+	}
+	for _, arg := range cmd.Args {
+		if strings.HasPrefix(arg, "--proxy-") || strings.HasPrefix(arg, "--no-proxy") {
+			t.Errorf("unexpected proxy override %s", arg)
+		}
+		if strings.HasPrefix(arg, "--user-data-dir") && !strings.HasSuffix(arg, "-auto") {
+			t.Error("profile shared with legacy PAC")
+		}
+	}
+}

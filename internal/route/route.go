@@ -18,9 +18,11 @@ import (
 )
 
 type Router struct {
-	mode string
-	port int
-	doh  bool
+	lifetime context.Context
+	detail   string
+	mode     string
+	port     int
+	doh      bool
 
 	mu      sync.Mutex
 	cache   map[string]*entry
@@ -39,7 +41,7 @@ type entry struct {
 
 func New(mode string, port int, doh bool) *Router {
 	dial := (&net.Dialer{Timeout: 1800 * time.Millisecond}).DialContext
-	r := &Router{mode: mode, port: port, doh: doh, cache: make(map[string]*entry),
+	r := &Router{lifetime: context.Background(), mode: mode, port: port, doh: doh, cache: make(map[string]*entry),
 		slots: make(chan struct{}, 12), lookup: resolve.Lookup, connect: dial}
 	r.probe = func(ctx context.Context, host string, addr netip.AddrPort) error {
 		conn, err := dial(ctx, "tcp", addr.String())
@@ -63,7 +65,13 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 	if !tunnel.Allowed(host) {
 		return nil, errors.New("仅支持 GitHub HTTPS")
 	}
-	if r.mode != "direct" {
+	switch r.mode {
+	case "tun":
+		return dialTUN(ctx, host)
+	case "blocked":
+		return nil, errors.New(r.detail)
+	case "direct":
+	default:
 		return upstream.Dial(ctx, r.mode, r.port, host)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
@@ -127,7 +135,7 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 // verified path unblocks waiting clients while ranking continues in the
 // background. A cancelled request must not cancel another client's probe.
 func (r *Router) measure(host string, e *entry) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.lifetime, 10*time.Second)
 	defer cancel()
 	ips, err := r.lookup(ctx, host, r.doh)
 	var once sync.Once

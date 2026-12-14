@@ -31,6 +31,7 @@ button {
 }
 button:enabled:hover { background: #cdf0e7 }
 button:disabled { opacity: .62; cursor: default }
+[hidden] { display: none !important }
 button:focus-visible, input:focus-visible { outline: 3px solid #298bea; outline-offset: 2px }
 a { color: inherit; text-decoration: none }
 a:hover { text-decoration: underline }
@@ -78,7 +79,7 @@ input::placeholder { color: #677586 }
 .field input:focus-visible { outline: 0 }
 #open { background: #65e5c3; color: #092a30; font-size: 15px; height: 50px; padding: 0 22px; gap: 10px }
 #open:enabled:hover { background: #8df0d6 }
-#warning:not(:empty) { margin-top: 12px; color: #ffc7bd }
+#warning:not(:empty), #alert:not(:empty) { margin-top: 12px; color: #ffc7bd; overflow-wrap: anywhere; max-width: 693px }
 .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; margin: 20px 0 }
 .panel {
   min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 16px;
@@ -104,6 +105,11 @@ pre {
   background: #f0f5f8; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
 }
 #feedback:not(:empty) { margin-top: 10px; color: var(--accent) }
+#detail:not(:empty) {
+  margin: 12px 0 0; padding: 12px 14px; border-radius: 8px;
+  color: var(--accent); background: #edf8f5; overflow-wrap: anywhere;
+}
+#detail.bad:not(:empty) { color: #963c32; background: #fff2eb }
 footer { align-items: flex-start; gap: 8px; padding: 1px 2px }
 footer svg { margin-top: 2px }
 #version { white-space: nowrap; margin-left: auto }
@@ -198,7 +204,7 @@ footer svg { margin-top: 2px }
       <circle cx="339" cy="113" r="32" fill="#65e5c3"/>
       <path d="m326 103 11 10-11 10m14-20 11 10-11 10" stroke="#113a41" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
     </svg>
-    <div class="mode">
+    <div class="mode" role="status" aria-atomic="true">
       <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 16v-2m4 2v-6m4 6V6m4 10V2"/></svg>
       <span id="mode">正在读取模式</span><span id="route"></span>
     </div>
@@ -213,6 +219,7 @@ footer svg { margin-top: 2px }
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg>
       </button>
     </form>
+    <p id="alert" role="alert"></p>
     <p id="warning" role="alert"></p>
   </section>
 
@@ -244,19 +251,20 @@ footer svg { margin-top: 2px }
         <div class="row">
           <h2 id="switchTitle">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>
-            <span id="switchMode">使用 FlClash</span>
+            <span id="switchMode">连接方式</span>
           </h2>
-          <button class="copy" data-target="switch" disabled aria-label="复制切换模式命令"><svg width="16" height="16" aria-hidden="true"><use href="#copy"/></svg><span>复制</span></button>
+          <button class="copy" data-target="switch" hidden disabled aria-label="复制切换模式命令"><svg width="16" height="16" aria-hidden="true"><use href="#copy"/></svg><span>复制</span></button>
         </div>
-        <p id="switchHint">按 Ctrl+C 停止当前服务，再从程序目录运行命令。</p>
-        <pre><code id="switch">正在读取模式…</code></pre>
+        <p id="switchHint">正在读取模式…</p>
+        <p id="detail"></p>
+        <pre hidden><code id="switch"></code></pre>
       </section>
       <p id="feedback" role="status"></p>
     </div>
   </div>
   <footer>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 2 3.5 5v6q.2 7 8.5 11 8.3-4 8.5-11V5zM8 12l3 3 5-6"/></svg>
-    <span>此窗口仅代理指定的 GitHub 域名，其他网站直连。系统代理和 Git 配置保持不变。开启 TUN 时，流量仍可能经过 FlClash。</span>
+    <span>仅加速指定 GitHub 域名的 HTTPS 连接，不修改普通浏览器或系统设置。自动模式保留浏览器的系统代理，手动模式下专用窗口其他网站直连。TUN 仍可能接管流量。</span>
     <span id="version" class="mono"></span>
   </footer>
 </main>
@@ -269,7 +277,8 @@ const labels = new Map([
   ['raw.githubusercontent.com', '源文件'],
   ['release-assets.githubusercontent.com', 'Release 下载']
 ]);
-let settings;
+const modes = { direct: '直连优选', flclash: 'FlClash', warp: 'WARP', tun: 'TUN', blocked: '系统代理' };
+let settings, activeCheck;
 
 function element(tag, text, cls = '') {
   const node = document.createElement(tag);
@@ -304,8 +313,7 @@ function renderResults(results, pending = '待检测') {
   $('results').replaceChildren(...rows);
 }
 
-async function request(path, timeout, options) {
-  const controller = new AbortController();
+async function request(path, timeout, options, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(path, { ...options, signal: controller.signal, cache: 'no-store', redirect: 'error' });
@@ -317,24 +325,34 @@ async function request(path, timeout, options) {
 }
 
 $('check').addEventListener('click', async () => {
+  if (activeCheck || !settings || settings.mode === 'blocked') return;
+  const check = activeCheck = new AbortController();
   $('check').disabled = true;
   $('check').textContent = '检测中…';
   $('summary').textContent = '正在通过当前线路连接各项服务，请稍候。';
   renderResults(null, '检测中');
   try {
-    const results = await request('/api/check', 20000, { method: 'POST', headers: { 'X-GA-Action': 'check' } });
+    const results = await request('/api/check', 20000, { method: 'POST', headers: { 'X-GA-Action': 'check' } }, check);
+    if (check !== activeCheck) return;
     if (!Array.isArray(results)) throw new Error('结果不可用');
     renderResults(results);
     const count = $('results').querySelectorAll('.good').length;
-    const advice = settings.mode === 'direct' ? '请确认校园网已登录，或尝试 FlClash。' : '请检查上游代理及端口。';
+    const advice = {
+      direct: '请确认校园网已登录，或尝试 FlClash。',
+      tun: '请检查 TUN 连接和分流规则。'
+    }[settings.mode] || '请检查上游代理及端口。';
     $('summary').textContent = count + ' / ' + labels.size + ' 项可连接。' +
       (count === labels.size ? '耗时反映连接速度，实际下载速度会有差异。' : advice);
   } catch {
+    if (check !== activeCheck) return;
     renderResults(null, '未完成');
     $('summary').textContent = '未收到检测结果。请确认本地服务仍在运行，然后重试。';
   } finally {
-    $('check').disabled = false;
-    $('check').textContent = '重新检测';
+    if (check === activeCheck) {
+      activeCheck = null;
+      $('check').disabled = false;
+      $('check').textContent = '重新检测';
+    }
   }
 });
 
@@ -354,6 +372,11 @@ function targetURL() {
 // the supplied URL verbatim, query parameters, or a release filename.
 function updateGit() {
   if (!settings) return;
+  if (settings.mode === 'blocked') {
+    $('gitHint').textContent = '加速器暂停转发 Git 请求，请检查代理设置。';
+    $('git').textContent = '等待恢复…';
+    return;
+  }
   const url = targetURL();
   let project = 'OWNER/REPO';
   if (url && ['github.com', 'www.github.com'].includes(url.hostname)) {
@@ -401,39 +424,99 @@ for (const button of document.querySelectorAll('.copy')) {
   });
 }
 
-async function load() {
-  renderResults();
-  try {
-    const config = await request('/api/status', 4000);
-    const names = { direct: '直连优选', flclash: 'FlClash', warp: 'WARP' };
-    if (!Array.isArray(config.hosts) || !Number.isInteger(config.port) || !Object.hasOwn(names, config.mode)) throw new Error();
-    settings = config;
-    $('state').textContent = '本地服务已启动';
-    $('service').classList.add('good');
-    $('address').textContent = '127.0.0.1:' + config.port;
-    $('version').textContent = 'v' + config.version.replace(/^v/, '');
-    $('mode').textContent = names[config.mode];
-    $('route').textContent = config.mode === 'direct'
-      ? (config.doh ? '系统 DNS + DoH' : '系统 DNS') : '127.0.0.1:' + config.upstreamPort;
+function resetDiagnosis(message, disabled) {
+  // A previous route can still have a check in flight when the user switches.
+  activeCheck?.abort();
+  activeCheck = null;
+  $('check').disabled = disabled;
+  $('check').textContent = '开始检测';
+  $('summary').textContent = message;
+  renderResults(null, disabled ? '已暂停' : '待检测');
+}
 
-    const clash = config.mode === 'flclash';
-    const port = config.port === 17891 ? '' : ' -port ' + config.port;
+function showRoute(config) {
+  const { mode, auto, port, upstreamPort } = config;
+  const blocked = mode === 'blocked';
+  const changed = !settings || settings.mode !== mode || settings.port !== port ||
+    settings.upstreamPort !== upstreamPort || settings.doh !== config.doh || settings.auto !== auto;
+  if (changed) {
+    const prompt = settings ? '线路已切换，可重新检测当前连接。' : '检测当前线路能否连接 GitHub 的各项服务。';
+    resetDiagnosis(blocked ? '线路恢复后即可检测。' : prompt, blocked);
+  }
+  settings = config;
+  $('service').className = 'service good';
+  $('state').textContent = '本地服务已启动';
+  $('address').textContent = '127.0.0.1:' + port;
+  $('version').textContent = 'v' + config.version.replace(/^v/, '');
+  $('mode').textContent = (auto ? '自动 · ' : '') + modes[mode];
+  $('route').textContent = {
+    direct: config.doh ? '系统 DNS + DoH' : '系统 DNS',
+    tun: '跟随系统路由',
+    blocked: 'Git 与诊断暂停'
+  }[mode] || '127.0.0.1:' + upstreamPort;
+  $('alert').textContent = '';
+  $('open').disabled = false;
+  document.querySelector('[data-target="git"]').disabled = blocked;
+  updateGit();
+
+  const manual = !auto && !blocked && mode !== 'tun';
+  const copy = document.querySelector('[data-target="switch"]');
+  copy.hidden = copy.disabled = $('switch').parentElement.hidden = !manual;
+  $('detail').classList.toggle('bad', blocked);
+  if (manual) {
+    const clash = mode === 'flclash';
+    const flag = port === 17891 ? '' : ' -port ' + port;
     $('switchMode').textContent = clash ? '切换到直连优选' : '使用 FlClash';
-    $('switch').textContent = '.\\ga.exe open' + port + (clash ? ' -mode direct' : ' -mode flclash -flclash-port 7890');
+    $('switch').textContent = '.\\ga.exe open' + flag + (clash ? ' -mode direct' : ' -mode flclash -flclash-port 7890');
     $('switchHint').textContent = '在终端按 Ctrl+C 停止服务，再从程序目录运行。' +
       (clash ? '开启 TUN 时仍会受其路由影响。' : '请先启动 FlClash，混合端口按实际设置填写。');
-    updateGit();
-    for (const button of document.querySelectorAll('button')) button.disabled = false;
-  } catch {
-    settings = null;
-    $('service').classList.add('bad');
-    $('state').textContent = '服务不可用';
-    $('mode').textContent = '未连接';
-    $('warning').textContent = '无法读取本地服务。请重新启动 ga.exe 并刷新此页。';
-    $('git').textContent = $('switch').textContent = '等待本地服务…';
+    $('detail').textContent = '';
+  } else {
+    $('switchMode').textContent = blocked ? '检查代理设置' : '自动切换线路';
+    $('switchHint').textContent = blocked
+      ? '浏览器仍按系统设置访问。请检查 Windows 系统代理和 FlClash 的运行状态，识别到可用线路后会自动恢复。'
+      : '在 FlClash 中切换系统代理或 TUN 即可，无需重启加速器。只有新连接会使用新线路。';
+    const fallback = {
+      direct: '当前使用直连优选，优先选择连接稳定、延迟较低的地址。',
+      blocked: '加速器无法识别当前代理，已暂停 Git 和连通性诊断。',
+      tun: '新连接交给系统路由，具体出口取决于 TUN 的分流规则。',
+      flclash: '当前使用 FlClash 的本机代理，实际出口由其分流规则决定。',
+      warp: '当前使用本机 WARP 代理。'
+    };
+    $('detail').textContent = config.detail || fallback[mode];
   }
 }
-load();
+
+function offline() {
+  settings = null;
+  $('service').className = 'service bad';
+  $('state').textContent = '服务不可用';
+  $('mode').textContent = '未连接';
+  $('alert').textContent = '无法读取本地服务，正在重试。请检查 ga.exe 是否仍在运行。';
+  $('address').textContent = $('version').textContent = $('route').textContent = $('detail').textContent = '';
+  $('git').textContent = '等待本地服务…';
+  $('switchMode').textContent = '连接方式';
+  $('switchHint').textContent = '正在重新连接本地服务…';
+  $('switch').parentElement.hidden = document.querySelector('[data-target="switch"]').hidden = true;
+  for (const button of document.querySelectorAll('button')) button.disabled = true;
+  resetDiagnosis('本地服务恢复后即可检测。', true);
+}
+
+// Schedule only when the previous read has settled. An unchanged response
+// must not interrupt diagnostics, keyboard focus or the user's text selection.
+async function refresh() {
+  try {
+    const config = await request('/api/status', 4000);
+    if (!Array.isArray(config.hosts) || !Number.isInteger(config.port) || !Object.hasOwn(modes, config.mode) ||
+        typeof config.version !== 'string') throw new Error();
+    if (JSON.stringify(settings) !== JSON.stringify(config)) showRoute(config);
+  } catch {
+    if (settings !== null) offline();
+  }
+  if (!settings || settings.auto) setTimeout(refresh, 3000);
+}
+renderResults();
+refresh();
 </script>
 </body>
 </html>

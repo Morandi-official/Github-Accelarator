@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/Morandi-official/Github-Accelarator/internal/panel"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,7 +27,7 @@ func TestCLIArguments(t *testing.T) {
 }
 func TestPanelOriginAndScope(t *testing.T) {
 	const addr = "127.0.0.1:17891"
-	handler := panel.Handler(addr, panel.Status{App: app, Port: 17891}, nil, http.NotFoundHandler())
+	handler := panel.Handler(addr, panel.Status{App: app, Port: 17891}, route.Manage("direct", 0, 17891, true), http.NotFoundHandler())
 	for _, tc := range []struct {
 		method, host, path, origin string
 		want                       int

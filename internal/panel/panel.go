@@ -15,6 +15,8 @@ import (
 var page []byte
 
 type Status struct {
+	Auto         bool     `json:"auto"`
+	Detail       string   `json:"detail"`
 	App          string   `json:"app"`
 	Version      string   `json:"version"`
 	Mode         string   `json:"mode"`
@@ -24,7 +26,7 @@ type Status struct {
 	DoH          bool     `json:"doh"`
 }
 
-func Handler(addr string, status Status, router *route.Router, proxy http.Handler) http.Handler {
+func Handler(addr string, status Status, router *route.Manager, proxy http.Handler) http.Handler {
 	checking := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect || r.RequestURI == "/proxy.pac" {
@@ -46,7 +48,11 @@ func Handler(addr string, status Status, router *route.Router, proxy http.Handle
 			w.Write(page)
 		case r.Method == "GET" && r.URL.Path == "/api/status":
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(status)
+			snapshot := status
+			_, s := router.Snapshot()
+			snapshot.Mode, snapshot.UpstreamPort, snapshot.Detail = s.Mode, s.Port, s.Detail
+			snapshot.DoH = status.DoH && s.Mode == "direct"
+			json.NewEncoder(w).Encode(snapshot)
 		case r.Method == "POST" && r.URL.Path == "/api/check":
 			if r.Header.Get("X-GA-Action") != "check" || r.Header.Get("Origin") != "http://"+addr {
 				http.Error(w, "local only", http.StatusForbidden)
@@ -62,7 +68,8 @@ func Handler(addr string, status Status, router *route.Router, proxy http.Handle
 			ctx, cancel := context.WithTimeout(r.Context(), 17*time.Second)
 			defer cancel()
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(router.Check(ctx))
+			r, _ := router.Snapshot()
+			json.NewEncoder(w).Encode(r.Check(ctx))
 		default:
 			http.NotFound(w, r)
 		}
