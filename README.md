@@ -7,16 +7,15 @@
 | 设备 | 在 Release 中选择 | 启动 |
 | --- | --- | --- |
 | Windows 10/11，常见 Intel 或 AMD 电脑 | `windows-amd64.zip` | 解压后双击 `ga.exe` |
-| Windows on ARM，骁龙等 ARM 电脑 | `windows-arm64.zip` | 解压后双击 `ga.exe` |
 | Android 10+，64 位 ARM 手机 | `android-arm64.apk` | 安装后打开应用 |
 | Android 终端用户 | `android-arm64-termux.zip` | 在 Termux 的家目录解压 |
 
-先完成校园网网页登录，再尝试 **直连优选**。如果所有候选地址都无法建立可信连接，可以启动已有的 FlClash 并选用它的混合端口。本工具不提供代理节点或订阅。
+先完成校园网网页登录。Windows 用户平时只需双击 **ga.exe**。开启或关闭 FlClash 的系统代理后，程序会自动跟随，新连接使用新线路。Android 仍在应用内手动选择。程序不提供节点或订阅。
 
 ## Windows
 
-1. 将压缩包解压到独立文件夹。双击 `ga.exe`，保留控制台窗口。无需管理员权限。
-2. 程序会为 Edge 或 Chrome 创建独立的浏览器配置。点击 **开始检测** 可检查首页、API、原始文件、Release 下载四个域名。首次检测包含 DNS 查询与地址筛选时间。
+1. 从旧版本升级时先关闭旧版的专用浏览器和控制台。将新版 ZIP 解压到独立文件夹，双击 `ga.exe`，保留控制台窗口。无需管理员权限。
+2. 程序会为 Edge 或 Chrome 创建独立的浏览器配置。自动模式和旧版手动模式使用不同配置，首次使用可能需要重新登录。点击 **开始检测** 可检查首页、API、原始文件、Release 下载四个域名。首次检测包含 DNS 查询与地址筛选时间。
 3. 粘贴仓库或 Release 链接，点击 **打开 GitHub**。下载时保持服务运行。原来的浏览器窗口继续使用原有设置。
 4. 结束时先关闭专用浏览器窗口，再在控制台按 Ctrl+C。独立浏览器保留登录状态，公用电脑用完请退出 GitHub 账号。
 
@@ -25,16 +24,33 @@
 <a id="flclash"></a>
 ## 和 FlClash v0.9.4 一起使用
 
-在 FlClash 的「工具 → 常规 → 端口」查看 **混合端口**。v0.9.4 [默认是 7890](https://github.com/chen08209/FlClash/blob/v0.9.4/lib/models/clash_config.dart#L44)，请以设备上的实际设置为准。
+### Windows 自动模式
 
-- **Windows** 先关闭之前的独立窗口和加速器，再启动 FlClash，选择可用节点。混合端口为 7890 时双击 `FlClash.cmd`。其他端口请在解压目录打开 PowerShell，用下方命令替换端口号。
-- **Android** 在启动页选择「通过 FlClash 连接」，输入混合端口。需要换线路时点「退出」回到启动页。
-- 上游只连接本机 `127.0.0.1` 的免认证 HTTP 或混合端口，不要求启用「允许局域网」。该模式将域名交给 FlClash，不进行本地 GitHub DNS 优选。代理拒绝请求时，加速器返回错误。
-- 系统代理与 TUN 是两种不同的设置。本工具不改动任何一种。已启用的 TUN 或 Android VPN 仍可能接管直连流量，最终出口也受 FlClash 的分流规则控制。
+`open`、`serve`、`check` 和单次 `ga git` 默认使用 `-mode auto`。加速器在建立新连接时读取 Windows 的默认局域网代理配置。控制台页面约每 3 秒刷新一次。已有连接不主动切断，浏览器如复用旧连接，可关闭相应标签再打开。关闭 FlClash 本身可能中断经过它的下载。
+
+| 当前状态 | 加速器如何处理 GitHub |
+| --- | --- |
+| 系统代理和 FlClash TUN 都未启用 | 对 GitHub 域名做直连优选。只在后台打开 FlClash、保留上次端口或其他程序占用 7890 均不会触发代理模式。 |
+| 启用 FlClash 系统代理 | 读取当前 HTTPS 对应的本机端口，并核对监听进程。浏览器优先使用系统代理，Git 和诊断把域名交给该端口。支持自定义混合端口。 |
+| 使用 FlClash v0.9.4 内置 PAC | 核对本机 PAC 服务和混合端口归属，按默认脚本格式识别端口。加速器不执行脚本。浏览器仍按系统 PAC 自行分流。 |
+| 只启用 FlClash TUN | 检测到活动的默认 FlClash 网卡后，使用系统解析和系统路由，保留 Fake-IP 映射，不叠加第二层代理。 |
+| 代理失效、来源无法确认、自定义 PAC 或 GitHub 在代理例外中 | 面板提示原因，暂停加速器的 Git 转发和诊断，避免静默直连。浏览器仍可使用系统代理，需由加速器直连的 GitHub 请求可能暂时失败。 |
+
+识别依据包括默认局域网代理开关、端口所属进程名（`FlClashCore.exe` 或 `FlClash.exe`）和活动的 `FlClash` 网卡名。程序不验证客户端数字签名，也不读取订阅或控制器密钥。自定义网卡名、单独的拨号连接、仅应用内设置的代理和自动发现脚本（WPAD）不在识别范围内。FlClash 分流规则仍可为单个请求选择 DIRECT。端口需要支持免认证 HTTP CONNECT，无需开启「允许局域网」。
+
+### 其他网站会受影响吗？
+
+自动模式只在专用浏览器的域名解析规则中映射 [GitHub 清单](internal/tunnel/tunnel.go)里的主机和 443 端口。浏览器选择代理时使用系统原有规则。选择直连时，清单内的 HTTPS 才进入本机隧道。其他网站不经过加速器，专用窗口中的网页若引用清单内的 GitHub 资源，这些资源也会使用相应线路。原浏览器窗口、其他应用、系统代理、hosts、FlClash 配置和 Git 全局设置都不会被修改。
+
+### 手动选择
+
+- **Windows** 仅在需要固定线路时使用手动模式。先关闭之前的专用窗口和加速器。双击 `FlClash.cmd` 可强制使用 7890。若需修改端口，请在解压目录打开 PowerShell，按下面示例操作。手动模式会给专用窗口指定 PAC，其他网站在这个窗口内直连，日常浏览建议继续使用自动模式或原浏览器。
+- **Android** 选择「通过 FlClash 连接」，在 FlClash「工具 → 常规 → 端口」查看混合端口并填入，v0.9.4 [默认是 7890](https://github.com/chen08209/FlClash/blob/v0.9.4/lib/models/clash_config.dart#L44)。切换时点「退出」回到启动页。已启用的 Android VPN 仍可接管网络流量。
 
 ```powershell
+.\ga.exe check
 .\ga.exe open -mode flclash -flclash-port 7890
-.\ga.exe check -mode flclash -flclash-port 7890
+.\ga.exe open -mode direct
 ```
 
 ## Android
@@ -69,7 +85,7 @@
 pkg install git unzip
 termux-setup-storage
 mkdir -p "$HOME/ga"
-unzip "$HOME/storage/downloads/Github-Accelarator-v0.1.0-android-arm64-termux.zip" -d "$HOME/ga"
+unzip "$HOME/storage/downloads/Github-Accelarator-v0.2.0-android-arm64-termux.zip" -d "$HOME/ga"
 chmod +x "$HOME/ga/ga"
 "$HOME/ga/ga" git clone https://github.com/Morandi-official/Github-Accelarator.git
 "$HOME/ga/ga" git -mode flclash -flclash-port 7890 -- -C Github-Accelarator fetch
@@ -80,17 +96,18 @@ chmod +x "$HOME/ga/ga"
 <a id="how"></a>
 ## 工作原理与限制
 
-- **本机隧道** 只监听 IPv4 回环地址，默认端口 `17891`，只接受[清单内的 GitHub 域名](internal/tunnel/tunnel.go)的 HTTPS CONNECT（443）。浏览器和 Git 自行完成端到端 TLS，不安装根证书，不解密登录凭据。局域网设备无法接入。本机其他进程也能访问该端口，请仅在可信设备上使用。
+- **本机隧道** 只监听 IPv4 回环地址，默认端口 `17891`，只转发[清单内的 GitHub 域名](internal/tunnel/tunnel.go)的 HTTPS（443）。对 CONNECT 隧道检查目标主机，对自动模式的浏览器直连流量读取 TLS ClientHello 中的域名（SNI）并原样转发。浏览器和 Git 自行完成端到端 TLS，不安装根证书，不解密登录凭据。局域网设备无法接入。本机其他进程也能访问该端口，请仅在可信设备上使用。
 - **直连优选** 同时尝试本机解析和阿里、Google 的 DNS over HTTPS（DoH），仅查询目标主机名。筛掉非公网、保留地址和常见 Clash Fake-IP。每个域名最多取 12 个 IPv4/IPv6 地址，每个候选最多两次 TLS 握手，校验原域名的证书。首个可信候选可立即使用，其余结果按失败比例和平均握手耗时排序。短时缓存 3 分钟，TCP 建连失败尝试备用地址。没有可验证地址时明确报错。
 - **隐私** DoH 服务可见查询的域名。Windows 可用 `ga.exe open -doh=false` 只查系统 DNS。Android 无 CGO 核心可能无法访问平台 DNS，直连依赖可用的 DoH。FlClash 和 WARP 模式由本机上游解析。程序不上传测速报告，不收集访问路径，不创建开机任务。
-- **分流范围** Windows 独立浏览器使用本地 PAC，仅代理指定 GitHub HTTPS 主机，其余网站使用 DIRECT。请勿将本服务填入系统全局代理。在停止服务前关闭专用窗口，浏览器无法加载 PAC 时可能自行直连。Android 只处理应用内浏览与下载。
+- **分流范围** Windows 自动模式依赖 Edge 或 Chrome 支持启动参数指定的域名映射。映射只用于本地解析，不接管系统代理。手动模式下本机 PAC 加载失败时浏览器可能自行直连。请勿把本服务填入系统全局代理。Android 只处理应用内浏览与下载。
 - **效果边界** TLS 连通时间不能代表大文件带宽。若网络阻断所有可用路径、限速或 GitHub 服务异常，直连优选无法保证提速。请遵守所在网络的使用规定。
 
 ### 其他选项
 
 | 需求 | Windows 命令 |
 | --- | --- |
-| 检测直连 | `.\ga.exe check` |
+| 检测当前自动线路 | `.\ga.exe check` |
+| 仅检测直连 | `.\ga.exe check -mode direct` |
 | 默认端口被占用 | `.\ga.exe open -port 17892` |
 | 手动指定浏览器 | `.\ga.exe open -browser "C:\Program Files\Google\Chrome\Application\chrome.exe"` |
 | 只启动本机服务 | `.\ga.exe serve` |
