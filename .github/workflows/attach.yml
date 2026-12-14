@@ -1,0 +1,79 @@
+name: Attach verified v0.2.1 packages
+on:
+  push:
+    branches: [packages/v0.2.1]
+    paths: [.github/workflows/attach.yml]
+permissions:
+  contents: write
+jobs:
+  attach:
+    if: github.repository == 'Morandi-official/Github-Accelarator' && github.actor == 'Morandi-official'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify files and attach to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach --quiet FETCH_HEAD
+          echo 'e3ed0a867fa9919e5b13e014337742be474c3ce54a3c32388fb2aaf6f267899c  SHA256SUMS.txt' | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/481223298" --jq '[.draft, .tag_name, .author.login] | @tsv')
+          [[ "$draft" == $'true\tv0.2.1\tMorandi-official' ]]
+          while read -r hash name; do
+            gh release upload v0.2.1 "$name" --repo "$GITHUB_REPOSITORY"
+          done < SHA256SUMS.txt
+          gh release upload v0.2.1 SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+  windows:
+    if: github.repository == 'Morandi-official/Github-Accelarator' && github.actor == 'Morandi-official'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test direct HTTPS, Git, Release, Raw and public file API
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "Github-Accelarator-v0.2.1-windows-amd64.zip"
+          $expected = '064bd48db54b61c1028a5bb3d93b1eb904ab9d8cfb63dd49c11a702663c45810'
+          if ((Get-FileHash $zip).Hash -ne $expected) { throw 'Zip hash mismatch' }
+          Expand-Archive -Path $zip -DestinationPath win
+          $exe = (Resolve-Path .\win\ga.exe).Path
+          & $exe version
+          & $exe check -mode direct
+          if ($LASTEXITCODE -ne 0) { throw 'Direct test failed' }
+          & $exe git -mode direct ls-remote https://github.com/Morandi-official/Github-Accelarator.git HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Git failed' }
+          $base = 'http://127.0.0.1:24893'
+          $p = Start-Process -NoNewWindow -FilePath $exe -ArgumentList 'serve','-mode','direct','-port','24893' -PassThru
+          try {
+            Start-Sleep 1
+            if ($p.HasExited) { throw 'Local service stopped' }
+            $state = Invoke-RestMethod "$base/api/status" -NoProxy
+            if ($state.mode -ne "direct" -or $state.version -ne "0.2.1") { throw 'Not in direct mode' }
+            $repo = "Morandi-official/Github-Accelarator"
+            $url = "https://raw.githubusercontent.com/$repo/v0.2.0/README.md"
+            curl.exe -fsS --proxy $base --max-time 45 $url -o original.txt
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash original.txt).Hash -ne 'c37ae9b74c3c101f9fbc99dc1847ec74c302e2f6dc3b436e9a2156c254ffd465') { throw 'Raw file mismatch' }
+            Write-Output 'PASS Raw file SHA256'
+            curl.exe -fsSL --proto-redir '=https' --proxy $base --max-time 60 "https://github.com/$repo/releases/download/v0.2.0/SHA256SUMS.txt" -o asset.txt
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash asset.txt).Hash -ne '1306da77f86e13426387f57f6503edbb7ca3216613bd4012fdaf3f61a68d8981') { throw 'Release asset mismatch' }
+            Write-Output 'PASS Release asset SHA256'
+            $headers = @{Origin=$base; 'X-GA-Action'='raw'}
+            $body = @{url=$url} | ConvertTo-Json -Compress
+            Invoke-WebRequest -NoProxy -Method Post -Headers $headers -ContentType application/json -Uri "$base/api/raw" -Body $body -OutFile api.txt
+            if ((Get-FileHash api.txt).Hash -ne (Get-FileHash original.txt).Hash) { throw 'API file mismatch' }
+            Write-Output 'PASS API matches Raw'
+            curl.exe -fsS --proxy $base --max-time 60 -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/$repo/contents/$($zip)?ref=packages%2Fv0.2.1" -o downloaded.zip
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash downloaded.zip).Hash -ne $expected) { throw 'Package from GitHub API mismatch' }
+            Write-Output 'PASS API package SHA256'
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
