@@ -23,6 +23,8 @@ type primary struct {
 }
 
 type pageJob struct {
+	edge     bool
+	hits     uint64
 	expected netip.Addr // empty while looking for a replacement
 	cancel   context.CancelFunc
 	result   <-chan pageResult
@@ -93,7 +95,7 @@ func (p *primary) afterWrite(ctx context.Context, m monitor, ip netip.Addr, fres
 	p.checked = netip.Addr{}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	out := make(chan pageResult, 1)
-	p.job = pageJob{ip, cancel, out}
+	p.job = pageJob{expected: ip, cancel: cancel, result: out}
 	go func() {
 		defer cancel()
 		delay, status := m.verify(ctx, ip)

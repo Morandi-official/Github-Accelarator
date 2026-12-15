@@ -24,13 +24,18 @@ const (
 
 type writer func(map[string]netip.Addr) ([]string, error)
 type monitor struct {
-	detect    func() winproxy.State
-	apply     writer
-	examine   func(context.Context, survey, bool, []netip.Addr, func(report))
-	verify    func(context.Context, netip.Addr) (time.Duration, string)
-	alternate func(context.Context, []netip.Addr) choice
-	browser   func(netip.Addr) winproxy.BrowserState
-	interval  time.Duration
+	directOnly bool
+	desktop    bool
+	edge       func(context.Context) string
+	relay      func(context.Context, []netip.Addr) (relayServer, error)
+	localReady func(context.Context) bool
+	detect     func() winproxy.State
+	apply      writer
+	examine    func(context.Context, survey, bool, []netip.Addr, func(report))
+	verify     func(context.Context, netip.Addr) (time.Duration, string)
+	alternate  func(context.Context, []netip.Addr) choice
+	browser    func(netip.Addr) winproxy.BrowserState
+	interval   time.Duration
 }
 
 func system() monitor {
@@ -89,10 +94,11 @@ type session struct {
 	skipped      []string
 	page         primary
 	browser      observation
+	edge         edgeState
 }
 
 func (s session) view() pinview.State {
-	v := pinview.State{Paused: s.paused, Busy: s.busy || s.page.job.result != nil}
+	v := pinview.State{Paused: s.paused, Busy: s.busy || s.page.job.result != nil || s.readyEdge()}
 	names := hostfile.Hosts()
 	active := !s.paused && s.network.Mode == "direct"
 	n := 0
@@ -111,7 +117,15 @@ func (s session) view() pinview.State {
 			v.CanSwitch = true
 			label = "复核中"
 			if c.ip == s.page.checked {
-				label = "已验证"
+				label = s.edge.label(c.ip)
+				if s.page.job.edge {
+					label = "Edge 检测"
+				}
+				v.CanEdge = s.edge.available && !v.Busy
+				if s.edge.relay != nil {
+					v.Relay = true
+					c.ip = localWeb
+				}
 				n++
 			}
 		case c.ip.IsValid():
@@ -139,6 +153,13 @@ func (s session) view() pinview.State {
 			v.Detail = s.network.Detail
 			v.Problem = true
 		}
+	case s.page.job.edge || s.readyEdge():
+		v.Title = "正在用 Edge 验证仓库"
+		v.Detail = "临时窗口在后台读取仓库文件列表。失败时自动测试其他直连 IP。"
+		if s.edge.relay != nil {
+			v.Title = "正在验证本机 HTTPS 接力"
+			v.Detail = "仅接力 github.com:443。验证失败将自动撤销，使用 SSH 请点「退回直连」。"
+		}
 	case s.page.job.expected.IsValid():
 		v.Title = "正在复核 GitHub 首页"
 		v.Detail = "已临时写入地址。正在按域名核对系统连接并读取完整首页。"
@@ -147,6 +168,8 @@ func (s session) view() pinview.State {
 		v.Detail = "已撤销原主站记录。正在测试其他地址。"
 		if s.page.last == browserStall {
 			v.Detail = "浏览器连接主站持续超时，正在单独更换主站 IP。换好后请刷新网页。"
+		} else if edgeFailure(s.page.last) {
+			v.Detail = s.page.last + "，正在为日常浏览器测试其他直连 IP。"
 		} else if s.page.last != "" && s.page.last != "手动换址" {
 			v.Detail = "系统复核" + s.page.last + "，已撤销该地址，正在测试其他 IP。"
 		}
@@ -185,6 +208,17 @@ func (s session) view() pinview.State {
 			v.Detail = "主站已通过系统验证。其他未通过的域名保留原解析，将自动重试。"
 		default:
 			v.Detail = fmt.Sprintf("系统直连读取完整首页用时 %.2f 秒。浏览器仍超时，可点「换主站 IP」。", s.page.delay.Seconds())
+		}
+	}
+	if s.edge.desktop && !v.Busy && active && s.page.checked.IsValid() {
+		s.edge.describe(&v, n, len(names))
+		if s.edge.status == "Edge 通过" {
+			switch {
+			case s.browser.consecutive >= 2:
+				v.Detail = s.browser.notice(s.page.checked)
+			case !s.data[release].ip.IsValid() || slices.Contains(s.skipped, release):
+				v.Detail = "Edge 已读到仓库。Release 附件未锁定，请查看附件行的状态。"
+			}
 		}
 	}
 	return v
@@ -233,6 +267,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 	defer func() {
 		stop()
 		s.page.cancel()
+		defer s.edge.close()
 		if _, e := m.apply(nil); e != nil {
 			err = errors.Join(err, fmt.Errorf("退出恢复失败，请运行 ga.exe restore 并检查 hosts。%w", e))
 		}
@@ -248,7 +283,9 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		if _, e := m.apply(nil); e != nil {
 			return e
 		}
-		s = session{network: n, paused: paused, data: make(survey)}
+		s.edge.close()
+		s = session{network: n, paused: paused, data: make(survey),
+			edge: edgeState{desktop: m.desktop || m.edge != nil, available: m.edge != nil, directOnly: s.edge.directOnly || m.directOnly}}
 		if paused || n.Mode != "direct" {
 			publish(states, s.view())
 		}
@@ -292,6 +329,11 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 				wanted[name] = c.ip
 			}
 		}
+		ip := wanted[web]
+		local := s.edge.relay != nil && ip.IsValid() && s.edge.upstream == ip
+		if local {
+			wanted[web] = localWeb
+		}
 		skipped, e := m.apply(wanted)
 		if e != nil {
 			return e
@@ -300,16 +342,30 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			return reset(n, s.paused)
 		}
 		s.skipped = skipped
-		ip := wanted[web]
 		if slices.Contains(skipped, web) {
 			ip = netip.Addr{}
+			s.edge.recheck()
 		}
-		s.page.afterWrite(ctx, m, ip, freshWeb)
+		if local && ip.IsValid() {
+			s.page.checked = ip
+		} else {
+			if s.edge.relay != nil && s.edge.upstream.IsValid() {
+				s.edge.recheck()
+			}
+			s.edge.close()
+			s.page.afterWrite(ctx, m, ip, freshWeb)
+		}
 		if s.page.checked != s.browser.ip {
 			s.browser = observation{}
 		}
 		publish(states, s.view())
 		return nil
+	}
+	// Rollback and trial writes take the same route guards as every other
+	// hosts change. On failure, return to a system-verified Git address.
+	fallback := func() error {
+		pending[web] = s.fallback(ctx, m)
+		return commit()
 	}
 	// A user switch and a failed system read invalidate only github.com.
 	// Unrelated probes may continue. Suppress later results from the old
@@ -326,16 +382,37 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			ignoreWeb = true
 			seen[web] = true
 		}
-		if reason == "手动换址" {
-			s.page.replacements = 0
+		if reason == "手动换址" || reason == browserStall {
+			s.edge.recheck()
+			if reason == "手动换址" {
+				s.page.replacements = 0
+				if s.edge.relay != nil {
+					s.edge.directOnly = true
+					s.edge.upstream = netip.Addr{}
+					s.page.cancel()
+					pending[web] = s.data[web]
+					return commit()
+				}
+			}
 		}
 		s.page.reject(ip, reason)
+		// Edge checks only run when the survey is idle. Preserve the
+		// system-verified Git route while looking for a better browser IP.
+		// This also avoids exposing new clients to untrusted DNS in between.
+		if edgeFailure(reason) && !s.busy && s.page.replacements < maxReplacements {
+			s.page.replace(ctx, m)
+			publish(states, s.view())
+			return nil
+		}
 		s.data[web] = choice{status: reason}
 		delete(pending, web)
 		if !resolutionError(reason) && s.page.replacements < maxReplacements {
 			s.page.replace(ctx, m)
 			s.data[web] = choice{status: "换址中"}
+		} else if len(s.edge.failed) > 0 && !resolutionError(reason) {
+			return fallback()
 		} else {
+			s.edge.recheck()
 			due = time.Now().Add(30 * time.Second)
 		}
 		return commit()
@@ -344,6 +421,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		return e
 	}
 	for ctx.Err() == nil {
+		if !due.IsZero() && s.readyEdge() {
+			s.startEdge(ctx, m)
+			publish(states, s.view())
+		}
 		if !s.paused && s.network.Mode == "direct" && !s.busy && s.page.job.result == nil && !time.Now().Before(due) {
 			start()
 		}
@@ -362,6 +443,17 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 						return e
 					}
 				}
+			case "edge":
+				if s.view().CanEdge {
+					if n := m.detect(); n != s.network {
+						if e := reset(n, false); e != nil {
+							return e
+						}
+						continue
+					}
+					s.page.replacements = 0
+					s.edge.recheck()
+				}
 			case "refresh":
 				if !s.paused && !s.busy && s.page.job.result == nil {
 					if n := m.detect(); n != s.network {
@@ -369,6 +461,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 							return e
 						}
 					}
+					s.edge.recheck()
 					nextFull = time.Time{}
 					due = time.Time{}
 				}
@@ -387,7 +480,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 					return e
 				}
 			}
-			if ip := s.page.checked; ip.IsValid() && m.browser != nil {
+			if ip := s.page.checked; ip.IsValid() && m.browser != nil && !s.page.job.edge && s.edge.relay == nil {
 				before := s.browser.notice(ip)
 				if s.browser.observe(time.Now(), ip, m.browser(ip)) {
 					if e := replace(browserStall); e != nil {
@@ -407,12 +500,35 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 				}
 				continue
 			}
-			ip := s.page.job.expected
+			job := s.page.job
+			ip := job.expected
 			s.page.cancel()
-			if !ip.IsValid() {
+			if job.edge {
+				if s.edge.relay == nil && edgeFailure(page.reason) {
+					s.edge.failed = append(s.edge.failed, s.data[web])
+					s.edge.status = page.reason
+					if e := replace(page.reason); e != nil {
+						return e
+					}
+					continue
+				}
+				s.finishEdge(ip, page.reason, job.hits)
+				if s.edge.relay != nil && !s.edge.upstream.IsValid() {
+					pending[web] = s.data[web]
+					if e := commit(); e != nil {
+						return e
+					}
+				} else {
+					publish(states, s.view())
+				}
+			} else if !ip.IsValid() {
 				if page.next.ip.IsValid() {
 					pending[web] = page.next
 					if e := commit(); e != nil {
+						return e
+					}
+				} else if len(s.edge.failed) > 0 {
+					if e := fallback(); e != nil {
 						return e
 					}
 				} else {

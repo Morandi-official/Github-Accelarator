@@ -6,6 +6,8 @@ package pinview
 type State struct {
 	Title, Detail         string
 	Paused, Busy, Problem bool
+	Relay                 bool // The switch button can return to public addressing.
+	CanEdge               bool // The controller can start an isolated Edge check.
 	CanSwitch             bool // A replacement for github.com is available, even during checks.
 	Rows                  []Row
 }

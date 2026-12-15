@@ -66,12 +66,14 @@ type geometry struct {
 func (v *window) layout(r rect) geometry {
 	p := v.px
 	w, h := int(r.right), int(r.bottom)
-	l := geometry{width: w, height: h, pad: p(22), brand: p(63), hero: p(95), footer: p(74), buttonWidth: p(112), buttonHeight: p(38), gap: p(10)}
+	l := geometry{width: w, height: h, pad: p(22), brand: p(63), hero: p(95), footer: p(74), buttonHeight: p(38), gap: p(10)}
 	if w < p(800) {
 		l.pad = p(14)
-		l.buttonWidth = p(102)
 		l.gap = p(7)
 	}
+	// Reserve space for the two-line Edge notice, even at minimum width.
+	available := w - 2*l.pad - p(216) - (buttonCount-1)*l.gap
+	l.buttonWidth = min(p(112), available/buttonCount)
 	if h < p(542) {
 		l.brand = p(48)
 		l.hero = p(77)
@@ -259,20 +261,20 @@ func (v *window) draw(dc uintptr, r rect) {
 		c.text(value(row.Status), fontSmall, fg, status+p(14), y, last, z, center)
 	}
 	next := int(l.button(buttonRefresh).left) - p(6)
-	c.text("仅验证系统连接，浏览器可能使用缓存。", fontSmall, ink, x, b+p(7), next, b+l.footer/2+p(2), 0)
-	c.text("退出恢复 hosts。测速为小样本估算。", fontSmall, muted, x, b+l.footer/2-p(1), next, l.height-p(7), 0)
+	c.text("Edge 使用临时配置，日常窗口不变。", fontSmall, ink, x, b+p(7), next, b+l.footer/2+p(2), 0)
+	c.text("退出恢复 hosts。", fontSmall, muted, x, b+l.footer/2-p(1), next, l.height-p(7), 0)
 }
 
 func statusColors(status string) (fg, bg int) {
 	switch {
-	case status == "已验证", strings.HasPrefix(status, "已锁定"):
+	case status == "Edge 通过", status == "接力通过", status == "已验证", strings.HasPrefix(status, "已锁定"):
 		return teal, 0xddf7ed
 	case strings.Contains(status, "未通过"), strings.Contains(status, "失败"),
 		strings.HasSuffix(status, "超时"), strings.HasSuffix(status, "不符"):
 		return 0xa13a2a, 0xffeee8
-	case status == "待验证", strings.HasSuffix(status, "中"):
+	case status == "Edge 检测", status == "待验证", strings.HasSuffix(status, "中"):
 		return 0x1a619a, 0xe9f3ff
-	case status == "暂无备用", strings.HasPrefix(status, "待重试"):
+	case status == "仅系统", status == "暂无备用", strings.HasPrefix(status, "待重试"):
 		return 0x865005, 0xfff4dc
 	}
 	return muted, 0xf0f4f7

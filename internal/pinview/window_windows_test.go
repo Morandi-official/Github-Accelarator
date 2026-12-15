@@ -21,12 +21,13 @@ func TestNativeWindow(t *testing.T) {
 	states := make(chan State, 1)
 	actions := make(chan string, 8)
 	fixture := State{
-		Title:     "已锁定 5 / 7 个域名",
+		Title:     "Edge 已读到仓库 · 已锁定 5 / 7",
 		Detail:    "界面示例 · 以下地址和测速结果均为模拟数据。",
 		Problem:   true,
+		CanEdge:   true,
 		CanSwitch: true,
 		Rows: []Row{
-			{"github.com", "192.0.2.106", "已验证", "362 ms", ""},
+			{"github.com", "192.0.2.106", "Edge 通过", "362 ms", ""},
 			{"api.github.com", "192.0.2.114", "已锁定", "514 ms", ""},
 			{"raw.githubusercontent.com", "2001:db8:100::154", "已锁定", "218 ms", "674 KiB/s"},
 			{"release-assets.githubusercontent.com", "198.51.100.42", "已锁定", "256 ms", "1.2 MiB/s"},
@@ -36,7 +37,7 @@ func TestNativeWindow(t *testing.T) {
 		},
 	}
 	states <- fixture
-	v := &window{ctx: ctx, version: "0.4.1", states: states, actions: actions}
+	v := &window{ctx: ctx, version: "0.5.0", states: states, actions: actions}
 	err := v.run(func(v *window) error {
 		label := func(i int) string {
 			var buf [32]uint16
@@ -47,7 +48,7 @@ func TestNativeWindow(t *testing.T) {
 			ok, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[i])
 			return ok != 0
 		}
-		for n, want := range []string{"重新优选", "换主站 IP", "暂停并恢复", "恢复并退出"} {
+		for n, want := range []string{"重新优选", "复测 Edge", "换主站 IP", "暂停并恢复", "恢复并退出"} {
 			b := v.buttons[n]
 			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
 				return errors.New("missing control")
@@ -62,24 +63,34 @@ func TestNativeWindow(t *testing.T) {
 		click := func(i int) { send.Call(v.hwnd, wmCommand, uintptr(buttonBase+i), v.buttons[i]) } // BN_CLICKED
 		wake := func() { send.Call(v.hwnd, wmTimer, 1, 0) }
 		click(buttonRefresh)
-		states <- State{Busy: true, CanSwitch: true}
+		states <- State{Busy: true, CanEdge: true}
 		wake()
-		if enabled(buttonRefresh) || !enabled(buttonSwitch) {
+		if enabled(buttonRefresh) || !enabled(buttonEdge) || enabled(buttonSwitch) {
+			return errors.New("Edge availability must follow CanEdge independently")
+		}
+		click(buttonEdge)
+		states <- State{Busy: true, CanSwitch: true, Relay: true}
+		wake()
+		if label(buttonSwitch) != "退回直连" {
+			return errors.New("relay mode must offer a direct-only switch")
+		}
+		if enabled(buttonRefresh) || enabled(buttonEdge) || !enabled(buttonSwitch) {
 			return errors.New("must allow switching while checks are running")
 		}
 		click(buttonRefresh) // A disabled control must reject a stale command.
+		click(buttonEdge)
 		click(buttonSwitch)
 		states <- State{}
 		wake()
-		if !enabled(buttonRefresh) || enabled(buttonSwitch) {
-			return errors.New("switch enabled without a replacement")
+		if !enabled(buttonRefresh) || enabled(buttonEdge) || enabled(buttonSwitch) || label(buttonSwitch) != "换主站 IP" {
+			return errors.New("Edge or switch enabled without a candidate")
 		}
 		click(buttonSwitch)
 		click(buttonPause)
 		states <- State{Paused: true, Title: "已暂停"}
 		wake()
-		if enabled(buttonRefresh) || enabled(buttonSwitch) {
-			return errors.New("refresh or switch enabled while paused")
+		if enabled(buttonRefresh) || enabled(buttonEdge) || enabled(buttonSwitch) {
+			return errors.New("refresh, Edge or switch enabled while paused")
 		}
 		if !v.state.Paused || label(buttonPause) != "继续优选" {
 			return errors.New("pause state not reflected")
@@ -97,7 +108,7 @@ func TestNativeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(actions)
-	for _, want := range []string{"refresh", "switch", "pause", "resume"} {
+	for _, want := range []string{"refresh", "edge", "switch", "pause", "resume"} {
 		if got := <-actions; got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
@@ -109,7 +120,9 @@ func TestNativeWindow(t *testing.T) {
 
 func TestVerificationStatus(t *testing.T) {
 	for status, want := range map[string]int{
-		"已验证": teal, "已锁定": teal,
+		"已验证": teal, "已锁定": teal, "Edge 通过": teal, "接力通过": teal,
+		"Edge 检测": 0x1a619a, "仅系统": 0x865005,
+		"Edge 失败": 0xa13a2a, "Edge 超时": 0xa13a2a,
 		"复核中": 0x1a619a, "待验证": 0x1a619a,
 		"解析不符": 0xa13a2a, "网页超时": 0xa13a2a, "验证失败": 0xa13a2a,
 		"暂无备用": 0x865005, "已暂停": muted,
@@ -128,7 +141,7 @@ func TestFooterLayout(t *testing.T) {
 			end := g.pad + v.px(17*12)
 			for i := range v.buttons {
 				r := g.button(i)
-				if int(r.left) <= end || int(r.right) > g.width-g.pad || int(r.bottom) > g.height {
+				if int(r.left) <= end || int(r.right) > g.width-g.pad || int(r.bottom) > g.height || int(r.right-r.left) < v.px(84) {
 					t.Fatalf("button %d outside footer or overlapping at %d dpi, width %d", i, dpi, w)
 				}
 				end = int(r.right)

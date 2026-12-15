@@ -25,6 +25,10 @@ func Hosts() []string {
 }
 
 const (
+	// RelayIP is reserved for the temporary github.com TLS relay. No
+	// other hostname may use it, even when parsing a saved section.
+	RelayIP = "127.0.0.73"
+
 	begin    = "# BEGIN Github-Accelarator"
 	end      = "# END Github-Accelarator"
 	maxBytes = 16 << 20
@@ -43,6 +47,9 @@ type image struct {
 }
 
 func valid(host string, addr netip.Addr) bool {
+	if host == "github.com" && addr == netip.MustParseAddr(RelayIP) {
+		return true
+	}
 	return slices.Contains(Hosts(), host) && resolve.Public(addr) && !addr.Is4In6()
 }
 
@@ -156,7 +163,7 @@ func existing(src []byte) map[string]bool {
 func render(old image, pins map[string]netip.Addr) (image, []string, error) {
 	for name, ip := range pins {
 		if !valid(name, ip) {
-			return image{}, nil, errors.New("拒绝写入非指定 GitHub 域名或非公网 IP")
+			return image{}, nil, errors.New("拒绝写入未经允许的 GitHub 域名或 IP 组合")
 		}
 	}
 	if len(old.data) > maxBytes {

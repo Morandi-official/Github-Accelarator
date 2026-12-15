@@ -105,6 +105,32 @@ func TestWindowsMissingFile(t *testing.T) {
 	}
 }
 
+func TestWindowsRelayCleanupAfterEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	original := []byte("127.0.0.1\tlocalhost\r\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pins := map[string]netip.Addr{"github.com": netip.MustParseAddr(RelayIP)}
+	if _, err := applyAt(path, pins); err != nil {
+		t.Fatal(err)
+	}
+	pinned := readTestFile(t, path)
+	if !bytes.Contains(pinned, []byte("127.0.0.73\tgithub.com\r\n")) {
+		t.Fatal("missing relay entry")
+	}
+	edit := "127.0.0.73\tlocal.example\r\n"
+	if err := os.WriteFile(path, append(pinned, edit...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if string(readTestFile(t, path)) != string(original)+edit || !bytes.Equal(readTestFile(t, path+backupSuffix), original) {
+		t.Fatal("cleanup changed user entry or initial backup")
+	}
+}
+
 func TestWindowsReadonlyAndLinks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hosts")

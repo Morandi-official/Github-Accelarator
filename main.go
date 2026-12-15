@@ -32,7 +32,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.4.1"
+var version = "0.5.0"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
@@ -44,7 +44,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
-		if runtime.GOOS == "windows" && (len(os.Args) == 1 || len(os.Args) == 2 && (os.Args[1] == "pin" || os.Args[1] == "restore")) {
+		if runtime.GOOS == "windows" && (len(os.Args) == 1 ||
+			os.Args[1] == "pin" || os.Args[1] == "pin-edge" || os.Args[1] == "restore") {
 			pinwin.ShowError(err)
 		} else {
 			var exit *exec.ExitError
@@ -60,6 +61,7 @@ func main() {
 func usage() {
 	fmt.Printf("%s %s · Morandi-official\n", app, version)
 	fmt.Println(`ga pin                        Windows 默认入口，临时锁定通过验证的 GitHub 域名
+ga pin -direct                只使用 GitHub 公网 IP，禁用本机接力
 ga scan                       只读测速，不写入 hosts
 ga restore                    Windows 清理本程序的锁定记录
 ga open                       Windows 自动识别直连或 FlClash，打开独立浏览器
@@ -98,14 +100,23 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		usage()
 		return nil
+	case "pin-edge":
+		direct := len(args) == 2 && args[1] == "-direct"
+		if len(args) == 0 || len(args[0]) != 32 || (len(args) != 1 && !direct) {
+			return errors.New("请直接双击 ga.exe 启动优选")
+		}
+		return systemPin(ctx, "pin", args[0], direct)
 	case "pin", "restore", "scan":
+		if cmd == "pin" && len(args) == 1 && args[0] == "-direct" {
+			return systemPin(ctx, cmd, "", true)
+		}
 		if len(args) != 0 {
 			return fmt.Errorf("ga %s 不接受额外参数", cmd)
 		}
 		if cmd == "scan" {
 			return pin.Scan(ctx, os.Stdout)
 		}
-		return systemPin(ctx, cmd)
+		return systemPin(ctx, cmd, "", false)
 	case "warp":
 		return warp(args)
 	case "serve", "open", "check", "git", "download", "transfer":

@@ -66,6 +66,59 @@ func TestScope(t *testing.T) {
 	}
 }
 
+func TestRelayScope(t *testing.T) {
+	relay := netip.MustParseAddr("127.0.0.73")
+	for _, name := range append(Hosts(), "github.com.", "GitHub.com", "example.com") {
+		for _, ip := range []netip.Addr{
+			relay, netip.MustParseAddr("127.0.0.72"), netip.MustParseAddr("127.0.0.74"),
+			netip.MustParseAddr("::ffff:127.0.0.73"), netip.MustParseAddr("::1"),
+		} {
+			if name == "github.com" && ip == relay {
+				continue
+			}
+			if _, _, err := render(image{}, map[string]netip.Addr{name: ip}); err == nil {
+				t.Fatalf("wrote %s for %s", ip, name)
+			}
+			// Even a matching digest cannot authorize a different hostname or IP.
+			forged := block("plain", []string{ip.String() + "\t" + name})
+			if _, _, err := render(image{[]byte(forged), true}, nil); !errors.Is(err, errMarker) {
+				t.Fatalf("accepted saved %s for %s", ip, name)
+			}
+		}
+	}
+}
+
+func TestRelaySwitchAndRestore(t *testing.T) {
+	pins := map[string]netip.Addr{"github.com": web, "raw.githubusercontent.com": raw}
+	for _, base := range []image{{}, {exists: true}, {[]byte("# no final newline"), true}} {
+		pins["github.com"] = web
+		direct, _, err := render(base, pins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pins["github.com"] = netip.MustParseAddr(RelayIP)
+		local, skipped, err := render(direct, pins)
+		if err != nil || len(skipped) != 0 || bytes.Contains(local.data, []byte(web.String())) ||
+			!bytes.Contains(local.data, []byte("127.0.0.73\tgithub.com\r\n"+raw.String()+"\traw.githubusercontent.com\r\n")) {
+			t.Fatalf("relay switch: %q, %v, %v", local.data, skipped, err)
+		}
+		pins["github.com"] = web
+		back, _, err := render(local, pins)
+		if err != nil || !bytes.Equal(back.data, direct.data) {
+			t.Fatal("direct pin not restored", err)
+		}
+		clean, _, err := render(local, nil)
+		if err != nil || clean.exists != base.exists || !bytes.Equal(clean.data, base.data) {
+			t.Fatal("relay cleanup failed", err)
+		}
+	}
+	manual := image{[]byte("127.0.0.73\tlocalhost GitHub.COM."), true}
+	got, skipped, err := render(manual, map[string]netip.Addr{"github.com": netip.MustParseAddr(RelayIP)})
+	if err != nil || !slices.Equal(skipped, []string{"github.com"}) || !bytes.Equal(got.data, manual.data) {
+		t.Fatal("user alias overwritten", skipped, err)
+	}
+}
+
 func TestUserMappingsTakePriority(t *testing.T) {
 	src := "\xef\xbb\xbf# raw.githubusercontent.com\n" +
 		"127.0.0.1\tOTHER GITHUB.COM. a.example # release-assets.githubusercontent.com\n" +
