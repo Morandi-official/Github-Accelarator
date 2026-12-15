@@ -1,0 +1,166 @@
+package hostfile
+
+import (
+	"bytes"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func readTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestWindowsAtomicApplyAndRestore(t *testing.T) {
+	// All filesystem tests target disposable fixtures only, never system hosts.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts")
+	original := []byte("# 原始内容\r\n127.0.0.1\tgithub.com\r\n# no final newline")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pins := map[string]netip.Addr{"github.com": web, "raw.githubusercontent.com": raw}
+	skipped, err := applyAt(path, pins)
+	if err != nil || len(skipped) != 1 || skipped[0] != "github.com" {
+		t.Fatal(skipped, err)
+	}
+	if !bytes.Equal(readTestFile(t, path+backupSuffix), original) {
+		t.Fatal("wrong original backup")
+	}
+	if !bytes.Contains(readTestFile(t, path), []byte(raw.String())) {
+		t.Fatal("missing pin")
+	}
+	pinned, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = applyAt(path, pins); err != nil {
+		t.Fatal(err)
+	}
+	same, err := os.Stat(path)
+	if err != nil || !os.SameFile(pinned, same) {
+		t.Fatal("same mapping rewritten", err)
+	}
+	if _, err = applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readTestFile(t, path), original) {
+		t.Fatal("not restored")
+	}
+	newer := append(bytes.Clone(original), '\r', '\n')
+	if err = os.WriteFile(path, newer, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = applyAt(path, pins); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = applyAt(path, map[string]netip.Addr{"api.github.com": web}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readTestFile(t, path), newer) || !bytes.Equal(readTestFile(t, path+backupSuffix), original) {
+		t.Fatal("restored wrong file or overwrote backup")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 2 {
+		t.Fatal("unexpected files", files, err)
+	}
+}
+
+func TestWindowsMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	pins := map[string]netip.Addr{"github.com": web}
+	if _, err := applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyAt(path, pins); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("missing hosts not restored", err)
+	}
+	if _, err := applyAt(path, pins); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(readTestFile(t, path), "# new"...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if string(readTestFile(t, path)) != "# new" {
+		t.Fatal("user edit lost")
+	}
+}
+
+func TestWindowsReadonlyAndLinks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts")
+	pins := map[string]netip.Addr{"github.com": web}
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyAt(path, pins); !errors.Is(err, errReadonly) {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, filepath.Join(dir, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyAt(path, pins); !errors.Is(err, errType) {
+		t.Fatal(err)
+	}
+	if string(readTestFile(t, path)) != "keep" {
+		t.Fatal("link target edited")
+	}
+	if err := os.Symlink(path, filepath.Join(dir, "link")); err == nil {
+		if _, err = applyAt(filepath.Join(dir, "link"), pins); !errors.Is(err, errType) {
+			t.Fatal("followed symlink", err)
+		}
+	}
+}
+
+func TestWindowsConflictPreservesNewestSave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts")
+	backup := filepath.Join(dir, "user-save")
+	ours := image{[]byte("ours"), true}
+	if err := os.WriteFile(path, ours.data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRace(path, backup, ours); !errors.Is(err, errConflict) {
+		t.Fatal(err)
+	}
+	if string(readTestFile(t, path)) != "new" {
+		t.Fatal("user edits not put back")
+	}
+	if err := os.WriteFile(backup, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRace(path, backup, ours); err == nil || errors.Is(err, errConflict) {
+		t.Fatal("unexpected retry", err)
+	}
+	if string(readTestFile(t, path)) != "new" || string(readTestFile(t, backup)) != "other" {
+		t.Fatal("concurrent versions not retained")
+	}
+}

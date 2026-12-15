@@ -21,6 +21,8 @@ import (
 
 	"github.com/Morandi-official/Github-Accelarator/internal/launch"
 	"github.com/Morandi-official/Github-Accelarator/internal/panel"
+	"github.com/Morandi-official/Github-Accelarator/internal/pin"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinwin"
 	"github.com/Morandi-official/Github-Accelarator/internal/rank"
 	"github.com/Morandi-official/Github-Accelarator/internal/release"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
@@ -30,20 +32,26 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.3.1"
+var version = "0.4.0"
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
+		if pinwin.Guard() != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			os.Exit(exit.ExitCode())
-		}
-		fmt.Fprintln(os.Stderr, err)
-		if len(os.Args) == 1 && runtime.GOOS == "windows" {
-			fmt.Fprintln(os.Stderr, "按回车键退出")
-			fmt.Scanln()
+		if runtime.GOOS == "windows" && (len(os.Args) == 1 || len(os.Args) == 2 && (os.Args[1] == "pin" || os.Args[1] == "restore")) {
+			pinwin.ShowError(err)
+		} else {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				os.Exit(exit.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, err)
 		}
 		os.Exit(1)
 	}
@@ -51,7 +59,10 @@ func main() {
 
 func usage() {
 	fmt.Printf("%s %s · Morandi-official\n", app, version)
-	fmt.Println(`ga open                       Windows 自动识别直连或 FlClash，打开独立浏览器
+	fmt.Println(`ga pin                        Windows 默认入口，临时锁定通过验证的 GitHub 域名
+ga scan                       只读测速，不写入 hosts
+ga restore                    Windows 清理本程序的锁定记录
+ga open                       Windows 自动识别直连或 FlClash，打开独立浏览器
 ga open -mode direct          手动选择直连优选
 ga open -mode flclash         经本机 FlClash 的 HTTP 混合端口
 ga open -mode warp            经已启用的 WARP SOCKS5 代理
@@ -62,7 +73,7 @@ ga download -j 4 -o FILE URL  指定并发数和输出文件
 ga git -port 17891 pull       使用已启动的本机服务
 ga check                      测试四个常用 GitHub 域名的 TLS 连接
 ga warp -csv result.csv       查看已有 WARP 测速结果的前十个端点
-ga hosts                      查看允许的域名列表
+ga hosts                      查看兼容模式的域名列表
 ga version                    显示版本
 
 用 ga 命令 -h 查看选项。仅支持 HTTPS，请将加速器选项放在 Git 子命令前。`)
@@ -71,7 +82,7 @@ ga version                    显示版本
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		if runtime.GOOS == "windows" {
-			args = []string{"open"}
+			args = []string{"pin"}
 		} else {
 			args = []string{"help"}
 		}
@@ -87,6 +98,14 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		usage()
 		return nil
+	case "pin", "restore", "scan":
+		if len(args) != 0 {
+			return fmt.Errorf("ga %s 不接受额外参数", cmd)
+		}
+		if cmd == "scan" {
+			return pin.Scan(ctx, os.Stdout)
+		}
+		return systemPin(ctx, cmd)
 	case "warp":
 		return warp(args)
 	case "serve", "open", "check", "git", "download", "transfer":
