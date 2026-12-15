@@ -151,7 +151,7 @@ func TestRunnerPins(t *testing.T) {
 		}
 		return sha256.Sum256(b)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 155*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 210*time.Second)
 	defer cancel()
 	release, err := pinwin.Acquire()
 	if err != nil {
@@ -196,7 +196,7 @@ func TestRunnerPins(t *testing.T) {
 		}
 		return pinview.State{}
 	}
-	awaitPins := func() {
+	awaitPins := func(skip string) (string, string) {
 		t.Helper()
 		for {
 			s := read()
@@ -212,7 +212,7 @@ func TestRunnerPins(t *testing.T) {
 					asset = r
 				}
 			}
-			if web.Status == "复核中" || web.Status == "优选中" || asset.Status == "优选中" ||
+			if web.IP == skip || web.Status == "复核中" || web.Status == "优选中" || asset.Status == "优选中" ||
 				asset.Status == "复核中" {
 				continue
 			}
@@ -224,10 +224,10 @@ func TestRunnerPins(t *testing.T) {
 			}
 			runnerLookup(t, ctx, web)
 			runnerLookup(t, ctx, asset)
-			return
+			return web.IP, asset.IP
 		}
 	}
-	awaitPins()
+	prev, oldAsset := awaitPins("")
 
 	const repo = "https://github.com/Morandi-official/Github-Accelarator"
 	head := runnerClient(t, ctx, "Git", "git.exe", "ls-remote", repo+".git", "HEAD")
@@ -248,6 +248,13 @@ func TestRunnerPins(t *testing.T) {
 	}
 	t.Log("PASS complete v0.3.1 Release ZIP verified by SHA-256")
 	runnerEdge(t, ctx, edge)
+	actions <- "switch"
+	next, newAsset := awaitPins(prev)
+	if prev == next || newAsset != oldAsset {
+		t.Fatalf("switch did not change only website")
+	}
+	t.Log("PASS manual web IP replacement preserved Release IP")
+	runnerEdge(t, ctx, edge)
 
 	actions <- "pause"
 	for !read().Paused {
@@ -257,6 +264,6 @@ func TestRunnerPins(t *testing.T) {
 	}
 	t.Log("PASS original hosts SHA-256 restored on pause")
 	actions <- "resume"
-	awaitPins()
+	awaitPins("")
 	t.Log("PASS new pins applied and verified on resume")
 }

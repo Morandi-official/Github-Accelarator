@@ -29,6 +29,7 @@ type monitor struct {
 	examine   func(context.Context, survey, bool, []netip.Addr, func(report))
 	verify    func(context.Context, netip.Addr) (time.Duration, string)
 	alternate func(context.Context, []netip.Addr) choice
+	browser   func(netip.Addr) winproxy.BrowserState
 	interval  time.Duration
 }
 
@@ -36,7 +37,7 @@ func system() monitor {
 	x := newExaminer()
 	return monitor{
 		detect: winproxy.DetectForPins, apply: hostfile.Apply, interval: poll,
-		verify: pinprobe.SystemPage,
+		verify: pinprobe.SystemPage, browser: winproxy.BrowserTCP,
 		examine: func(ctx context.Context, prev survey, full bool, except []netip.Addr, emit func(report)) {
 			x.excluding(except).run(ctx, prev, full, emit)
 		},
@@ -87,6 +88,7 @@ type session struct {
 	data         survey
 	skipped      []string
 	page         primary
+	browser      observation
 }
 
 func (s session) view() pinview.State {
@@ -143,7 +145,9 @@ func (s session) view() pinview.State {
 	case s.page.job.result != nil:
 		v.Title = "正在更换 GitHub 主站 IP"
 		v.Detail = "已撤销原主站记录。正在测试其他地址。"
-		if s.page.last != "" && s.page.last != "手动换址" {
+		if s.page.last == browserStall {
+			v.Detail = "浏览器连接主站持续超时，正在单独更换主站 IP。换好后请刷新网页。"
+		} else if s.page.last != "" && s.page.last != "手动换址" {
 			v.Detail = "系统复核" + s.page.last + "，已撤销该地址，正在测试其他 IP。"
 		}
 	case s.busy:
@@ -162,8 +166,15 @@ func (s session) view() pinview.State {
 			v.Detail = "系统解析未选中目标 IP，已撤销主站记录。请检查本机 DNS 或代理软件。"
 		case s.page.last == "手动换址":
 			v.Detail = "暂无可用备用地址，已恢复主站原解析。稍后将自动重试。"
+		case s.page.last == browserStall:
+			v.Detail = "浏览器连接超时，暂未找到可用替代地址。已恢复主站原解析。"
 		case s.page.last != "":
 			v.Detail = "系统复核" + s.page.last + "，暂未找到可用替代地址。已恢复主站原解析。"
+		case s.browser.notice(s.page.checked) != "":
+			v.Detail = s.browser.notice(s.page.checked)
+			if s.browser.consecutive >= 2 {
+				v.Problem = true
+			}
 		case len(s.skipped) > 0:
 			v.Detail = "已跳过 hosts 中的已有记录，请检查对应域名。程序不会覆盖它们。"
 		case !s.data[web].ip.IsValid():
@@ -207,7 +218,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 	var task round
 	var due, nextFull time.Time
 	var seen map[string]bool
-	var dirty, freshWeb, ignoreWeb bool
+	// A UI action must operate on the applied address, never on a
+	// selection waiting for the next coalesced hosts write.
+	pending := make(survey)
+	var ignoreWeb bool
 	var retry time.Duration
 	stop := func() {
 		if task.cancel != nil {
@@ -215,7 +229,6 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		}
 		task = round{}
 		s.busy = false
-		dirty = false
 	}
 	defer func() {
 		stop()
@@ -230,7 +243,8 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 	reset := func(n winproxy.State, paused bool) error {
 		stop()
 		s.page.cancel()
-		freshWeb, ignoreWeb = false, false
+		clear(pending)
+		ignoreWeb = false
 		if _, e := m.apply(nil); e != nil {
 			return e
 		}
@@ -253,7 +267,8 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			delete(prev, web)
 		}
 		s.page.replacements = 0
-		freshWeb, ignoreWeb = false, false
+		clear(pending)
+		ignoreWeb = false
 		task = m.start(ctx, prev, full, except)
 		seen = make(map[string]bool)
 		s.busy = true
@@ -268,6 +283,9 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		if n := m.detect(); n != s.network {
 			return reset(n, s.paused)
 		}
+		_, freshWeb := pending[web]
+		maps.Copy(s.data, pending)
+		clear(pending)
 		wanted := make(map[string]netip.Addr)
 		for name, c := range s.data {
 			if c.ip.IsValid() {
@@ -287,8 +305,9 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			ip = netip.Addr{}
 		}
 		s.page.afterWrite(ctx, m, ip, freshWeb)
-		freshWeb = false
-		dirty = false
+		if s.page.checked != s.browser.ip {
+			s.browser = observation{}
+		}
 		publish(states, s.view())
 		return nil
 	}
@@ -312,7 +331,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		}
 		s.page.reject(ip, reason)
 		s.data[web] = choice{status: reason}
-		freshWeb = false
+		delete(pending, web)
 		if !resolutionError(reason) && s.page.replacements < maxReplacements {
 			s.page.replace(ctx, m)
 			s.data[web] = choice{status: "换址中"}
@@ -363,9 +382,19 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 				if e := reset(n, false); e != nil {
 					return e
 				}
-			} else if dirty {
+			} else if len(pending) != 0 {
 				if e := commit(); e != nil {
 					return e
+				}
+			}
+			if ip := s.page.checked; ip.IsValid() && m.browser != nil {
+				before := s.browser.notice(ip)
+				if s.browser.observe(time.Now(), ip, m.browser(ip)) {
+					if e := replace(browserStall); e != nil {
+						return e
+					}
+				} else if before != s.browser.notice(ip) {
+					publish(states, s.view())
 				}
 			}
 		case page := <-s.page.job.result:
@@ -382,8 +411,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			s.page.cancel()
 			if !ip.IsValid() {
 				if page.next.ip.IsValid() {
-					s.data[web] = page.next
-					freshWeb = true
+					pending[web] = page.next
 					if e := commit(); e != nil {
 						return e
 					}
@@ -408,22 +436,18 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			}
 		case result, ok := <-task.events:
 			if ok {
-				if result.host == web {
-					if ignoreWeb {
-						continue
-					}
-					freshWeb = true
+				if result.host == web && ignoreWeb {
+					continue
 				}
-				s.data[result.host] = result.choice
+				pending[result.host] = result.choice
 				seen[result.host] = true
-				dirty = true
 				continue
 			}
 			stop()
 			// Don't leave a stale pin if an entire validation round timed out.
 			for _, name := range hostfile.Hosts() {
 				if !seen[name] {
-					s.data[name] = choice{status: "超时"}
+					pending[name] = choice{status: "超时"}
 				}
 			}
 			if e := commit(); e != nil {
@@ -448,8 +472,8 @@ func Run(ctx context.Context, states chan pinview.State, actions <-chan string) 
 	return system().run(ctx, states, actions)
 }
 
-// Scan runs exactly the same checks as pinning without acquiring any
-// elevated privilege, touching hosts or opening a local service.
+// Scan runs preselection only. Post-write verification is specific to
+// pinning. This command never requests elevation or writes hosts.
 func Scan(ctx context.Context, w io.Writer) error {
 	m := system()
 	initial := m.detect()
@@ -462,7 +486,7 @@ func Scan(ctx context.Context, w io.Writer) error {
 	defer task.cancel()
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
-	fmt.Fprintln(w, "只读优选 · 不写入 hosts")
+	fmt.Fprintln(w, "只读优选 · 不写入 hosts，不验证系统实际选用的地址")
 	found := make(survey)
 	for {
 		select {

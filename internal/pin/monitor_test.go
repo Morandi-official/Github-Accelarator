@@ -23,19 +23,21 @@ type fakeRound struct {
 	ctx    context.Context
 	prev   survey
 	full   bool
+	except []netip.Addr
 	emit   func(report)
 	finish chan struct{}
 }
 
 type monitorFixture struct {
-	network atomic.Value
-	rounds  chan fakeRound
-	states  chan pinview.State
-	actions chan string
-	cancel  context.CancelFunc
-	writes  []map[string]netip.Addr
-	stopped bool
-	err     error
+	configure func(*monitor, context.Context)
+	network   atomic.Value
+	rounds    chan fakeRound
+	states    chan pinview.State
+	actions   chan string
+	cancel    context.CancelFunc
+	writes    []map[string]netip.Addr
+	stopped   bool
+	err       error
 }
 
 func startMonitor(t *testing.T, f *monitorFixture, apply writer) {
@@ -57,16 +59,19 @@ func startMonitor(t *testing.T, f *monitorFixture, apply writer) {
 			return nil, nil
 		},
 		verify: func(context.Context, netip.Addr) (time.Duration, string) { return time.Second, "" },
-		examine: func(child context.Context, prev survey, full bool, _ []netip.Addr, emit func(report)) {
+		examine: func(child context.Context, prev survey, full bool, except []netip.Addr, emit func(report)) {
 			// Deliberately allow reports after the child was cancelled to
 			// simulate a slow system operation completing on the old route.
 			finish := make(chan struct{})
-			f.rounds <- fakeRound{child, prev, full, emit, finish}
+			f.rounds <- fakeRound{child, prev, full, except, emit, finish}
 			select {
 			case <-finish:
 			case <-ctx.Done():
 			}
 		},
+	}
+	if f.configure != nil {
+		f.configure(&m, ctx)
 	}
 	go func() {
 		f.err = m.run(ctx, f.states, f.actions)

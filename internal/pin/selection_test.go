@@ -119,11 +119,11 @@ func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 		name          string
 		samples       int
 		order, status string
-		delayMS       time.Duration
+		delay         time.Duration
 	}{
-		{"slower homepage", 2, "RHG", "", 200},
-		{"slower repository", 2, "RHG", "", 53},
-		{"health", 1, "RG", "", 53},
+		{"slower homepage", 2, "RHG", "", 200 * time.Millisecond},
+		{"slower repository", 2, "RHG", "", 53 * time.Millisecond},
+		{"health", 1, "RG", "", 53 * time.Millisecond},
 		{"empty", 2, "R", "未通过", 0},
 		{"invalid delay", 2, "R", "未通过", 0},
 		{"homepage failed", 2, "RH", "首页未通过", 0},
@@ -182,16 +182,38 @@ func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 				return nil
 			}
 			got := x.test(ctx, web, ip, pinprobe.Asset{}, tc.samples)
-			if order != tc.order || len(x.slots) != 0 || got.status != tc.status || got.delay != tc.delayMS*time.Millisecond {
+			if order != tc.order || len(x.slots) != 0 || got.status != tc.status || got.delay != tc.delay {
 				t.Fatal(order, len(x.slots), got)
 			}
-			if tc.delayMS == 0 && got.ip.IsValid() {
+			if tc.delay == 0 && got.ip.IsValid() {
 				t.Fatal("failed check accepted", got)
 			}
-			if tc.delayMS > 0 && (got.ip != ip || got.speed != 500) {
+			if tc.delay > 0 && (got.ip != ip || got.speed != 500) {
 				t.Fatal("lost repository measurement", got)
 			}
 		})
+	}
+}
+
+func TestSelectionRepeatedFileRead(t *testing.T) {
+	x := offlineExaminer(t)
+	ip := netip.MustParseAddr("185.199.108.133")
+	calls := 0
+	x.check = func(context.Context, string, netip.Addr, pinprobe.Asset) (pinprobe.Result, error) {
+		calls++
+		switch calls {
+		case 2:
+			return measurement(200, 700), nil
+		case 4:
+			return pinprobe.Result{}, errors.New("interrupted")
+		}
+		return measurement(50, 3000), nil
+	}
+	if c := x.test(context.Background(), raw, ip, pinprobe.Asset{}, 2); c.ip != ip || c.speed != 700 || c.delay != 200*time.Millisecond {
+		t.Fatal("expected worst file measurements", c)
+	}
+	if c := x.test(context.Background(), raw, ip, pinprobe.Asset{}, 2); c.ip.IsValid() || c.status != "复测失败" {
+		t.Fatal("did not identify an unstable candidate", c)
 	}
 }
 
