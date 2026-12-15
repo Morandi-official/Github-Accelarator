@@ -1,0 +1,1 @@
+74b285d8631967206a90401b2fc413a66bd0bf7b8e126a75b21ba9a1d86eaa0a  Github-Accelarator-v0.5.0-windows-amd64.zip
