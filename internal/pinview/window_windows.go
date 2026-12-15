@@ -23,6 +23,7 @@ const (
 	wmSize          = 0x0005
 	wmPaint         = 0x000f
 	wmClose         = 0x0010
+	wmEndSession    = 0x0016
 	wmEraseBkgnd    = 0x0014
 	wmGetMinMaxInfo = 0x0024
 	wmDrawItem      = 0x002b
@@ -90,16 +91,17 @@ var (
 )
 
 type window struct {
-	ctx       context.Context
-	version   string
-	states    <-chan State
-	actions   chan<- string
-	state     State
-	hwnd      uintptr
-	buttons   [3]uintptr
-	dpi       int
-	fonts     [fontCount]uintptr
-	destroyed bool
+	ctx        context.Context
+	version    string
+	states     <-chan State
+	actions    chan<- string
+	state      State
+	hwnd       uintptr
+	buttons    [3]uintptr
+	dpi        int
+	fonts      [fontCount]uintptr
+	destroyed  bool
+	onShutdown func()
 }
 
 func wide(s string) *uint16 {
@@ -112,8 +114,8 @@ func wide(s string) *uint16 {
 
 // Run owns the window and all its GDI resources on a single OS thread.
 // The controller owns both channels and restores the hosts entries on return.
-func Run(ctx context.Context, version string, states <-chan State, actions chan<- string) error {
-	view := &window{ctx: ctx, version: version, states: states, actions: actions}
+func Run(ctx context.Context, version string, states <-chan State, actions chan<- string, onShutdown func()) error {
+	view := &window{ctx: ctx, version: version, states: states, actions: actions, onShutdown: onShutdown}
 	return view.run(nil)
 }
 
@@ -365,6 +367,11 @@ func windowProc(hwnd, id, wp, lp uintptr) uintptr {
 				v.activate(i)
 				return 0
 			}
+		case wmEndSession:
+			if wp != 0 && v.onShutdown != nil {
+				v.onShutdown()
+			}
+			return 0
 		case wmClose:
 			user.NewProc("DestroyWindow").Call(hwnd)
 			return 0

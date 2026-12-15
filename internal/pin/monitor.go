@@ -112,7 +112,7 @@ func (s session) view() pinview.State {
 			v.Title = "正在等待网络连接"
 			v.Detail = "已撤销锁定。联网后自动重新优选。"
 		default:
-			v.Title = "系统代理已接管，暂不锁定"
+			v.Title = "暂不锁定，已恢复原解析"
 			v.Detail = s.network.Detail
 			v.Problem = true
 		}
@@ -253,6 +253,11 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 				}
 			case "refresh":
 				if !s.paused && !s.busy {
+					if n := m.detect(); n != s.network {
+						if e := reset(n, false); e != nil {
+							return e
+						}
+					}
 					nextFull = time.Time{}
 					due = time.Time{}
 				}

@@ -77,8 +77,14 @@ func (x *examiner) test(ctx context.Context, host string, ip netip.Addr, asset p
 			}
 		}
 		result, err := x.check(ctx, host, ip, c.asset)
-		if err != nil || ctx.Err() != nil || result.Bytes < 1 || result.Delay <= 0 {
+		if ctx.Err() != nil {
 			return choice{}
+		}
+		if err != nil || result.Bytes < 1 || result.Delay <= 0 {
+			if i > 0 {
+				return choice{status: "复测失败"}
+			}
+			return choice{status: pinprobe.Failure(err)}
 		}
 		if i == 0 || result.BPS < c.speed {
 			c.speed = result.BPS
@@ -152,6 +158,9 @@ func (x *examiner) selectHost(parent context.Context, host string, old choice, a
 	// Distribute the work across domains. The first acceptable address
 	// starts a short comparison window rather than waiting on every timeout.
 	best := choice{status: "未通过"}
+	// Report the furthest successful stage rather than whichever error
+	// happened to finish last. Never hide a failed Git check behind IPv6.
+	stages := []string{"未通过", "连接失败", "请求超时", "证书失败", "内容不符", "复测失败", "Git 未通过"}
 	var deadline <-chan time.Time
 	for len(ips) > 0 || active > 0 {
 		for len(ips) > 0 && active < 3 && ctx.Err() == nil {
@@ -167,7 +176,7 @@ func (x *examiner) selectHost(parent context.Context, host string, old choice, a
 			return best
 		case v := <-done:
 			active--
-			if !best.ip.IsValid() && v.status != "" {
+			if !best.ip.IsValid() && slices.Index(stages, v.status) > slices.Index(stages, best.status) {
 				best.status = v.status
 			}
 			if prefer(host, v, best, old.ip) {

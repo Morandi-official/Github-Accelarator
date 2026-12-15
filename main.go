@@ -44,13 +44,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			os.Exit(exit.ExitCode())
-		}
 		if runtime.GOOS == "windows" && (len(os.Args) == 1 || len(os.Args) == 2 && (os.Args[1] == "pin" || os.Args[1] == "restore")) {
 			pinwin.ShowError(err)
 		} else {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				os.Exit(exit.ExitCode())
+			}
 			fmt.Fprintln(os.Stderr, err)
 		}
 		os.Exit(1)

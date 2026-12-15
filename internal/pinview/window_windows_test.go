@@ -141,3 +141,24 @@ func renderExample(v *window) error {
 	}
 	return nil
 }
+
+func TestNativeSessionEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	cleaned := false
+	v := &window{ctx: ctx, onShutdown: func() { cleaned = true; cancel() }}
+	err := v.run(func(v *window) error {
+		send.Call(v.hwnd, wmEndSession, 0, 0)
+		if cleaned {
+			return errors.New("cancelled shutdown must leave pins alone")
+		}
+		send.Call(v.hwnd, wmEndSession, 1, 0)
+		if !cleaned {
+			return errors.New("did not wait for cleanup")
+		}
+		return nil
+	})
+	if err != nil || !v.destroyed {
+		t.Fatal("unexpected shutdown result", err)
+	}
+}

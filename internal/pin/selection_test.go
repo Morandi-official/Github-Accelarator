@@ -76,7 +76,7 @@ func TestSelectionPreferenceAndStability(t *testing.T) {
 
 func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 	ip := netip.MustParseAddr("20.247.166.64")
-	for _, tc := range []string{"valid", "empty", "invalid delay", "second failed", "Git failed", "cancelled"} {
+	for _, tc := range []string{"valid", "empty", "invalid delay", "second failed", "Git failed", "cancelled", "cancelled during Git"} {
 		t.Run(tc, func(t *testing.T) {
 			x := offlineExaminer(t)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -88,9 +88,9 @@ func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 				}
 				calls++
 				if calls == 1 {
-					return measurement(53, 4000), nil
+					return measurement(53, 500), nil
 				}
-				v := measurement(200, 500)
+				v := measurement(200, 4000)
 				switch tc {
 				case "empty":
 					v.Bytes = 0
@@ -111,6 +111,9 @@ func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 				if tc == "Git failed" {
 					return errors.New("advertisement missing")
 				}
+				if tc == "cancelled during Git" {
+					cancel()
+				}
 				return nil
 			}
 			got := x.test(ctx, web, ip, pinprobe.Asset{}, 2)
@@ -123,7 +126,11 @@ func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 				}
 				return
 			}
-			if got.ip.IsValid() || (tc == "Git failed") != (git == 1 && got.status == "Git 未通过") {
+			if tc == "second failed" && got.status != "复测失败" {
+				t.Fatal("did not identify an unstable candidate", got)
+			}
+			shouldCheckGit := tc == "Git failed" || tc == "cancelled during Git"
+			if got.ip.IsValid() || (git == 1) != shouldCheckGit || (tc == "Git failed") != (got.status == "Git 未通过") {
 				t.Fatal("incorrect Git gate", got, git)
 			}
 		})
@@ -172,6 +179,58 @@ func TestSelectionPublicDistinctBoundedAndFastestStable(t *testing.T) {
 		if counts[ip] != 2 {
 			t.Fatal(ip, counts)
 		}
+	}
+}
+
+func TestSelectionLimitsConcurrentProbes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		slots int
+		want  int
+	}{
+		{"per host", 10, 3},
+		{"global", 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := offlineExaminer(t)
+			x.slots = make(chan struct{}, tc.slots)
+			ip := netip.MustParseAddr("185.199.108.133")
+			x.lookup = func(context.Context, string) []netip.Addr {
+				return []netip.Addr{ip, ip.Next(), ip.Next().Next(), ip.Next().Next().Next()}
+			}
+			// Keep the first probes open until the available slots fill.
+			// A deadline only guards against deadlock on a regression.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			gate := make(chan struct{})
+			var mu sync.Mutex
+			var active, peak int
+			x.check = func(ctx context.Context, _ string, _ netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
+				mu.Lock()
+				active++
+				if active > peak {
+					peak = active
+					if peak == tc.want {
+						close(gate)
+					}
+				}
+				mu.Unlock()
+				select {
+				case <-gate:
+				case <-ctx.Done():
+				}
+				mu.Lock()
+				active--
+				mu.Unlock()
+				return measurement(50, 2000), nil
+			}
+			got := x.selectHost(ctx, raw, choice{}, pinprobe.Asset{}, true)
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx.Err() != nil || peak != tc.want || got.ip != ip || len(x.slots) != 0 {
+				t.Fatal(ctx.Err(), peak, got, len(x.slots))
+			}
+		})
 	}
 }
 

@@ -277,3 +277,13 @@ func TestSlowRepositoryKeepsResultWithoutTicket(t *testing.T) {
 		t.Fatal(response, err)
 	}
 }
+
+func TestFailureSafeLabels(t *testing.T) {
+	for err, want := range map[error]string{
+		errCert: "证书失败", errTimeout: "请求超时", context.DeadlineExceeded: "请求超时", errContent: "内容不符", errConnection: "连接失败", errors.New("private token"): "未通过",
+	} {
+		if got := Failure(err); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

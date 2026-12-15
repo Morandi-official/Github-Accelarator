@@ -11,9 +11,11 @@ func TestPinWindowsLayout(t *testing.T) {
 	var row forwardRow
 	var iface interfaceRow
 	var addr unicastRow
+	// MIB_IF_ROW2 stores a 4-byte MTU at offset 1124, then IFTYPE.
+	// The Flags byte is padded to the next DWORD before OperStatus.
 	if unsafe.Sizeof(row) != 104 || unsafe.Offsetof(row.next) != 44 || unsafe.Offsetof(row.loop) != 92 ||
-		unsafe.Sizeof(iface) != 1352 || unsafe.Offsetof(iface.kind) != 1124 || unsafe.Offsetof(iface.status) != 1152 ||
-		unsafe.Offsetof(iface.media) != 1160 || unsafe.Offsetof(iface.network) != 1164 ||
+		unsafe.Sizeof(iface) != 1352 || unsafe.Offsetof(iface.kind) != 1128 || unsafe.Offsetof(iface.status) != 1156 ||
+		unsafe.Offsetof(iface.media) != 1164 || unsafe.Offsetof(iface.network) != 1168 ||
 		unsafe.Sizeof(addr) != 80 || unsafe.Offsetof(addr.luid) != 32 || unsafe.Offsetof(addr.prefix) != 60 ||
 		unsafe.Offsetof(addr.dad) != 64 {
 		t.Fatal("Windows IP Helper layout mismatch")

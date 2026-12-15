@@ -171,6 +171,29 @@ func get(ctx context.Context, tr http.RoundTripper, host, path string, binary bo
 	return resp, nil
 }
 
+var (
+	errCert       = errors.New("TLS 证书验证失败")
+	errTimeout    = errors.New("HTTPS 请求超时")
+	errConnection = errors.New("HTTPS 连接失败或中断")
+)
+
+// Failure exposes only fixed labels. An error returned by a transport can
+// otherwise contain a complete signed asset URL.
+func Failure(err error) string {
+	switch {
+	case errors.Is(err, errCert):
+		return "证书失败"
+	case errors.Is(err, errTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "请求超时"
+	case errors.Is(err, errConnection):
+		return "连接失败"
+	case errors.Is(err, errContent):
+		return "内容不符"
+	default:
+		return "未通过"
+	}
+}
+
 func safeError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -179,11 +202,11 @@ func safeError(ctx context.Context, err error) error {
 	var ne net.Error
 	switch {
 	case errors.As(err, &cert):
-		return errors.New("TLS 证书验证失败")
+		return errCert
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
-		return errors.New("HTTPS 请求超时")
+		return errTimeout
 	default:
-		return errors.New("HTTPS 连接失败或中断")
+		return errConnection
 	}
 }
 

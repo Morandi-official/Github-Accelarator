@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pin"
@@ -49,14 +50,26 @@ func systemPin(parent context.Context, command string) (err error) {
 	}()
 	states := make(chan pinview.State, 1)
 	actions := make(chan string, 4)
-	done := make(chan error, 1)
+	var monitorErr error
+	restored := make(chan struct{})
 	go func() {
-		done <- pin.Run(ctx, states, actions)
+		monitorErr = pin.Run(ctx, states, actions)
+		close(restored)
 		cancel()
 	}()
-	uiErr := pinview.Run(ctx, version, states, actions)
+	// Windows can terminate both processes immediately after WM_ENDSESSION
+	// returns. Allow the monitor to remove the block while the UI is alive.
+	onShutdown := func() {
+		cancel()
+		select {
+		case <-restored:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	uiErr := pinview.Run(ctx, version, states, actions, onShutdown)
 	cancel()
-	err = errors.Join(uiErr, <-done)
+	<-restored
+	err = errors.Join(uiErr, monitorErr)
 	select {
 	case <-lost:
 		return errors.Join(err, errors.New("恢复进程已关闭，已停止系统优选"))

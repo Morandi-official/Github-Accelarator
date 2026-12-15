@@ -257,7 +257,7 @@ func (v *window) draw(dc uintptr, r rect) {
 		switch {
 		case strings.HasPrefix(row.Status, "已锁定"):
 			fg, bg = teal, 0xddf7ed
-		case strings.Contains(row.Status, "未通过") || strings.Contains(row.Status, "失败"):
+		case strings.Contains(row.Status, "未通过") || strings.Contains(row.Status, "失败") || strings.HasSuffix(row.Status, "超时") || row.Status == "内容不符":
 			fg, bg = 0xa13a2a, 0xffeee8
 		case strings.Contains(row.Status, "中"):
 			fg, bg = 0x1a619a, 0xe9f3ff

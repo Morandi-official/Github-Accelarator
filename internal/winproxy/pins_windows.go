@@ -70,9 +70,10 @@ type interfaceRow struct {
 	_       [2][257]uint16
 	_       uint32
 	_       [2][32]byte
-	_       uint32
+	_       uint32 // MTU
 	kind    uint32
-	_       [6]uint32
+	_       [5]uint32
+	_       byte // InterfaceAndOperStatusFlags, followed by 3 bytes of padding
 	status  uint32
 	_       uint32
 	media   uint32
