@@ -243,6 +243,11 @@ func TestEdgeFailureReplacesOnlyWebAndRechecks(t *testing.T) {
 			!slices.Equal(f.verified, []netip.Addr{firstSite, nextSite}) {
 			t.Fatalf("excluded=%v verified=%v", f.excluded, f.verified)
 		}
+		for _, pins := range f.writes {
+			if !pins[web].IsValid() {
+				t.Fatal("removed verified Git address during Edge reselection")
+			}
+		}
 		f.pending(t, nextSite).finish("")
 		f.assertSite(t, nextSite)
 		f.status(t, "Edge 通过")
@@ -479,5 +484,20 @@ func TestEdgeRefreshSurveysBeforeBrowser(t *testing.T) {
 		f.pending(t, nextSite).finish("")
 		f.assertSite(t, nextSite)
 		f.status(t, "Edge 通过")
+	})
+}
+
+func TestDirectEdgeSuccessExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := session{edge: edgeState{available: true}}
+		s.finishEdge(firstSite, "", 0)
+		time.Sleep(reselect - time.Second)
+		if s.edge.wants(firstSite) || !s.edge.wants(nextSite) {
+			t.Fatal("unexpected probe cadence")
+		}
+		time.Sleep(time.Second)
+		if !s.edge.wants(firstSite) {
+			t.Fatal("did not refresh old Edge result")
+		}
 	})
 }

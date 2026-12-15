@@ -396,6 +396,14 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			}
 		}
 		s.page.reject(ip, reason)
+		// Edge checks only run when the survey is idle. Preserve the
+		// system-verified Git route while looking for a better browser IP.
+		// This also avoids exposing new clients to untrusted DNS in between.
+		if edgeFailure(reason) && !s.busy && s.page.replacements < maxReplacements {
+			s.page.replace(ctx, m)
+			publish(states, s.view())
+			return nil
+		}
 		s.data[web] = choice{status: reason}
 		delete(pending, web)
 		if !resolutionError(reason) && s.page.replacements < maxReplacements {

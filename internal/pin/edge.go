@@ -177,6 +177,7 @@ func (s *session) finishEdge(ip netip.Addr, status string, hits uint64) {
 	}
 	if status == "" {
 		e.status = "Edge 通过"
+		e.retry = time.Now().Add(reselect)
 		return
 	}
 	e.status = "仅系统"
