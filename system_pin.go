@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/edgeprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pin"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
@@ -15,12 +16,17 @@ import (
 
 // The privileged desktop never starts a browser, invokes Git, serves HTTP,
 // or accepts paths or network targets via the command line or IPC.
-func systemPin(parent context.Context, command string) (err error) {
+func systemPin(parent context.Context, command, nonce string) (err error) {
+	var check func(context.Context) string
+	var restarted bool
 	if command == "pin" {
 		pinwin.HideConsole()
+		restarted, check, err = pinwin.Desktop(parent, nonce, edgeprobe.Check)
+	} else {
+		restarted, err = pinwin.Elevate(command)
 	}
-	if restarted, e := pinwin.Elevate(command); e != nil || restarted {
-		return e
+	if err != nil || restarted {
+		return err
 	}
 	release, err := pinwin.Acquire()
 	if err != nil {
@@ -53,7 +59,7 @@ func systemPin(parent context.Context, command string) (err error) {
 	var monitorErr error
 	restored := make(chan struct{})
 	go func() {
-		monitorErr = pin.Run(ctx, states, actions)
+		monitorErr = pin.RunDesktop(ctx, states, actions, check)
 		close(restored)
 		cancel()
 	}()

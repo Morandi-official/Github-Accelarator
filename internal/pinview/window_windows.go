@@ -35,6 +35,7 @@ const (
 
 const (
 	buttonRefresh = iota
+	buttonEdge
 	buttonSwitch
 	buttonPause
 	buttonExit
@@ -250,13 +251,15 @@ func (v *window) labels() [buttonCount]string {
 	if v.state.Paused {
 		pause = "继续优选"
 	}
-	return [buttonCount]string{"重新优选", "换主站 IP", pause, "恢复并退出"}
+	return [buttonCount]string{"重新优选", "复测 Edge", "换主站 IP", pause, "恢复并退出"}
 }
 
 func (v *window) enabled(i int) bool {
 	switch i {
 	case buttonRefresh:
 		return !v.state.Paused && !v.state.Busy
+	case buttonEdge:
+		return v.state.CanEdge
 	case buttonSwitch:
 		return v.state.CanSwitch
 	case buttonPause, buttonExit:
@@ -271,6 +274,8 @@ func (v *window) activate(i int) {
 	}
 	action := "refresh"
 	switch i {
+	case buttonEdge:
+		action = "edge"
 	case buttonSwitch:
 		action = "switch"
 	case buttonPause:
@@ -309,7 +314,7 @@ func (v *window) consume() (changed bool) {
 
 func (v *window) updateControls() {
 	enable := user.NewProc("EnableWindow")
-	for _, i := range []int{buttonRefresh, buttonSwitch} {
+	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch} {
 		var enabled uintptr
 		if v.enabled(i) {
 			enabled = 1

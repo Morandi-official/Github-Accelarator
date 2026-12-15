@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -8,6 +9,26 @@ import (
 	"net"
 	"time"
 )
+
+// ReadWebHello accepts only github.com and preserves the exact client bytes.
+// Keep the parser from reading past the first TLS record in the ordinary case.
+// Fragmented handshakes, early data and any read-ahead are single-use only.
+func ReadWebHello(c net.Conn) (hello []byte, repeatable bool) {
+	var header [5]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil || header[0] != 22 || header[1] != 3 {
+		return nil, false
+	}
+	size := binary.BigEndian.Uint16(header[3:])
+	if size == 0 || size > 1<<14 {
+		return nil, false
+	}
+	r := io.MultiReader(bytes.NewReader(header[:]), io.LimitReader(c, int64(size)), c)
+	host, data := clientHello(&helloInput{Conn: c, r: r})
+	if host != "github.com" {
+		return nil, false
+	}
+	return data, bareHello(data)
+}
 
 // Only the direct dialer can supply a different certificate-checked address
 // for the same name on the same network. CONNECT never uses this interface.

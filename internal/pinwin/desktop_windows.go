@@ -127,15 +127,8 @@ func Elevate(command string) (bool, error) {
 		}
 		return false, nil
 	}
-	path, err := executable()
-	if err != nil {
-		return false, err
-	}
-	dir, err := systemDirectory()
-	if err != nil {
-		return false, err
-	}
-	return runAs(path, dir, command)
+	_, err = runAs(command, "")
+	return err == nil, err
 }
 
 // SHELLEXECUTEINFOW. The ABI aligns pointers to the native word size.
@@ -149,12 +142,31 @@ type executeInfo struct {
 	icon, process                 uintptr
 }
 
-func runAs(path, dir, command string) (bool, error) {
+// Only the regular desktop's Edge worker needs to keep the process handle.
+// Never pass a URL, path argument or user-supplied switch to the UAC child.
+func runAs(command, nonce string) (syscall.Handle, error) {
+	mask := uint32(0x100 | 0x400) // NOASYNC | FLAG_NO_UI
+	switch {
+	case command == "pin" && validNonce(nonce):
+		command = "pin-edge " + nonce
+		mask |= 0x40 // SEE_MASK_NOCLOSEPROCESS
+	case nonce == "" && (command == "pin" || command == "restore"):
+	default:
+		return 0, errors.New("未知的系统操作")
+	}
+	path, err := executable()
+	if err != nil {
+		return 0, err
+	}
+	dir, err := systemDirectory()
+	if err != nil {
+		return 0, err
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	ole, err := systemDLL("ole32.dll")
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	// ShellExecuteEx may use COM. Initialize this thread for the duration.
 	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 6)
@@ -163,33 +175,36 @@ func runAs(path, dir, command string) (bool, error) {
 	}
 	shell, err := systemDLL("shell32.dll")
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	file, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	cwd, err := syscall.UTF16PtrFromString(dir)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	params, err := syscall.UTF16PtrFromString(command)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	verb, _ := syscall.UTF16PtrFromString("runas")
-	// NOASYNC | FLAG_NO_UI. The UAC prompt is always handled by Windows.
-	info := executeInfo{mask: 0x100 | 0x400, verb: verb, file: file, params: params, directory: cwd, show: 1}
+	// The UAC prompt is always handled by Windows.
+	info := executeInfo{mask: mask, verb: verb, file: file, params: params, directory: cwd, show: 1}
 	info.size = uint32(unsafe.Sizeof(info))
 	ok, _, callErr := shell.NewProc("ShellExecuteExW").Call(uintptr(unsafe.Pointer(&info)))
 	runtime.KeepAlive(info)
 	if ok == 0 {
 		if errors.Is(callErr, syscall.Errno(1223)) {
-			return false, errors.New("已取消管理员授权，未更改 hosts")
+			return 0, errors.New("已取消管理员授权，未更改 hosts")
 		}
-		return false, fmt.Errorf("请求管理员权限失败 %w", callErr)
+		return 0, fmt.Errorf("请求管理员权限失败 %w", callErr)
 	}
-	return true, nil
+	if nonce != "" && info.process == 0 {
+		return 0, errors.New("无法监视优选窗口，已停用 Edge 检测")
+	}
+	return syscall.Handle(info.process), nil
 }
 
 // HideConsole detaches only from a private console, never the user's shell.

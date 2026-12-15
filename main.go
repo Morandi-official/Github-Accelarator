@@ -32,7 +32,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.4.1"
+var version = "0.5.0"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
@@ -44,7 +44,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
-		if runtime.GOOS == "windows" && (len(os.Args) == 1 || len(os.Args) == 2 && (os.Args[1] == "pin" || os.Args[1] == "restore")) {
+		if runtime.GOOS == "windows" && (len(os.Args) == 1 || len(os.Args) == 2 && (os.Args[1] == "pin" || os.Args[1] == "restore") || len(os.Args) == 3 && os.Args[1] == "pin-edge") {
 			pinwin.ShowError(err)
 		} else {
 			var exit *exec.ExitError
@@ -98,6 +98,11 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		usage()
 		return nil
+	case "pin-edge":
+		if len(args) != 1 || len(args[0]) != 32 {
+			return errors.New("请直接双击 ga.exe 启动优选")
+		}
+		return systemPin(ctx, "pin", args[0])
 	case "pin", "restore", "scan":
 		if len(args) != 0 {
 			return fmt.Errorf("ga %s 不接受额外参数", cmd)
@@ -105,7 +110,7 @@ func run(ctx context.Context, args []string) error {
 		if cmd == "scan" {
 			return pin.Scan(ctx, os.Stdout)
 		}
-		return systemPin(ctx, cmd)
+		return systemPin(ctx, cmd, "")
 	case "warp":
 		return warp(args)
 	case "serve", "open", "check", "git", "download", "transfer":
