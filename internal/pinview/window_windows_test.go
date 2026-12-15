@@ -69,8 +69,11 @@ func TestNativeWindow(t *testing.T) {
 			return errors.New("Edge availability must follow CanEdge independently")
 		}
 		click(buttonEdge)
-		states <- State{Busy: true, CanSwitch: true}
+		states <- State{Busy: true, CanSwitch: true, Relay: true}
 		wake()
+		if label(buttonSwitch) != "退回直连" {
+			return errors.New("relay mode must offer a direct-only switch")
+		}
 		if enabled(buttonRefresh) || enabled(buttonEdge) || !enabled(buttonSwitch) {
 			return errors.New("must allow switching while checks are running")
 		}
@@ -79,7 +82,7 @@ func TestNativeWindow(t *testing.T) {
 		click(buttonSwitch)
 		states <- State{}
 		wake()
-		if !enabled(buttonRefresh) || enabled(buttonEdge) || enabled(buttonSwitch) {
+		if !enabled(buttonRefresh) || enabled(buttonEdge) || enabled(buttonSwitch) || label(buttonSwitch) != "换主站 IP" {
 			return errors.New("Edge or switch enabled without a candidate")
 		}
 		click(buttonSwitch)

@@ -16,7 +16,7 @@ import (
 // Desktop runs the fixed browser probe only in the original non-elevated
 // process. Its UAC child receives only an event namespace. Launching pin
 // with an existing elevated token keeps pinning available without Edge.
-func Desktop(ctx context.Context, nonce string, probe func(context.Context) string) (bool, func(context.Context) string, error) {
+func Desktop(ctx context.Context, nonce string, probe func(context.Context) string, directOnly bool) (bool, func(context.Context) string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, nil, err
 	}
@@ -53,7 +53,7 @@ func Desktop(ctx context.Context, nonce string, probe func(context.Context) stri
 		return false, nil, err
 	}
 	defer events.close()
-	child, err := runAs("pin", nonce)
+	child, err := runAs("pin", nonce, directOnly)
 	if err != nil {
 		return false, nil, err
 	}

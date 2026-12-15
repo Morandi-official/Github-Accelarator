@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Package webrelay forwards end-to-end GitHub TLS sessions from a fixed
 // Windows loopback address to previously verified GitHub HTTPS endpoints.
 package webrelay

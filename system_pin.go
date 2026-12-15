@@ -16,12 +16,12 @@ import (
 
 // The privileged desktop never starts a browser, invokes Git, serves HTTP,
 // or accepts paths or network targets via the command line or IPC.
-func systemPin(parent context.Context, command, nonce string) (err error) {
+func systemPin(parent context.Context, command, nonce string, directOnly bool) (err error) {
 	var check func(context.Context) string
 	var restarted bool
 	if command == "pin" {
 		pinwin.HideConsole()
-		restarted, check, err = pinwin.Desktop(parent, nonce, edgeprobe.Check)
+		restarted, check, err = pinwin.Desktop(parent, nonce, edgeprobe.Check, directOnly)
 	} else {
 		restarted, err = pinwin.Elevate(command)
 	}
@@ -59,7 +59,7 @@ func systemPin(parent context.Context, command, nonce string) (err error) {
 	var monitorErr error
 	restored := make(chan struct{})
 	go func() {
-		monitorErr = pin.RunDesktop(ctx, states, actions, check)
+		monitorErr = pin.RunDesktop(ctx, states, actions, check, directOnly)
 		close(restored)
 		cancel()
 	}()

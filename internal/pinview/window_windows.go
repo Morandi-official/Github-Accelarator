@@ -251,7 +251,11 @@ func (v *window) labels() [buttonCount]string {
 	if v.state.Paused {
 		pause = "继续优选"
 	}
-	return [buttonCount]string{"重新优选", "复测 Edge", "换主站 IP", pause, "恢复并退出"}
+	change := "换主站 IP"
+	if v.state.Relay {
+		change = "退回直连"
+	}
+	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, "恢复并退出"}
 }
 
 func (v *window) enabled(i int) bool {
@@ -321,7 +325,9 @@ func (v *window) updateControls() {
 		}
 		enable.Call(v.buttons[i], enabled)
 	}
-	user.NewProc("SetWindowTextW").Call(v.buttons[buttonPause], uintptr(unsafe.Pointer(wide(v.labels()[buttonPause]))))
+	for _, i := range []int{buttonSwitch, buttonPause} {
+		user.NewProc("SetWindowTextW").Call(v.buttons[i], uintptr(unsafe.Pointer(wide(v.labels()[i]))))
+	}
 	for _, b := range v.buttons {
 		invalidate.Call(b, 0, 0)
 	}

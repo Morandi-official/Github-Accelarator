@@ -24,6 +24,7 @@ const (
 
 type writer func(map[string]netip.Addr) ([]string, error)
 type monitor struct {
+	directOnly bool
 	desktop    bool
 	edge       func(context.Context) string
 	relay      func(context.Context, []netip.Addr) (relayServer, error)
@@ -122,6 +123,7 @@ func (s session) view() pinview.State {
 				}
 				v.CanEdge = s.edge.available && !v.Busy
 				if s.edge.relay != nil {
+					v.Relay = true
 					c.ip = localWeb
 				}
 				n++
@@ -156,7 +158,7 @@ func (s session) view() pinview.State {
 		v.Detail = "临时窗口在后台读取仓库文件列表。失败时自动测试其他直连 IP。"
 		if s.edge.relay != nil {
 			v.Title = "正在验证本机 HTTPS 接力"
-			v.Detail = "直连未通过 Edge 检测，暂用本机 443 端口。验证失败将撤销接力。"
+			v.Detail = "仅接力 github.com:443。验证失败将自动撤销，使用 SSH 请点「退回直连」。"
 		}
 	case s.page.job.expected.IsValid():
 		v.Title = "正在复核 GitHub 首页"
@@ -210,6 +212,14 @@ func (s session) view() pinview.State {
 	}
 	if s.edge.desktop && !v.Busy && active && s.page.checked.IsValid() {
 		s.edge.describe(&v, n, len(names))
+		if s.edge.status == "Edge 通过" {
+			switch {
+			case s.browser.consecutive >= 2:
+				v.Detail = s.browser.notice(s.page.checked)
+			case !s.data[release].ip.IsValid() || slices.Contains(s.skipped, release):
+				v.Detail = "Edge 已读到仓库。Release 附件未锁定，请查看附件行的状态。"
+			}
+		}
 	}
 	return v
 }
@@ -275,7 +285,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		}
 		s.edge.close()
 		s = session{network: n, paused: paused, data: make(survey),
-			edge: edgeState{desktop: m.desktop || m.edge != nil, available: m.edge != nil}}
+			edge: edgeState{desktop: m.desktop || m.edge != nil, available: m.edge != nil, directOnly: s.edge.directOnly || m.directOnly}}
 		if paused || n.Mode != "direct" {
 			publish(states, s.view())
 		}
@@ -403,7 +413,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		return e
 	}
 	for ctx.Err() == nil {
-		if s.readyEdge() {
+		if !due.IsZero() && s.readyEdge() {
 			s.startEdge(ctx, m)
 			publish(states, s.view())
 		}

@@ -219,7 +219,7 @@ func runnerMonitor(t *testing.T, limit time.Duration, probe func(context.Context
 	var monitorErr error
 	go func() {
 		defer close(s.done)
-		monitorErr = pin.RunDesktop(ctx, s.states, s.actions, probe)
+		monitorErr = pin.RunDesktop(ctx, s.states, s.actions, probe, false)
 	}()
 	defer func() {
 		cancel()

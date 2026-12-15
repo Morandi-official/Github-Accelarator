@@ -12,7 +12,7 @@ import (
 
 var unsupported = errors.New("系统锁定仅支持 Windows 10/11")
 
-func Desktop(context.Context, string, func(context.Context) string) (bool, func(context.Context) string, error) {
+func Desktop(context.Context, string, func(context.Context) string, bool) (bool, func(context.Context) string, error) {
 	return false, nil, unsupported
 }
 

@@ -309,7 +309,13 @@ func TestEdgeRelayRollback(t *testing.T) {
 					t.Fatal("unused relay still listening")
 				}
 				f.assertSite(t, firstSite)
-				if s := f.view(t); !s.Problem || s.Busy || len(f.calls) != 0 || !slices.Equal(f.verified, []netip.Addr{firstSite, firstSite}) {
+				status := "仅系统"
+				if scenario == "failed page" {
+					status = "Edge 失败"
+				} else if scenario == "bind failed" {
+					status = "Edge 超时"
+				}
+				if s := f.status(t, status); !s.Problem || s.Busy || len(f.calls) != 0 || !slices.Equal(f.verified, []netip.Addr{firstSite, firstSite}) {
 					t.Fatalf("expected rollback and system-only recheck, verified=%v state=%+v", f.verified, s)
 				}
 			})
@@ -370,4 +376,108 @@ func TestEdgeRelayCleanup(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestEdgeRelayHealthUsesPublicIPAndRetestRequiresNewHit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := startEdgeFixture(t)
+		f.survey(t)
+		f.pending(t, firstSite).finish("Edge 失败")
+		trial := f.pending(t, testRelayIP)
+		f.server.hits.Add(1)
+		trial.finish("")
+		f.status(t, "接力通过")
+		advanceMonitor(health)
+		r := f.next(t)
+		if r.prev[web].ip != firstSite || slices.Contains(r.except, firstSite) {
+			t.Fatal("relay leaked into the next survey or its public IP stayed quarantined")
+		}
+		r.complete(append(edgeReports(), webOK)...)
+		f.assertSite(t, testRelayIP)
+		if len(f.calls) != 0 || f.server.closed.Load() {
+			t.Fatal("health check interrupted a working relay")
+		}
+		f.action("edge")
+		f.pending(t, testRelayIP).finish("") // no fresh connection during this check
+		f.assertSite(t, firstSite)
+		if s := f.status(t, "仅系统"); !s.Problem || !f.server.closed.Load() {
+			t.Fatal("old hits accepted as evidence of a new browser session")
+		}
+	})
+}
+
+func TestEdgeSwitchLeavesRelayForDirect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := startEdgeFixture(t)
+		f.survey(t)
+		f.pending(t, firstSite).finish("Edge 超时")
+		trial := f.pending(t, testRelayIP)
+		f.server.hits.Add(1)
+		trial.finish("")
+		f.status(t, "接力通过")
+		f.action("switch")
+		if !f.server.closed.Load() {
+			t.Fatal("switch left listener open")
+		}
+		f.pending(t, firstSite).finish("Edge 超时")
+		f.assertSite(t, firstSite)
+		if len(f.backends) != 1 || !f.view(t).Problem {
+			t.Fatal("automatically entered relay again after manual opt-out")
+		}
+		// The opt-out applies to this run, even when the monitor resets.
+		for _, reset := range []string{"resume", "network change"} {
+			if reset == "resume" {
+				f.action("pause")
+				f.action("resume")
+				f.checkWrites(t, nil, nil)
+			} else {
+				f.network.Store(winproxy.State{Mode: "direct", Detail: "new network"})
+				advanceMonitor(poll)
+				f.checkWrites(t, nil)
+			}
+			f.survey(t)
+			f.pending(t, firstSite).finish("Edge 失败")
+			f.assertSite(t, firstSite)
+			if len(f.backends) != 1 || len(f.calls) != 0 {
+				t.Fatalf("lost relay opt-out after %s", reset)
+			}
+		}
+	})
+}
+
+func TestEdgeRouteChangeAtCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := startEdgeFixture(t, nextSite)
+		f.survey(t)
+		call := f.pending(t, firstSite)
+		f.assertSite(t, firstSite)
+		f.network.Store(winproxy.State{Mode: "flclash"})
+		// No timer tick between the switch and receipt of a late failure.
+		call.finish("Edge 超时")
+		f.checkWrites(t, nil)
+		if len(f.calls)+len(f.excluded)+len(f.backends) != 0 || f.view(t).CanEdge {
+			t.Fatal("stale browser failure initiated work on a proxy route")
+		}
+	})
+}
+
+func TestEdgeRefreshSurveysBeforeBrowser(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := startEdgeFixture(t)
+		f.survey(t)
+		f.pending(t, firstSite).finish("")
+		f.assertSite(t, firstSite)
+		f.action("refresh")
+		if len(f.calls) != 0 {
+			t.Fatal("full refresh started Edge against the previous selection")
+		}
+		r := f.next(t)
+		if !r.full {
+			t.Fatal("refresh did not force a full survey")
+		}
+		r.complete(append(edgeReports(), report{web, choice{ip: nextSite}})...)
+		f.pending(t, nextSite).finish("")
+		f.assertSite(t, nextSite)
+		f.status(t, "Edge 通过")
+	})
 }

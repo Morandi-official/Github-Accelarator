@@ -127,7 +127,7 @@ func Elevate(command string) (bool, error) {
 		}
 		return false, nil
 	}
-	_, err = runAs(command, "")
+	_, err = runAs(command, "", false)
 	return err == nil, err
 }
 
@@ -144,11 +144,14 @@ type executeInfo struct {
 
 // Only the regular desktop's Edge worker needs to keep the process handle.
 // Never pass a URL, path argument or user-supplied switch to the UAC child.
-func runAs(command, nonce string) (syscall.Handle, error) {
+func runAs(command, nonce string, directOnly bool) (syscall.Handle, error) {
 	mask := uint32(0x100 | 0x400) // NOASYNC | FLAG_NO_UI
 	switch {
 	case command == "pin" && validNonce(nonce):
 		command = "pin-edge " + nonce
+		if directOnly {
+			command += " -direct"
+		}
 		mask |= 0x40 // SEE_MASK_NOCLOSEPROCESS
 	case nonce == "" && (command == "pin" || command == "restore"):
 	default:

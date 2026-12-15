@@ -51,7 +51,7 @@ func TestEdgeNamespace(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if started, check, err := Desktop(ctx, "", nil); started || check != nil || !errors.Is(err, context.Canceled) {
+	if started, check, err := Desktop(ctx, "", nil, false); started || check != nil || !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled desktop invocation")
 	}
 }

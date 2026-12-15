@@ -78,7 +78,7 @@ func (e *edgeState) describe(v *pinview.State, n, total int) {
 		v.Detail = "临时 Edge 已加载仓库文件列表。日常窗口若仍超时，可点「换主站 IP」。"
 	case e.status == "接力通过":
 		v.Title = "Edge 已读到仓库 · 本机 HTTPS 接力"
-		v.Detail = "仅 github.com:443 接力。SSH 等端口可能受影响，点「换主站 IP」退回直连。"
+		v.Detail = "仅 github.com:443 接力。SSH 等端口可能受影响，可点「退回直连」。"
 	default:
 		v.Title = "系统直连可用 · " + e.status
 		v.Detail = e.detail
@@ -199,11 +199,11 @@ func relayResolved(parent context.Context) bool {
 	}
 }
 
-// RunDesktop keeps all normal application traffic outside the monitor.
+// RunDesktop tests the direct mapping in a separate, unprivileged Edge.
 // Only an unsuccessful direct browser check can enable a github.com relay.
-func RunDesktop(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string) error {
+func RunDesktop(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string, directOnly bool) error {
 	m := system()
-	m.desktop, m.edge = true, check
+	m.desktop, m.edge, m.directOnly = true, check, directOnly
 	m.localReady = relayResolved
 	m.relay = func(ctx context.Context, ips []netip.Addr) (relayServer, error) {
 		return webrelay.Start(ctx, ips)
