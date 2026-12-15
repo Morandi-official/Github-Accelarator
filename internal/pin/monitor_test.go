@@ -56,7 +56,8 @@ func startMonitor(t *testing.T, f *monitorFixture, apply writer) {
 			}
 			return nil, nil
 		},
-		examine: func(child context.Context, prev survey, full bool, emit func(report)) {
+		verify: func(context.Context, netip.Addr) (time.Duration, string) { return time.Second, "" },
+		examine: func(child context.Context, prev survey, full bool, _ []netip.Addr, emit func(report)) {
 			// Deliberately allow reports after the child was cancelled to
 			// simulate a slow system operation completing on the old route.
 			finish := make(chan struct{})

@@ -6,6 +6,7 @@ package pinview
 type State struct {
 	Title, Detail         string
 	Paused, Busy, Problem bool
+	CanSwitch             bool // A replacement for github.com is available, even during checks.
 	Rows                  []Row
 }
 

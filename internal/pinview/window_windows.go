@@ -33,6 +33,14 @@ const (
 	wmDPIChanged    = 0x02e0
 )
 
+const (
+	buttonRefresh = iota
+	buttonSwitch
+	buttonPause
+	buttonExit
+	buttonCount
+)
+
 type point struct{ x, y int32 }
 type rect struct{ left, top, right, bottom int32 }
 type windowClass struct {
@@ -97,7 +105,7 @@ type window struct {
 	actions    chan<- string
 	state      State
 	hwnd       uintptr
-	buttons    [3]uintptr
+	buttons    [buttonCount]uintptr
 	dpi        int
 	fonts      [fontCount]uintptr
 	destroyed  bool
@@ -216,7 +224,7 @@ func (v *window) run(driver func(*window) error) error {
 		if msg.id == wmKeyDown {
 			switch msg.w {
 			case 0x74: // F5
-				v.activate(0)
+				v.activate(buttonRefresh)
 				continue
 			case 0x1b: // Escape
 				send.Call(hwnd, wmClose, 0, 0)
@@ -237,30 +245,41 @@ func (v *window) run(driver func(*window) error) error {
 	}
 }
 
-func (v *window) labels() [3]string {
+func (v *window) labels() [buttonCount]string {
 	pause := "暂停并恢复"
 	if v.state.Paused {
 		pause = "继续优选"
 	}
-	return [3]string{"重新优选", pause, "恢复并退出"}
+	return [buttonCount]string{"重新优选", "换主站 IP", pause, "恢复并退出"}
+}
+
+func (v *window) enabled(i int) bool {
+	switch i {
+	case buttonRefresh:
+		return !v.state.Paused && !v.state.Busy
+	case buttonSwitch:
+		return v.state.CanSwitch
+	case buttonPause, buttonExit:
+		return true
+	}
+	return false
 }
 
 func (v *window) activate(i int) {
+	if !v.enabled(i) {
+		return
+	}
 	action := "refresh"
 	switch i {
-	case 0:
-		if v.state.Paused || v.state.Busy {
-			return
-		}
-	case 1:
+	case buttonSwitch:
+		action = "switch"
+	case buttonPause:
 		action = "pause"
 		if v.state.Paused {
 			action = "resume"
 		}
-	case 2:
+	case buttonExit:
 		send.Call(v.hwnd, wmClose, 0, 0)
-		return
-	default:
 		return
 	}
 	select {
@@ -289,12 +308,15 @@ func (v *window) consume() (changed bool) {
 }
 
 func (v *window) updateControls() {
-	enabled := uintptr(1)
-	if v.state.Busy || v.state.Paused {
-		enabled = 0
+	enable := user.NewProc("EnableWindow")
+	for _, i := range []int{buttonRefresh, buttonSwitch} {
+		var enabled uintptr
+		if v.enabled(i) {
+			enabled = 1
+		}
+		enable.Call(v.buttons[i], enabled)
 	}
-	user.NewProc("EnableWindow").Call(v.buttons[0], enabled)
-	user.NewProc("SetWindowTextW").Call(v.buttons[1], uintptr(unsafe.Pointer(wide(v.labels()[1]))))
+	user.NewProc("SetWindowTextW").Call(v.buttons[buttonPause], uintptr(unsafe.Pointer(wide(v.labels()[buttonPause]))))
 	for _, b := range v.buttons {
 		invalidate.Call(b, 0, 0)
 	}
@@ -302,7 +324,7 @@ func (v *window) updateControls() {
 }
 
 func (v *window) layoutButtons() {
-	if v.buttons[2] == 0 {
+	if v.buttons[buttonExit] == 0 {
 		return
 	}
 	var r rect
@@ -356,7 +378,7 @@ func windowProc(hwnd, id, wp, lp uintptr) uintptr {
 			v.paint(hwnd)
 			return 0
 		case wmDrawItem:
-			if wp >= buttonBase && wp < buttonBase+3 && lp != 0 {
+			if wp >= buttonBase && wp < buttonBase+buttonCount && lp != 0 {
 				item := param[drawItem](lp)
 				v.drawButton(item.dc, item.bounds, int(wp-buttonBase), item.state)
 				return 1

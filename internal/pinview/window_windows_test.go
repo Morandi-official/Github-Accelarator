@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -18,13 +19,14 @@ func TestNativeWindow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	states := make(chan State, 1)
-	actions := make(chan string, 4)
+	actions := make(chan string, 8)
 	fixture := State{
-		Title:   "已锁定 5 / 7 个域名",
-		Detail:  "界面示例 · 以下地址和测速结果均为模拟数据。",
-		Problem: true,
+		Title:     "已锁定 5 / 7 个域名",
+		Detail:    "界面示例 · 以下地址和测速结果均为模拟数据。",
+		Problem:   true,
+		CanSwitch: true,
 		Rows: []Row{
-			{"github.com", "192.0.2.106", "已锁定", "362 ms", ""},
+			{"github.com", "192.0.2.106", "已验证", "362 ms", ""},
 			{"api.github.com", "192.0.2.114", "已锁定", "514 ms", ""},
 			{"raw.githubusercontent.com", "2001:db8:100::154", "已锁定", "218 ms", "674 KiB/s"},
 			{"release-assets.githubusercontent.com", "198.51.100.42", "已锁定", "256 ms", "1.2 MiB/s"},
@@ -34,11 +36,24 @@ func TestNativeWindow(t *testing.T) {
 		},
 	}
 	states <- fixture
-	v := &window{ctx: ctx, version: "0.4.0", states: states, actions: actions}
+	v := &window{ctx: ctx, version: "0.4.1", states: states, actions: actions}
 	err := v.run(func(v *window) error {
-		for n, b := range v.buttons {
+		label := func(i int) string {
+			var buf [32]uint16
+			user.NewProc("GetWindowTextW").Call(v.buttons[i], uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+			return syscall.UTF16ToString(buf[:])
+		}
+		enabled := func(i int) bool {
+			ok, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[i])
+			return ok != 0
+		}
+		for n, want := range []string{"重新优选", "换主站 IP", "暂停并恢复", "恢复并退出"} {
+			b := v.buttons[n]
 			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
 				return errors.New("missing control")
+			}
+			if label(n) != want || !enabled(n) {
+				return errors.New("button not ready: " + want)
 			}
 		}
 		if err := renderExample(v); err != nil {
@@ -46,20 +61,33 @@ func TestNativeWindow(t *testing.T) {
 		}
 		click := func(i int) { send.Call(v.hwnd, wmCommand, uintptr(buttonBase+i), v.buttons[i]) } // BN_CLICKED
 		wake := func() { send.Call(v.hwnd, wmTimer, 1, 0) }
-		click(0)
-		click(1)
+		click(buttonRefresh)
+		states <- State{Busy: true, CanSwitch: true}
+		wake()
+		if enabled(buttonRefresh) || !enabled(buttonSwitch) {
+			return errors.New("must allow switching while checks are running")
+		}
+		click(buttonRefresh) // A disabled control must reject a stale command.
+		click(buttonSwitch)
+		states <- State{}
+		wake()
+		if !enabled(buttonRefresh) || enabled(buttonSwitch) {
+			return errors.New("switch enabled without a replacement")
+		}
+		click(buttonSwitch)
+		click(buttonPause)
 		states <- State{Paused: true, Title: "已暂停"}
 		wake()
-		if enabled, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[0]); enabled != 0 {
-			return errors.New("refresh enabled while paused")
+		if enabled(buttonRefresh) || enabled(buttonSwitch) {
+			return errors.New("refresh or switch enabled while paused")
 		}
-		if !v.state.Paused || v.labels()[1] != "继续优选" {
+		if !v.state.Paused || label(buttonPause) != "继续优选" {
 			return errors.New("pause state not reflected")
 		}
-		click(1)
+		click(buttonPause)
 		close(states)
 		wake()
-		click(2)
+		click(buttonExit)
 		if !v.destroyed {
 			return errors.New("exit button did not destroy window")
 		}
@@ -69,13 +97,43 @@ func TestNativeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(actions)
-	for _, want := range []string{"refresh", "pause", "resume"} {
+	for _, want := range []string{"refresh", "switch", "pause", "resume"} {
 		if got := <-actions; got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
 	if _, more := <-actions; more {
 		t.Fatal("extra action")
+	}
+}
+
+func TestVerificationStatus(t *testing.T) {
+	for status, want := range map[string]int{
+		"已验证": teal, "已锁定": teal,
+		"复核中": 0x1a619a, "待验证": 0x1a619a,
+		"解析不符": 0xa13a2a, "网页超时": 0xa13a2a, "验证失败": 0xa13a2a,
+		"暂无备用": 0x865005, "已暂停": muted,
+	} {
+		if fg, _ := statusColors(status); fg != want {
+			t.Errorf("unexpected color for %s: %06x", status, fg)
+		}
+	}
+}
+
+func TestFooterLayout(t *testing.T) {
+	for _, dpi := range []int{96, 120, 144, 192} {
+		v := &window{dpi: dpi}
+		for _, w := range []int{minWidth - 18, 799, 800, 928} {
+			g := v.layout(bounds(0, 0, v.px(w), v.px(minHeight-40)))
+			end := g.pad + v.px(17*12)
+			for i := range v.buttons {
+				r := g.button(i)
+				if int(r.left) <= end || int(r.right) > g.width-g.pad || int(r.bottom) > g.height {
+					t.Fatalf("button %d outside footer or overlapping at %d dpi, width %d", i, dpi, w)
+				}
+				end = int(r.right)
+			}
+		}
 	}
 }
 
@@ -115,7 +173,7 @@ func renderExample(v *window) error {
 	v.createFonts()
 	r := bounds(0, 0, width, height)
 	v.draw(mem, r)
-	for i := 0; i < 3; i++ {
+	for i := range v.buttons {
 		v.drawButton(mem, v.layout(r).button(i), i, 0)
 	}
 	gdi.NewProc("GdiFlush").Call()

@@ -34,6 +34,7 @@ type survey map[string]choice
 type examiner struct {
 	lookup         func(context.Context, string) []netip.Addr
 	check          func(context.Context, string, netip.Addr, pinprobe.Asset) (pinprobe.Result, error)
+	home           func(context.Context, netip.Addr) (time.Duration, error)
 	git            func(context.Context, netip.Addr) error
 	ticket         func(context.Context, netip.Addr) (pinprobe.Asset, error)
 	apiTicket      func(context.Context, netip.Addr) (pinprobe.Asset, error)
@@ -42,7 +43,35 @@ type examiner struct {
 }
 
 func newExaminer() *examiner {
-	return &examiner{lookup: route.PinCandidates, check: pinprobe.Check, git: pinprobe.Git, ticket: pinprobe.Ticket, apiTicket: pinprobe.APITicket, slots: make(chan struct{}, 10), spacing: 180 * time.Millisecond, grace: 1800 * time.Millisecond}
+	return &examiner{
+		lookup: route.PinCandidates, check: pinprobe.Check, home: pinprobe.Home, git: pinprobe.Git,
+		ticket: pinprobe.Ticket, apiTicket: pinprobe.APITicket, slots: make(chan struct{}, 10),
+		spacing: 180 * time.Millisecond, grace: 1800 * time.Millisecond,
+	}
+}
+
+// Restrict new web lookups to this round's eligible addresses. The caller
+// also drops any excluded incumbent before requesting a health check.
+func (x *examiner) excluding(blocked []netip.Addr) *examiner {
+	if len(blocked) == 0 {
+		return x
+	}
+	excluded := make(map[netip.Addr]bool, len(blocked))
+	for _, ip := range blocked {
+		excluded[ip.Unmap()] = true
+	}
+	filtered := *x // Keep the same probe slots across overlapping rounds.
+	lookup := x.lookup
+	filtered.lookup = func(ctx context.Context, host string) []netip.Addr {
+		ips := lookup(ctx, host)
+		if host != web {
+			return ips
+		}
+		return slices.DeleteFunc(slices.Clone(ips), func(ip netip.Addr) bool {
+			return excluded[ip.Unmap()]
+		})
+	}
+	return &filtered
 }
 
 // Bound work across all seven hostnames, including overlapping cancelled rounds.
@@ -75,6 +104,19 @@ func (x *examiner) test(ctx context.Context, host string, ip netip.Addr, asset p
 				return choice{}
 			case <-time.After(x.spacing):
 			}
+		}
+		// Test two distinct browser entry points on fresh HTTPS connections.
+		// A health check only repeats the repository and Git reads.
+		if host == web && i == 1 {
+			delay, err := x.home(ctx, ip)
+			if ctx.Err() != nil {
+				return choice{}
+			}
+			if err != nil || delay <= 0 {
+				return choice{status: "首页未通过"}
+			}
+			c.delay = max(c.delay, delay)
+			continue
 		}
 		result, err := x.check(ctx, host, ip, c.asset)
 		if ctx.Err() != nil {
@@ -110,9 +152,6 @@ func prefer(host string, c, best choice, incumbent netip.Addr) bool {
 	}
 	if !best.ip.IsValid() {
 		return true
-	}
-	if host == web && c.asset.Valid() != best.asset.Valid() {
-		return c.asset.Valid()
 	}
 	// Prefer small-sample transfer rate for file hosts, time-to-headers
 	// for interactive pages. Give the current IP a 15% stability margin.
@@ -155,15 +194,24 @@ func (x *examiner) selectHost(parent context.Context, host string, old choice, a
 	}
 	done := make(chan choice, len(ips))
 	active := 0
+	parallel, grace := 3, x.grace
+	if host == web {
+		// Include the first three interleaved DNS and backup answers in
+		// the initial group, all subject to the same global slot limit.
+		parallel = 6
+		// A web candidate may spend up to two seconds fetching the optional
+		// redirect. Allow that time even if another candidate finished first.
+		grace += 2 * time.Second
+	}
 	// Distribute the work across domains. The first acceptable address
 	// starts a short comparison window rather than waiting on every timeout.
 	best := choice{status: "未通过"}
 	// Report the furthest successful stage rather than whichever error
 	// happened to finish last. Never hide a failed Git check behind IPv6.
-	stages := []string{"未通过", "连接失败", "请求超时", "证书失败", "内容不符", "复测失败", "Git 未通过"}
+	stages := []string{"未通过", "连接失败", "请求超时", "证书失败", "内容不符", "复测失败", "首页未通过", "Git 未通过"}
 	var deadline <-chan time.Time
 	for len(ips) > 0 || active > 0 {
-		for len(ips) > 0 && active < 3 && ctx.Err() == nil {
+		for len(ips) > 0 && active < parallel && ctx.Err() == nil {
 			ip := ips[0]
 			ips = ips[1:]
 			active++
@@ -181,9 +229,14 @@ func (x *examiner) selectHost(parent context.Context, host string, old choice, a
 			}
 			if prefer(host, v, best, old.ip) {
 				if !best.ip.IsValid() {
-					deadline = time.After(x.grace)
+					deadline = time.After(grace)
 				}
-				best = v
+				best, v = v, best
+			}
+			// A valid public redirect works independently of which verified
+			// web IP wins. Preserve it for the separate CDN content checks.
+			if host == web && !best.asset.Valid() && v.asset.Valid() {
+				best.asset = v.asset
 			}
 		}
 	}

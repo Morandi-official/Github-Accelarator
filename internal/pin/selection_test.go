@@ -28,6 +28,10 @@ func offlineExaminer(t *testing.T) *examiner {
 		t.Error("unexpected probe")
 		return pinprobe.Result{}, errors.New("offline")
 	}
+	x.home = func(context.Context, netip.Addr) (time.Duration, error) {
+		t.Error("unexpected homepage request")
+		return 0, errors.New("offline")
+	}
 	x.git = func(context.Context, netip.Addr) error {
 		t.Error("unexpected Git advertisement")
 		return errors.New("offline")
@@ -42,6 +46,41 @@ func offlineExaminer(t *testing.T) *examiner {
 
 func measurement(ms, bps int64) pinprobe.Result {
 	return pinprobe.Result{Delay: time.Duration(ms) * time.Millisecond, BPS: bps, Bytes: 1024}
+}
+
+func TestExcludingIsRoundLocalAndWebOnly(t *testing.T) {
+	x := offlineExaminer(t)
+	a := netip.MustParseAddr("::ffff:20.247.166.64")
+	b := netip.MustParseAddr("::ffff:20.27.177.113")
+	v6 := netip.MustParseAddr("2606:50c0:8000::154")
+	keep := netip.MustParseAddr("20.200.245.247")
+	all := []netip.Addr{a, keep, v6, b.Unmap(), a.Unmap()}
+	source := slices.Clone(all)
+	x.lookup = func(context.Context, string) []netip.Addr { return source }
+	if x.excluding(nil) != x {
+		t.Fatal("forked an unrestricted examiner")
+	}
+	blocked := []netip.Addr{a.Unmap(), b, v6}
+	filtered := x.excluding(blocked)
+	clear(blocked)
+	if filtered == x || filtered.slots != x.slots {
+		t.Fatal("exclusions must share the original slot budget")
+	}
+	ctx := context.Background()
+	if got := filtered.lookup(ctx, web); !slices.Equal(got, []netip.Addr{keep}) {
+		t.Fatal("missed a canonical or mapped address", got)
+	}
+	for _, host := range hostfile.Hosts() {
+		if got := x.lookup(ctx, host); !slices.Equal(got, all) {
+			t.Fatal("changed original candidates", host, got)
+		}
+		if host != web && !slices.Equal(filtered.lookup(ctx, host), all) {
+			t.Fatal("filtered unrelated domain", host)
+		}
+	}
+	if got := filtered.excluding([]netip.Addr{keep}).selectHost(ctx, web, choice{}, pinprobe.Asset{}, true); got.status != "无候选" || got.ip.IsValid() {
+		t.Fatal("reused an excluded IP", got)
+	}
 }
 
 func TestSelectionPreferenceAndStability(t *testing.T) {
@@ -76,62 +115,81 @@ func TestSelectionPreferenceAndStability(t *testing.T) {
 
 func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
 	ip := netip.MustParseAddr("20.247.166.64")
-	for _, tc := range []string{"valid", "empty", "invalid delay", "second failed", "Git failed", "cancelled", "cancelled during Git"} {
-		t.Run(tc, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		samples       int
+		order, status string
+		delayMS       time.Duration
+	}{
+		{"slower homepage", 2, "RHG", "", 200},
+		{"slower repository", 2, "RHG", "", 53},
+		{"health", 1, "RG", "", 53},
+		{"empty", 2, "R", "未通过", 0},
+		{"invalid delay", 2, "R", "未通过", 0},
+		{"homepage failed", 2, "RH", "首页未通过", 0},
+		{"invalid homepage delay", 2, "RH", "首页未通过", 0},
+		{"Git failed", 2, "RHG", "Git 未通过", 0},
+		{"cancelled during homepage", 2, "RH", "", 0},
+		{"cancelled during Git", 2, "RHG", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			x := offlineExaminer(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			calls, git := 0, 0
+			order := ""
 			x.check = func(_ context.Context, h string, a netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
 				if h != web || a != ip {
 					t.Fatal("wrong target")
 				}
-				calls++
-				if calls == 1 {
-					return measurement(53, 500), nil
-				}
-				v := measurement(200, 4000)
-				switch tc {
+				order += "R"
+				v := measurement(53, 500)
+				switch tc.name {
 				case "empty":
 					v.Bytes = 0
 				case "invalid delay":
 					v.Delay = 0
-				case "second failed":
-					return v, errors.New("TLS timeout")
-				case "cancelled":
-					cancel()
 				}
 				return v, nil
 			}
+			x.home = func(_ context.Context, a netip.Addr) (time.Duration, error) {
+				order += "H"
+				if a != ip {
+					t.Fatal("wrong homepage target")
+				}
+				switch tc.name {
+				case "slower repository":
+					return 10 * time.Millisecond, nil
+				case "homepage failed":
+					return time.Millisecond, errors.New("TLS timeout")
+				case "invalid homepage delay":
+					return 0, nil
+				case "cancelled during homepage":
+					cancel()
+				}
+				return 200 * time.Millisecond, nil
+			}
 			x.git = func(_ context.Context, a netip.Addr) error {
-				git++
+				order += "G"
 				if a != ip {
 					t.Fatal("wrong Git target")
 				}
-				if tc == "Git failed" {
+				if tc.name == "Git failed" {
 					return errors.New("advertisement missing")
 				}
-				if tc == "cancelled during Git" {
+				if tc.name == "cancelled during Git" {
 					cancel()
 				}
 				return nil
 			}
-			got := x.test(ctx, web, ip, pinprobe.Asset{}, 2)
-			if calls != 2 || len(x.slots) != 0 {
-				t.Fatal(calls, len(x.slots))
+			got := x.test(ctx, web, ip, pinprobe.Asset{}, tc.samples)
+			if order != tc.order || len(x.slots) != 0 || got.status != tc.status || got.delay != tc.delayMS*time.Millisecond {
+				t.Fatal(order, len(x.slots), got)
 			}
-			if tc == "valid" {
-				if got.ip != ip || got.speed != 500 || got.delay != 200*time.Millisecond || git != 1 {
-					t.Fatal(got, git)
-				}
-				return
+			if tc.delayMS == 0 && got.ip.IsValid() {
+				t.Fatal("failed check accepted", got)
 			}
-			if tc == "second failed" && got.status != "复测失败" {
-				t.Fatal("did not identify an unstable candidate", got)
-			}
-			shouldCheckGit := tc == "Git failed" || tc == "cancelled during Git"
-			if got.ip.IsValid() || (git == 1) != shouldCheckGit || (tc == "Git failed") != (got.status == "Git 未通过") {
-				t.Fatal("incorrect Git gate", got, git)
+			if tc.delayMS > 0 && (got.ip != ip || got.speed != 500) {
+				t.Fatal("lost repository measurement", got)
 			}
 		})
 	}
@@ -182,22 +240,63 @@ func TestSelectionPublicDistinctBoundedAndFastestStable(t *testing.T) {
 	}
 }
 
+func TestSelectionRanksWebBySlowerPage(t *testing.T) {
+	x := offlineExaminer(t)
+	a := netip.MustParseAddr("172.182.252.133")
+	b := netip.MustParseAddr("20.27.177.113")
+	c := netip.MustParseAddr("20.247.166.64")
+	x.lookup = func(context.Context, string) []netip.Addr { return []netip.Addr{a, b, c} }
+	x.check = func(_ context.Context, _ string, ip netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
+		if ip == c {
+			return measurement(400, 500), nil
+		}
+		return measurement(50, 3000), nil
+	}
+	x.home = func(_ context.Context, ip netip.Addr) (time.Duration, error) {
+		switch ip {
+		case a:
+			return 2700 * time.Millisecond, nil
+		case b:
+			return 0, errors.New("home unavailable")
+		}
+		return 200 * time.Millisecond, nil
+	}
+	x.git = func(_ context.Context, ip netip.Addr) error {
+		if ip == b {
+			t.Error("reached Git after a failed homepage check")
+		}
+		return nil
+	}
+	got := x.selectHost(context.Background(), web, choice{ip: a}, pinprobe.Asset{}, true)
+	if got.ip != c || got.delay != 400*time.Millisecond {
+		t.Fatal("failed to choose the most responsive web address", got)
+	}
+}
+
 func TestSelectionLimitsConcurrentProbes(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
+		host  string
 		slots int
 		want  int
 	}{
-		{"per host", 10, 3},
-		{"global", 2, 2},
+		{"per host", raw, 10, 3},
+		{"interleaved web candidates", web, 10, 6},
+		{"global", web, 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := offlineExaminer(t)
 			x.slots = make(chan struct{}, tc.slots)
 			ip := netip.MustParseAddr("185.199.108.133")
 			x.lookup = func(context.Context, string) []netip.Addr {
-				return []netip.Addr{ip, ip.Next(), ip.Next().Next(), ip.Next().Next().Next()}
+				var ips []netip.Addr
+				for addr := ip; len(ips) < 7; addr = addr.Next() {
+					ips = append(ips, addr)
+				}
+				return ips
 			}
+			x.home = func(context.Context, netip.Addr) (time.Duration, error) { return time.Millisecond, nil }
+			x.git = func(context.Context, netip.Addr) error { return nil }
 			// Keep the first probes open until the available slots fill.
 			// A deadline only guards against deadlock on a regression.
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -224,7 +323,7 @@ func TestSelectionLimitsConcurrentProbes(t *testing.T) {
 				mu.Unlock()
 				return measurement(50, 2000), nil
 			}
-			got := x.selectHost(ctx, raw, choice{}, pinprobe.Asset{}, true)
+			got := x.selectHost(ctx, tc.host, choice{}, pinprobe.Asset{}, true)
 			mu.Lock()
 			defer mu.Unlock()
 			if ctx.Err() != nil || peak != tc.want || got.ip != ip || len(x.slots) != 0 {
@@ -306,6 +405,7 @@ func TestSelectionReportIndependentHostsAndNoUnverifiedRelease(t *testing.T) {
 	x.check = func(context.Context, string, netip.Addr, pinprobe.Asset) (pinprobe.Result, error) {
 		return measurement(33, 2048), nil
 	}
+	x.home = func(context.Context, netip.Addr) (time.Duration, error) { return time.Millisecond, nil }
 	x.git = func(context.Context, netip.Addr) error { return nil }
 	tickets := make(chan netip.Addr, 8)
 	x.ticket = func(_ context.Context, ip netip.Addr) (pinprobe.Asset, error) {
