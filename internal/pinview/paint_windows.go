@@ -83,7 +83,7 @@ func (v *window) layout(r rect) geometry {
 }
 func (l geometry) button(i int) rect {
 	w, h := l.buttonWidth, l.buttonHeight
-	x := l.width - l.pad - w - (2-i)*(w+l.gap)
+	x := l.width - l.pad - w - (buttonCount-1-i)*(w+l.gap)
 	y := l.height - (l.footer+h)/2
 	return bounds(x, y, x+w, y+h)
 }
@@ -253,24 +253,29 @@ func (v *window) draw(dc uintptr, r rect) {
 		c.text(value(row.IP), font, ink, ip, y, delay-p(5), z, 0)
 		c.text(value(row.Delay), fontNormal, ink, delay, y, speed, z, right)
 		c.text(value(row.Speed), fontNormal, ink, speed, y, status, z, right)
-		fg, bg := muted, 0xf0f4f7
-		switch {
-		case strings.HasPrefix(row.Status, "已锁定"):
-			fg, bg = teal, 0xddf7ed
-		case strings.Contains(row.Status, "未通过") || strings.Contains(row.Status, "失败") || strings.HasSuffix(row.Status, "超时") || row.Status == "内容不符":
-			fg, bg = 0xa13a2a, 0xffeee8
-		case strings.Contains(row.Status, "中"):
-			fg, bg = 0x1a619a, 0xe9f3ff
-		case strings.HasPrefix(row.Status, "待重试"):
-			fg, bg = 0x865005, 0xfff4dc
-		}
+		fg, bg := statusColors(row.Status)
 		half := min(p(12), (z-y-p(3))/2)
 		c.box(status+p(14), mid-half, last, mid+half, half, bg)
 		c.text(value(row.Status), fontSmall, fg, status+p(14), y, last, z, center)
 	}
-	next := int(l.button(0).left) - p(6)
-	c.text("仅调整上表域名，日常浏览器和 Git 可直接使用。", fontSmall, ink, x, b+p(7), next, b+l.footer/2+p(2), 0)
-	c.text("退出时恢复 hosts。下载测速为小样本估算。", fontSmall, muted, x, b+l.footer/2-p(1), next, l.height-p(7), 0)
+	next := int(l.button(buttonRefresh).left) - p(6)
+	c.text("仅验证系统连接，浏览器可能使用缓存。", fontSmall, ink, x, b+p(7), next, b+l.footer/2+p(2), 0)
+	c.text("退出恢复 hosts。测速为小样本估算。", fontSmall, muted, x, b+l.footer/2-p(1), next, l.height-p(7), 0)
+}
+
+func statusColors(status string) (fg, bg int) {
+	switch {
+	case status == "已验证", strings.HasPrefix(status, "已锁定"):
+		return teal, 0xddf7ed
+	case strings.Contains(status, "未通过"), strings.Contains(status, "失败"),
+		strings.HasSuffix(status, "超时"), strings.HasSuffix(status, "不符"):
+		return 0xa13a2a, 0xffeee8
+	case status == "待验证", strings.HasSuffix(status, "中"):
+		return 0x1a619a, 0xe9f3ff
+	case status == "暂无备用", strings.HasPrefix(status, "待重试"):
+		return 0x865005, 0xfff4dc
+	}
+	return muted, 0xf0f4f7
 }
 
 func value(s string) string {
@@ -306,7 +311,7 @@ func (v *window) drawButton(dc uintptr, area rect, i int, state uint32) {
 	p := v.px
 	x, y, r, b := int(area.left), int(area.top), int(area.right), int(area.bottom)
 	fg, bg, stroke := ink, white, 0xc6d4df
-	if i == 0 {
+	if i == buttonRefresh {
 		fg, bg, stroke = navy, mint, 0x4ed5af
 	}
 	switch {

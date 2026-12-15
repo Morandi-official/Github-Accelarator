@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
 )
@@ -23,14 +24,27 @@ const (
 
 type writer func(map[string]netip.Addr) ([]string, error)
 type monitor struct {
-	detect   func() winproxy.State
-	apply    writer
-	examine  func(context.Context, survey, bool, func(report))
-	interval time.Duration
+	detect    func() winproxy.State
+	apply     writer
+	examine   func(context.Context, survey, bool, []netip.Addr, func(report))
+	verify    func(context.Context, netip.Addr) (time.Duration, string)
+	alternate func(context.Context, []netip.Addr) choice
+	browser   func(netip.Addr) winproxy.BrowserState
+	interval  time.Duration
 }
 
 func system() monitor {
-	return monitor{winproxy.DetectForPins, hostfile.Apply, newExaminer().run, poll}
+	x := newExaminer()
+	return monitor{
+		detect: winproxy.DetectForPins, apply: hostfile.Apply, interval: poll,
+		verify: pinprobe.SystemPage, browser: winproxy.BrowserTCP,
+		examine: func(ctx context.Context, prev survey, full bool, except []netip.Addr, emit func(report)) {
+			x.excluding(except).run(ctx, prev, full, emit)
+		},
+		alternate: func(ctx context.Context, except []netip.Addr) choice {
+			return x.excluding(except).selectHost(ctx, web, choice{}, pinprobe.Asset{}, true)
+		},
+	}
 }
 
 // Drop stale snapshots instead of blocking the route monitor on a window
@@ -73,10 +87,12 @@ type session struct {
 	paused, busy bool
 	data         survey
 	skipped      []string
+	page         primary
+	browser      observation
 }
 
 func (s session) view() pinview.State {
-	v := pinview.State{Paused: s.paused, Busy: s.busy}
+	v := pinview.State{Paused: s.paused, Busy: s.busy || s.page.job.result != nil}
 	names := hostfile.Hosts()
 	active := !s.paused && s.network.Mode == "direct"
 	n := 0
@@ -91,6 +107,13 @@ func (s session) view() pinview.State {
 		case slices.Contains(s.skipped, h):
 			label = "已跳过"
 			c = choice{}
+		case h == web && c.ip.IsValid():
+			v.CanSwitch = true
+			label = "复核中"
+			if c.ip == s.page.checked {
+				label = "已验证"
+				n++
+			}
 		case c.ip.IsValid():
 			label = "已锁定"
 			n++
@@ -116,13 +139,42 @@ func (s session) view() pinview.State {
 			v.Detail = s.network.Detail
 			v.Problem = true
 		}
+	case s.page.job.expected.IsValid():
+		v.Title = "正在复核 GitHub 首页"
+		v.Detail = "已临时写入地址。正在按域名核对系统连接并读取完整首页。"
+	case s.page.job.result != nil:
+		v.Title = "正在更换 GitHub 主站 IP"
+		v.Detail = "已撤销原主站记录。正在测试其他地址。"
+		if s.page.last == browserStall {
+			v.Detail = "浏览器连接主站持续超时，正在单独更换主站 IP。换好后请刷新网页。"
+		} else if s.page.last != "" && s.page.last != "手动换址" {
+			v.Detail = "系统复核" + s.page.last + "，已撤销该地址，正在测试其他 IP。"
+		}
 	case s.busy:
 		v.Title = fmt.Sprintf("正在优选 · 已锁定 %d / %d", n, len(names))
-		v.Detail = "正在验证仓库、Git 和附件内容。已锁定的域名可直接使用。"
+		v.Detail = "正在检查仓库、首页、Git 和附件。主站还需通过系统解析复核。"
 	default:
 		v.Title = fmt.Sprintf("已锁定 %d / %d 个域名", n, len(names))
 		v.Problem = n < len(names)
+		if s.page.checked.IsValid() {
+			v.Title = fmt.Sprintf("系统首页验证通过 · 已锁定 %d / %d", n, len(names))
+		}
 		switch {
+		case slices.Contains(s.skipped, web):
+			v.Detail = "已有手工主站记录，已跳过。请检查 hosts 中的 github.com。"
+		case resolutionError(s.page.last):
+			v.Detail = "系统解析未选中目标 IP，已撤销主站记录。请检查本机 DNS 或代理软件。"
+		case s.page.last == "手动换址":
+			v.Detail = "暂无可用备用地址，已恢复主站原解析。稍后将自动重试。"
+		case s.page.last == browserStall:
+			v.Detail = "浏览器连接超时，暂未找到可用替代地址。已恢复主站原解析。"
+		case s.page.last != "":
+			v.Detail = "系统复核" + s.page.last + "，暂未找到可用替代地址。已恢复主站原解析。"
+		case s.browser.notice(s.page.checked) != "":
+			v.Detail = s.browser.notice(s.page.checked)
+			if s.browser.consecutive >= 2 {
+				v.Problem = true
+			}
 		case len(s.skipped) > 0:
 			v.Detail = "已跳过 hosts 中的已有记录，请检查对应域名。程序不会覆盖它们。"
 		case !s.data[web].ip.IsValid():
@@ -130,9 +182,9 @@ func (s session) view() pinview.State {
 		case !s.data[release].ip.IsValid():
 			v.Detail = "仓库可用，附件未通过验证。未锁定的域名保留原解析，将自动重试。"
 		case n < len(names):
-			v.Detail = "可直接使用日常浏览器和 Git。未通过的域名保留原解析，将自动重试。"
+			v.Detail = "主站已通过系统验证。其他未通过的域名保留原解析，将自动重试。"
 		default:
-			v.Detail = "直接在日常浏览器和 Git 中使用。每两分钟复测，切网自动重选。"
+			v.Detail = fmt.Sprintf("系统直连读取完整首页用时 %.2f 秒。浏览器仍超时，可点「换主站 IP」。", s.page.delay.Seconds())
 		}
 	}
 	return v
@@ -143,13 +195,13 @@ type round struct {
 	events chan report
 }
 
-func (m monitor) start(ctx context.Context, prev survey, full bool) round {
+func (m monitor) start(ctx context.Context, prev survey, full bool, except []netip.Addr) round {
 	ctx, cancel := context.WithTimeout(ctx, 80*time.Second)
 	events := make(chan report, len(hostfile.Hosts()))
 	go func() {
 		defer close(events)
 		defer cancel()
-		m.examine(ctx, prev, full, func(r report) {
+		m.examine(ctx, prev, full, except, func(r report) {
 			select {
 			case events <- r:
 			case <-ctx.Done():
@@ -166,7 +218,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 	var task round
 	var due, nextFull time.Time
 	var seen map[string]bool
-	var dirty bool
+	// A UI action must operate on the applied address, never on a
+	// selection waiting for the next coalesced hosts write.
+	pending := make(survey)
+	var ignoreWeb bool
 	var retry time.Duration
 	stop := func() {
 		if task.cancel != nil {
@@ -174,10 +229,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		}
 		task = round{}
 		s.busy = false
-		dirty = false
 	}
 	defer func() {
 		stop()
+		s.page.cancel()
 		if _, e := m.apply(nil); e != nil {
 			err = errors.Join(err, fmt.Errorf("退出恢复失败，请运行 ga.exe restore 并检查 hosts。%w", e))
 		}
@@ -187,6 +242,9 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 	// A clean start also undoes any surviving records after sudden power loss.
 	reset := func(n winproxy.State, paused bool) error {
 		stop()
+		s.page.cancel()
+		clear(pending)
+		ignoreWeb = false
 		if _, e := m.apply(nil); e != nil {
 			return e
 		}
@@ -203,7 +261,15 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		if full {
 			nextFull = time.Now().Add(reselect)
 		}
-		task = m.start(ctx, maps.Clone(s.data), full)
+		prev := maps.Clone(s.data)
+		except := s.page.excluded()
+		if slices.Contains(except, prev[web].ip) {
+			delete(prev, web)
+		}
+		s.page.replacements = 0
+		clear(pending)
+		ignoreWeb = false
+		task = m.start(ctx, prev, full, except)
 		seen = make(map[string]bool)
 		s.busy = true
 		publish(states, s.view())
@@ -217,6 +283,9 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		if n := m.detect(); n != s.network {
 			return reset(n, s.paused)
 		}
+		_, freshWeb := pending[web]
+		maps.Copy(s.data, pending)
+		clear(pending)
 		wanted := make(map[string]netip.Addr)
 		for name, c := range s.data {
 			if c.ip.IsValid() {
@@ -231,15 +300,51 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			return reset(n, s.paused)
 		}
 		s.skipped = skipped
-		dirty = false
+		ip := wanted[web]
+		if slices.Contains(skipped, web) {
+			ip = netip.Addr{}
+		}
+		s.page.afterWrite(ctx, m, ip, freshWeb)
+		if s.page.checked != s.browser.ip {
+			s.browser = observation{}
+		}
 		publish(states, s.view())
 		return nil
+	}
+	// A user switch and a failed system read invalidate only github.com.
+	// Unrelated probes may continue. Suppress later results from the old
+	// survey for this one name and leave the other mappings untouched.
+	replace := func(reason string) error {
+		ip := s.data[web].ip
+		if !ip.IsValid() || slices.Contains(s.skipped, web) {
+			return nil
+		}
+		if n := m.detect(); n != s.network {
+			return reset(n, s.paused)
+		}
+		if s.busy {
+			ignoreWeb = true
+			seen[web] = true
+		}
+		if reason == "手动换址" {
+			s.page.replacements = 0
+		}
+		s.page.reject(ip, reason)
+		s.data[web] = choice{status: reason}
+		delete(pending, web)
+		if !resolutionError(reason) && s.page.replacements < maxReplacements {
+			s.page.replace(ctx, m)
+			s.data[web] = choice{status: "换址中"}
+		} else {
+			due = time.Now().Add(30 * time.Second)
+		}
+		return commit()
 	}
 	if e := reset(m.detect(), false); e != nil {
 		return e
 	}
 	for ctx.Err() == nil {
-		if !s.paused && s.network.Mode == "direct" && !s.busy && !time.Now().Before(due) {
+		if !s.paused && s.network.Mode == "direct" && !s.busy && s.page.job.result == nil && !time.Now().Before(due) {
 			start()
 		}
 		select {
@@ -251,8 +356,14 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 				if e := reset(m.detect(), action == "pause"); e != nil {
 					return e
 				}
+			case "switch":
+				if !s.paused && s.network.Mode == "direct" {
+					if e := replace("手动换址"); e != nil {
+						return e
+					}
+				}
 			case "refresh":
-				if !s.paused && !s.busy {
+				if !s.paused && !s.busy && s.page.job.result == nil {
 					if n := m.detect(); n != s.network {
 						if e := reset(n, false); e != nil {
 							return e
@@ -271,23 +382,72 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 				if e := reset(n, false); e != nil {
 					return e
 				}
-			} else if dirty {
+			} else if len(pending) != 0 {
 				if e := commit(); e != nil {
 					return e
 				}
 			}
+			if ip := s.page.checked; ip.IsValid() && m.browser != nil {
+				before := s.browser.notice(ip)
+				if s.browser.observe(time.Now(), ip, m.browser(ip)) {
+					if e := replace(browserStall); e != nil {
+						return e
+					}
+				} else if before != s.browser.notice(ip) {
+					publish(states, s.view())
+				}
+			}
+		case page := <-s.page.job.result:
+			if ctx.Err() != nil {
+				return nil
+			}
+			if n := m.detect(); n != s.network {
+				if e := reset(n, s.paused); e != nil {
+					return e
+				}
+				continue
+			}
+			ip := s.page.job.expected
+			s.page.cancel()
+			if !ip.IsValid() {
+				if page.next.ip.IsValid() {
+					pending[web] = page.next
+					if e := commit(); e != nil {
+						return e
+					}
+				} else {
+					status := s.page.last
+					if status == "手动换址" {
+						status = "暂无备用"
+					}
+					s.data[web] = choice{status: status}
+					due = time.Now().Add(30 * time.Second)
+					publish(states, s.view())
+				}
+			} else if page.reason != "" {
+				if e := replace(page.reason); e != nil {
+					return e
+				}
+			} else {
+				s.page.checked = ip
+				s.page.delay = page.delay
+				s.page.last = ""
+				publish(states, s.view())
+			}
 		case result, ok := <-task.events:
 			if ok {
-				s.data[result.host] = result.choice
+				if result.host == web && ignoreWeb {
+					continue
+				}
+				pending[result.host] = result.choice
 				seen[result.host] = true
-				dirty = true
 				continue
 			}
 			stop()
 			// Don't leave a stale pin if an entire validation round timed out.
 			for _, name := range hostfile.Hosts() {
 				if !seen[name] {
-					s.data[name] = choice{status: "超时"}
+					pending[name] = choice{status: "超时"}
 				}
 			}
 			if e := commit(); e != nil {
@@ -312,8 +472,8 @@ func Run(ctx context.Context, states chan pinview.State, actions <-chan string) 
 	return system().run(ctx, states, actions)
 }
 
-// Scan runs exactly the same checks as pinning without acquiring any
-// elevated privilege, touching hosts or opening a local service.
+// Scan runs preselection only. Post-write verification is specific to
+// pinning. This command never requests elevation or writes hosts.
 func Scan(ctx context.Context, w io.Writer) error {
 	m := system()
 	initial := m.detect()
@@ -322,11 +482,11 @@ func Scan(ctx context.Context, w io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	task := m.start(ctx, nil, true)
+	task := m.start(ctx, nil, true, nil)
 	defer task.cancel()
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
-	fmt.Fprintln(w, "只读优选 · 不写入 hosts")
+	fmt.Fprintln(w, "只读优选 · 不写入 hosts，不验证系统实际选用的地址")
 	found := make(survey)
 	for {
 		select {
