@@ -1,0 +1,143 @@
+package pinview
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"image"
+	"image/png"
+	"os"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+// The driver never displays a real window, writes hosts or calls the network.
+func TestNativeWindow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	states := make(chan State, 1)
+	actions := make(chan string, 4)
+	fixture := State{
+		Title:   "已锁定 5 / 7 个域名",
+		Detail:  "界面示例 · 以下地址和测速结果均为模拟数据。",
+		Problem: true,
+		Rows: []Row{
+			{"github.com", "192.0.2.106", "已锁定", "362 ms", ""},
+			{"api.github.com", "192.0.2.114", "已锁定", "514 ms", ""},
+			{"raw.githubusercontent.com", "2001:db8:100::154", "已锁定", "218 ms", "674 KiB/s"},
+			{"release-assets.githubusercontent.com", "198.51.100.42", "已锁定", "256 ms", "1.2 MiB/s"},
+			{"github.githubassets.com", "203.0.113.26", "已锁定", "271 ms", ""},
+			{"codeload.github.com", "", "待重试", "", ""},
+			{"avatars.githubusercontent.com", "", "已跳过", "", ""},
+		},
+	}
+	states <- fixture
+	v := &window{ctx: ctx, version: "0.4.0", states: states, actions: actions}
+	err := v.run(func(v *window) error {
+		for n, b := range v.buttons {
+			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
+				return errors.New("missing control")
+			}
+		}
+		if err := renderExample(v); err != nil {
+			return err
+		}
+		click := func(i int) { send.Call(v.hwnd, wmCommand, uintptr(buttonBase+i), v.buttons[i]) } // BN_CLICKED
+		wake := func() { send.Call(v.hwnd, wmTimer, 1, 0) }
+		click(0)
+		click(1)
+		states <- State{Paused: true, Title: "已暂停"}
+		wake()
+		if enabled, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[0]); enabled != 0 {
+			return errors.New("refresh enabled while paused")
+		}
+		if !v.state.Paused || v.labels()[1] != "继续优选" {
+			return errors.New("pause state not reflected")
+		}
+		click(1)
+		close(states)
+		wake()
+		click(2)
+		if !v.destroyed {
+			return errors.New("exit button did not destroy window")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(actions)
+	for _, want := range []string{"refresh", "pause", "resume"} {
+		if got := <-actions; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	if _, more := <-actions; more {
+		t.Fatal("extra action")
+	}
+}
+
+func TestNativeCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	v := &window{ctx: ctx}
+	if err := v.run(func(v *window) error { cancel(); return nil }); err != nil || !v.destroyed {
+		t.Fatal("window left running", err)
+	}
+}
+
+// Draw only the synthetic fixture onto an isolated offscreen DIB. This test
+// never reads desktop pixels, other windows, local settings or network data.
+func renderExample(v *window) error {
+	const width, height = 928, 632
+	var bitmapInfo = struct {
+		size         uint32
+		w, h         int32
+		planes, bits uint16
+		unused       [6]uint32
+	}{size: 40, w: width, h: -height, planes: 1, bits: 32}
+	mem, _, err := gdi.NewProc("CreateCompatibleDC").Call(0)
+	if mem == 0 {
+		return err
+	}
+	defer gdi.NewProc("DeleteDC").Call(mem)
+	var pixels *byte
+	bmp, _, err := gdi.NewProc("CreateDIBSection").Call(mem, uintptr(unsafe.Pointer(&bitmapInfo)), 0, uintptr(unsafe.Pointer(&pixels)), 0, 0)
+	if bmp == 0 {
+		return err
+	}
+	defer deleteObj.Call(bmp)
+	old, _, _ := selectObj.Call(mem, bmp)
+	defer selectObj.Call(mem, old)
+	v.dpi = 96
+	v.createFonts()
+	r := bounds(0, 0, width, height)
+	v.draw(mem, r)
+	for i := 0; i < 3; i++ {
+		v.drawButton(mem, v.layout(r).button(i), i, 0)
+	}
+	gdi.NewProc("GdiFlush").Call()
+	src := unsafe.Slice(pixels, width*height*4)
+	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for i := 0; i < len(src); i += 4 {
+		dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2], dst.Pix[i+3] = src[i+2], src[i+1], src[i], 255
+	}
+	if dst.NRGBAAt(30, 110).R != 0x10 || dst.NRGBAAt(10, 190).R != 0xf3 {
+		return errors.New("native surface did not render")
+	}
+	if os.Getenv("GA_PINVIEW_CAPTURE") == "1" {
+		var data bytes.Buffer
+		if err := png.Encode(&data, dst); err != nil {
+			return err
+		}
+		enc := base64.StdEncoding.EncodeToString(data.Bytes())
+		for len(enc) > 0 {
+			n := min(len(enc), 3000)
+			println("PINVIEW_PNG", enc[:n])
+			enc = enc[n:]
+		}
+	}
+	return nil
+}

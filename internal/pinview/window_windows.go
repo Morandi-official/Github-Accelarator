@@ -1,0 +1,379 @@
+package pinview
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"syscall"
+	"unsafe"
+)
+
+const (
+	className   = "Morandi.GithubAccelarator.PinView"
+	windowTitle = "Github-Accelarator · GitHub 域名优选"
+	buttonBase  = 101
+	windowStyle = 0x00cf0000 | 0x02000000 // WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
+	minWidth    = 728
+	minHeight   = 449
+
+	wmDestroy       = 0x0002
+	wmSize          = 0x0005
+	wmPaint         = 0x000f
+	wmClose         = 0x0010
+	wmEraseBkgnd    = 0x0014
+	wmGetMinMaxInfo = 0x0024
+	wmDrawItem      = 0x002b
+	wmKeyDown       = 0x0100
+	wmCommand       = 0x0111
+	wmTimer         = 0x0113
+	wmDPIChanged    = 0x02e0
+)
+
+type point struct{ x, y int32 }
+type rect struct{ left, top, right, bottom int32 }
+type windowClass struct {
+	size, style                        uint32
+	proc                               uintptr
+	classExtra, winExtra               int32
+	instance, icon, cursor, background uintptr
+	menu, name                         *uint16
+	smallIcon                          uintptr
+}
+type message struct {
+	hwnd     uintptr
+	id       uint32
+	w, l     uintptr
+	time     uint32
+	position point
+	private  uint32
+}
+type drawItem struct {
+	kind, id, item, action, state uint32
+	hwnd, dc                      uintptr
+	bounds                        rect
+	data                          uintptr
+}
+type paintStruct struct {
+	dc              uintptr
+	erase           int32
+	area            rect
+	restore, update int32
+	reserved        [32]byte
+}
+
+// Only kernel32 (a KnownDLL) is needed to find the actual system directory.
+// Never allow a DLL lookup relative to the elevated executable's location.
+func systemDirectory() string {
+	var buf [syscall.MAX_PATH]uint16
+	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 || n >= uintptr(len(buf)) {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+var (
+	kernel      = syscall.NewLazyDLL("kernel32.dll")
+	system      = systemDirectory()
+	user        = syscall.NewLazyDLL(filepath.Join(system, "user32.dll"))
+	gdi         = syscall.NewLazyDLL(filepath.Join(system, "gdi32.dll"))
+	defaultProc = user.NewProc("DefWindowProcW")
+	invalidate  = user.NewProc("InvalidateRect")
+	send        = user.NewProc("SendMessageW")
+	setDPI      = user.NewProc("SetThreadDpiAwarenessContext")
+	getDPI      = user.NewProc("GetDpiForSystem")
+
+	current atomic.Pointer[window]
+)
+
+type window struct {
+	ctx       context.Context
+	version   string
+	states    <-chan State
+	actions   chan<- string
+	state     State
+	hwnd      uintptr
+	buttons   [3]uintptr
+	dpi       int
+	fonts     [fontCount]uintptr
+	destroyed bool
+}
+
+func wide(s string) *uint16 {
+	u, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		u, _ = syscall.UTF16PtrFromString("—")
+	}
+	return u
+}
+
+// Run owns the window and all its GDI resources on a single OS thread.
+// The controller owns both channels and restores the hosts entries on return.
+func Run(ctx context.Context, version string, states <-chan State, actions chan<- string) error {
+	view := &window{ctx: ctx, version: version, states: states, actions: actions}
+	return view.run(nil)
+}
+
+// The optional driver is used only by the isolated, hidden window test.
+func (v *window) run(driver func(*window) error) error {
+	if v.ctx.Err() != nil {
+		return nil
+	}
+	if system == "" {
+		return errors.New("无法定位 Windows 系统目录")
+	}
+	if !current.CompareAndSwap(nil, v) {
+		return errors.New("域名优选窗口已打开")
+	}
+	defer current.Store(nil)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	v.dpi = 96
+	if setDPI.Find() == nil && getDPI.Find() == nil {
+		if previous, _, _ := setDPI.Call(^uintptr(3)); previous != 0 { // PER_MONITOR_AWARE_V2
+			defer setDPI.Call(previous)
+			if dpi, _, _ := getDPI.Call(); dpi > 0 {
+				v.dpi = int(dpi)
+			}
+		}
+	}
+	v.state = State{Title: "正在检查网络", Detail: "正在识别直连、系统代理和 FlClash TUN。", Busy: true}
+	v.consume()
+	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512) // IDC_ARROW
+	wc := windowClass{instance: instance, cursor: cursor, proc: syscall.NewCallback(windowProc), name: wide(className)}
+	wc.size = uint32(unsafe.Sizeof(wc))
+	if atom, _, err := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
+		return fmt.Errorf("注册优选窗口失败，%w", err)
+	}
+	defer user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wc.name)), instance)
+
+	var work rect
+	if ok, _, _ := user.NewProc("SystemParametersInfoW").Call(0x30, 0, uintptr(unsafe.Pointer(&work)), 0); ok == 0 { // SPI_GETWORKAREA
+		work = rect{0, 0, 1024, 720}
+	}
+	sw, sh := int(work.right-work.left), int(work.bottom-work.top)
+	// Large display scaling on a small laptop must not push the buttons
+	// below the work area. Keep the native frame at the OS-provided scale.
+	v.dpi = min(v.dpi, max(96, min(sw*96/minWidth, sh*96/minHeight)))
+	width, height := min(v.px(944), sw), min(v.px(672), sh)
+	create := user.NewProc("CreateWindowExW")
+	hwnd, _, err := create.Call(0, uintptr(unsafe.Pointer(wc.name)), uintptr(unsafe.Pointer(wide(windowTitle))), windowStyle,
+		uintptr(int(work.left)+(sw-width)/2), uintptr(int(work.top)+(sh-height)/2), uintptr(width), uintptr(height), 0, 0, instance, 0)
+	if hwnd == 0 {
+		return fmt.Errorf("打开优选窗口失败，%w", err)
+	}
+	v.hwnd = hwnd
+	defer v.freeFonts()
+	defer func() {
+		if !v.destroyed {
+			user.NewProc("DestroyWindow").Call(v.hwnd)
+		}
+	}()
+	v.createFonts()
+	for i, label := range v.labels() {
+		const style = 0x40000000 | 0x10000000 | 0x00010000 | 0x0000000b // child, visible, tab stop, owner-drawn button
+		control, _, err := create.Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide(label))),
+			style, 0, 0, 0, 0, hwnd, uintptr(buttonBase+i), instance, 0)
+		if control == 0 {
+			return fmt.Errorf("创建优选按钮失败，%w", err)
+		}
+		v.buttons[i] = control
+	}
+	v.layoutButtons()
+	v.updateControls()
+	// Use an HWND timer, so neither a background goroutine nor any IPC
+	// needs a pointer into the UI thread. Keep polling even when minimized.
+	if timer, _, err := user.NewProc("SetTimer").Call(hwnd, 1, 200, 0); timer == 0 {
+		return fmt.Errorf("设置窗口定时器失败，%w", err)
+	}
+	if driver != nil {
+		if err := driver(v); err != nil {
+			return err
+		}
+	} else {
+		user.NewProc("ShowWindow").Call(hwnd, 5)
+		user.NewProc("UpdateWindow").Call(hwnd)
+	}
+
+	getMessage := user.NewProc("GetMessageW")
+	dialogKey := user.NewProc("IsDialogMessageW")
+	translate, dispatch := user.NewProc("TranslateMessage"), user.NewProc("DispatchMessageW")
+	var msg message
+	for {
+		got, _, err := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		switch int32(got) {
+		case -1:
+			return fmt.Errorf("窗口消息失败，%w", err)
+		case 0:
+			return nil
+		}
+		if msg.id == wmKeyDown {
+			switch msg.w {
+			case 0x74: // F5
+				v.activate(0)
+				continue
+			case 0x1b: // Escape
+				send.Call(hwnd, wmClose, 0, 0)
+				continue
+			case 0x0d: // Enter
+				for i, h := range v.buttons {
+					if msg.hwnd == h {
+						v.activate(i)
+					}
+				}
+				continue
+			}
+		}
+		if handled, _, _ := dialogKey.Call(hwnd, uintptr(unsafe.Pointer(&msg))); handled == 0 {
+			translate.Call(uintptr(unsafe.Pointer(&msg)))
+			dispatch.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+	}
+}
+
+func (v *window) labels() [3]string {
+	pause := "暂停并恢复"
+	if v.state.Paused {
+		pause = "继续优选"
+	}
+	return [3]string{"重新优选", pause, "恢复并退出"}
+}
+
+func (v *window) activate(i int) {
+	action := "refresh"
+	switch i {
+	case 0:
+		if v.state.Paused || v.state.Busy {
+			return
+		}
+	case 1:
+		action = "pause"
+		if v.state.Paused {
+			action = "resume"
+		}
+	case 2:
+		send.Call(v.hwnd, wmClose, 0, 0)
+		return
+	default:
+		return
+	}
+	select {
+	case v.actions <- action:
+	default:
+	}
+}
+
+// Drain bounded bursts so user input and Ctrl+C remain responsive during DNS
+// selection. A closed state channel can still display its last snapshot.
+func (v *window) consume() (changed bool) {
+	for range 32 {
+		select {
+		case s, ok := <-v.states:
+			if !ok {
+				v.states = nil
+				return changed
+			}
+			v.state = s
+			changed = true
+		default:
+			return changed
+		}
+	}
+	return changed
+}
+
+func (v *window) updateControls() {
+	enabled := uintptr(1)
+	if v.state.Busy || v.state.Paused {
+		enabled = 0
+	}
+	user.NewProc("EnableWindow").Call(v.buttons[0], enabled)
+	user.NewProc("SetWindowTextW").Call(v.buttons[1], uintptr(unsafe.Pointer(wide(v.labels()[1]))))
+	for _, b := range v.buttons {
+		invalidate.Call(b, 0, 0)
+	}
+	invalidate.Call(v.hwnd, 0, 0)
+}
+
+func (v *window) layoutButtons() {
+	if v.buttons[2] == 0 {
+		return
+	}
+	var r rect
+	user.NewProc("GetClientRect").Call(v.hwnd, uintptr(unsafe.Pointer(&r)))
+	l := v.layout(r)
+	for i, b := range v.buttons {
+		area := l.button(i)
+		user.NewProc("MoveWindow").Call(b, uintptr(area.left), uintptr(area.top), uintptr(area.right-area.left), uintptr(area.bottom-area.top), 1)
+	}
+}
+
+// For these Win32 messages lParam points to a system-owned structure that
+// remains live only for the duration of this callback.
+func param[T any](lp uintptr) *T { return *(**T)(unsafe.Pointer(&lp)) }
+
+func windowProc(hwnd, id, wp, lp uintptr) uintptr {
+	if v := current.Load(); v != nil {
+		switch id {
+		case wmGetMinMaxInfo:
+			if lp != 0 {
+				mm := param[[5]point](lp)
+				mm[3] = point{int32(v.px(minWidth)), int32(v.px(minHeight))}
+			}
+			return 0
+		case wmDPIChanged:
+			if lp != 0 && wp&0xffff != 0 {
+				v.dpi = int(wp & 0xffff)
+				v.createFonts()
+				r := param[rect](lp)
+				user.NewProc("SetWindowPos").Call(hwnd, 0, uintptr(r.left), uintptr(r.top), uintptr(r.right-r.left), uintptr(r.bottom-r.top), 0x14)
+				v.layoutButtons()
+				invalidate.Call(hwnd, 0, 0)
+			}
+			return 0
+		case wmTimer:
+			if v.ctx.Err() != nil {
+				user.NewProc("DestroyWindow").Call(hwnd)
+			} else if v.consume() {
+				v.updateControls()
+			}
+			return 0
+		case wmSize:
+			if wp != 1 {
+				v.layoutButtons()
+				invalidate.Call(hwnd, 0, 0)
+			}
+			return 0
+		case wmEraseBkgnd:
+			return 1
+		case wmPaint:
+			v.paint(hwnd)
+			return 0
+		case wmDrawItem:
+			if wp >= buttonBase && wp < buttonBase+3 && lp != 0 {
+				item := param[drawItem](lp)
+				v.drawButton(item.dc, item.bounds, int(wp-buttonBase), item.state)
+				return 1
+			}
+		case wmCommand:
+			i := int(wp) - buttonBase
+			if i >= 0 && i < len(v.buttons) && lp == v.buttons[i] && lp != 0 {
+				v.activate(i)
+				return 0
+			}
+		case wmClose:
+			user.NewProc("DestroyWindow").Call(hwnd)
+			return 0
+		case wmDestroy:
+			v.destroyed = true
+			user.NewProc("PostQuitMessage").Call(0)
+			return 0
+		}
+	}
+	r, _, _ := defaultProc.Call(hwnd, id, wp, lp)
+	return r
+}

@@ -28,8 +28,8 @@ func bootstrap(host string, now time.Time) []netip.Addr {
 	}
 	// Web and API A records, checked independently against the web and
 	// api lists at https://api.github.com/meta. See docs/bootstrap.md
-	// for the Google and Cloudflare DoH answers. No subnet hints are
-	// sent at runtime, and no IP ranges are expanded.
+	// for the Google and Cloudflare DoH answers. Only system pinning
+	// uses fixed public hints (docs/pin-dns.md). No range expansion.
 	switch host {
 	case "github.com":
 		return []netip.Addr{

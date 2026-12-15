@@ -151,7 +151,7 @@ func collect(parent context.Context, host string, doh, retry bool, system system
 			for _, typ := range []int{1, 28} {
 				pending++
 				go func() {
-					results <- response{ips: query(ctx, client, endpoint, host, typ), encrypted: true}
+					results <- response{ips: queryDNS(ctx, client, endpoint, host, typ, false), encrypted: true}
 				}()
 			}
 		}
@@ -166,19 +166,7 @@ collect:
 		select {
 		case result := <-results:
 			pending--
-			var batch []netip.Addr
-			seen := make(map[netip.Addr]bool)
-			for _, ip := range result.ips {
-				if !Public(ip) || seen[ip.Unmap()] {
-					continue
-				}
-				ip = ip.Unmap()
-				seen[ip] = true
-				batch = append(batch, ip)
-				if len(batch) == maxCandidates {
-					break
-				}
-			}
+			batch := publicBatch(result.ips)
 			if len(batch) == 0 {
 				continue
 			}
@@ -212,6 +200,23 @@ collect:
 	return interleave(batches), nil
 }
 
+func publicBatch(ips []netip.Addr) []netip.Addr {
+	var batch []netip.Addr
+	seen := make(map[netip.Addr]bool)
+	for _, ip := range ips {
+		if !Public(ip) || seen[ip.Unmap()] {
+			continue
+		}
+		ip = ip.Unmap()
+		seen[ip] = true
+		batch = append(batch, ip)
+		if len(batch) == maxCandidates {
+			break
+		}
+	}
+	return batch
+}
+
 // Take one candidate per response per round. Even a huge system DNS reply
 // cannot exhaust the global limit before encrypted answers get a turn.
 func interleave(batches [][]netip.Addr) []netip.Addr {
@@ -231,12 +236,16 @@ func interleave(batches [][]netip.Addr) []netip.Addr {
 	return out
 }
 
-func query(ctx context.Context, client *http.Client, endpoint, host string, typ int) []netip.Addr {
+func queryDNS(ctx context.Context, client *http.Client, endpoint, host string, typ int, hint bool) []netip.Addr {
 	kind := "A"
 	if typ == 28 {
 		kind = "AAAA"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?name="+url.QueryEscape(host)+"&type="+kind, nil)
+	target := endpoint + "?name=" + url.QueryEscape(host) + "&type=" + kind
+	if hint {
+		target += "&edns_client_subnet=168.95.1.0/24"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil
 	}

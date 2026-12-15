@@ -1,0 +1,16 @@
+// Package pinview displays the system-wide selection in a native window.
+// It never reads configuration files, launches programs or makes network calls.
+package pinview
+
+// State is an immutable snapshot. Publish a fresh Rows slice for each update.
+type State struct {
+	Title, Detail         string
+	Paused, Busy, Problem bool
+	Rows                  []Row
+}
+
+// Row describes a single exact host. Display values are supplied by the
+// controller so that an address is shown as locked only after it is applied.
+type Row struct {
+	Host, IP, Status, Delay, Speed string
+}

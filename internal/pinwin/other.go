@@ -1,0 +1,24 @@
+//go:build !windows
+
+// Package pinwin contains the Windows desktop and cleanup mechanisms for system pinning.
+package pinwin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+)
+
+var unsupported = errors.New("系统锁定仅支持 Windows 10/11")
+
+func Elevate(command string) (bool, error)                         { return false, unsupported }
+func Acquire() (func(), error)                                     { return nil, unsupported }
+func Watch(context.Context) (func() error, <-chan struct{}, error) { return nil, nil, unsupported }
+func Guard() error                                                 { return unsupported }
+func HideConsole()                                                 {}
+func ShowError(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+}

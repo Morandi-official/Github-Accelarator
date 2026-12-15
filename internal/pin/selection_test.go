@@ -1,0 +1,328 @@
+package pin
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
+)
+
+// Replace every network operation, including the two ways to obtain a
+// Release redirect. No fixtures are defined in the production IP selector.
+func offlineExaminer(t *testing.T) *examiner {
+	t.Helper()
+	x := newExaminer()
+	x.spacing, x.grace = 0, time.Minute
+	x.lookup = func(context.Context, string) []netip.Addr {
+		t.Error("unexpected lookup")
+		return nil
+	}
+	x.check = func(context.Context, string, netip.Addr, pinprobe.Asset) (pinprobe.Result, error) {
+		t.Error("unexpected probe")
+		return pinprobe.Result{}, errors.New("offline")
+	}
+	x.git = func(context.Context, netip.Addr) error {
+		t.Error("unexpected Git advertisement")
+		return errors.New("offline")
+	}
+	x.ticket = func(context.Context, netip.Addr) (pinprobe.Asset, error) {
+		t.Error("unexpected ticket request")
+		return pinprobe.Asset{}, errors.New("offline")
+	}
+	x.apiTicket = x.ticket
+	return x
+}
+
+func measurement(ms, bps int64) pinprobe.Result {
+	return pinprobe.Result{Delay: time.Duration(ms) * time.Millisecond, BPS: bps, Bytes: 1024}
+}
+
+func TestSelectionPreferenceAndStability(t *testing.T) {
+	a := netip.MustParseAddr("185.199.109.133")
+	b := netip.MustParseAddr("185.199.110.133")
+	old := choice{ip: a, delay: 100 * time.Millisecond, speed: 100}
+	for _, tc := range []struct {
+		host  string
+		delay time.Duration
+		speed int64
+		win   bool
+	}{
+		{web, 90 * time.Millisecond, 400, false}, // Faster, but inside stability margin
+		{web, 80 * time.Millisecond, 50, true},
+		{api, 75 * time.Millisecond, 1, true},
+		{raw, time.Millisecond, 110, false},
+		{raw, time.Second, 125, true},
+		{release, time.Millisecond, 50, false},
+		{release, time.Second, 125, true},
+	} {
+		next := choice{ip: b, delay: tc.delay, speed: tc.speed}
+		if prefer(tc.host, next, old, a) != tc.win || prefer(tc.host, old, next, a) == tc.win {
+			t.Errorf("wrong preference on %s with %s, %d B/s", tc.host, tc.delay, tc.speed)
+		}
+	}
+	tied := old
+	tied.ip = b
+	if prefer(web, choice{}, old, a) || !prefer(web, old, choice{}, a) || !prefer(web, old, tied, netip.Addr{}) || prefer(web, tied, old, netip.Addr{}) {
+		t.Fatal("invalid or tied candidates ordered inconsistently")
+	}
+}
+
+func TestSelectionUsesWorstSampleAndRequiresWorkingGit(t *testing.T) {
+	ip := netip.MustParseAddr("20.247.166.64")
+	for _, tc := range []string{"valid", "empty", "invalid delay", "second failed", "Git failed", "cancelled"} {
+		t.Run(tc, func(t *testing.T) {
+			x := offlineExaminer(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls, git := 0, 0
+			x.check = func(_ context.Context, h string, a netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
+				if h != web || a != ip {
+					t.Fatal("wrong target")
+				}
+				calls++
+				if calls == 1 {
+					return measurement(53, 4000), nil
+				}
+				v := measurement(200, 500)
+				switch tc {
+				case "empty":
+					v.Bytes = 0
+				case "invalid delay":
+					v.Delay = 0
+				case "second failed":
+					return v, errors.New("TLS timeout")
+				case "cancelled":
+					cancel()
+				}
+				return v, nil
+			}
+			x.git = func(_ context.Context, a netip.Addr) error {
+				git++
+				if a != ip {
+					t.Fatal("wrong Git target")
+				}
+				if tc == "Git failed" {
+					return errors.New("advertisement missing")
+				}
+				return nil
+			}
+			got := x.test(ctx, web, ip, pinprobe.Asset{}, 2)
+			if calls != 2 || len(x.slots) != 0 {
+				t.Fatal(calls, len(x.slots))
+			}
+			if tc == "valid" {
+				if got.ip != ip || got.speed != 500 || got.delay != 200*time.Millisecond || git != 1 {
+					t.Fatal(got, git)
+				}
+				return
+			}
+			if got.ip.IsValid() || (tc == "Git failed") != (git == 1 && got.status == "Git 未通过") {
+				t.Fatal("incorrect Git gate", got, git)
+			}
+		})
+	}
+}
+
+func TestSelectionPublicDistinctBoundedAndFastestStable(t *testing.T) {
+	x := offlineExaminer(t)
+	// The first address is fast initially, then fails. No rejected or
+	// duplicate result may displace a usable independent candidate.
+	a := netip.MustParseAddr("140.82.114.3")
+	ips := []netip.Addr{{}, netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.1.2.3"), netip.MustParseAddr("198.18.0.2"), netip.MustParseAddr("::1"), a, netip.MustParseAddr("::ffff:140.82.114.3")}
+	good := []netip.Addr{a, netip.MustParseAddr("2606:50c0:8000::154")}
+	for j := 0; j < 10; j++ {
+		a = a.Next()
+		good = append(good, a)
+	}
+	x.lookup = func(context.Context, string) []netip.Addr { return append(ips, good...) }
+	var mu sync.Mutex
+	counts := make(map[netip.Addr]int)
+	x.check = func(_ context.Context, h string, ip netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		counts[ip]++
+		if h != release || !slices.Contains(good[:10], ip) {
+			t.Error("unexpected target", h, ip)
+		}
+		if ip == good[0] {
+			if counts[ip] == 2 {
+				return pinprobe.Result{}, errors.New("disconnected")
+			}
+			return measurement(1, 9000), nil
+		}
+		if ip == good[1] {
+			return measurement(10, 3000), nil
+		}
+		return measurement(3, 1000), nil
+	}
+	got := x.selectHost(context.Background(), release, choice{}, pinprobe.Asset{}, true)
+	mu.Lock()
+	defer mu.Unlock()
+	if got.ip != good[1] || len(counts) != 10 {
+		t.Fatal(got, counts)
+	}
+	for _, ip := range good[:10] {
+		if counts[ip] != 2 {
+			t.Fatal(ip, counts)
+		}
+	}
+}
+
+func TestSelectionHealthReusesOnlyFreshlyCheckedPins(t *testing.T) {
+	old := choice{ip: netip.MustParseAddr("185.199.108.133")}
+	b := old.ip.Next()
+	for _, tc := range []string{"healthy", "lost", "full", "no replacement"} {
+		t.Run(tc, func(t *testing.T) {
+			x := offlineExaminer(t)
+			var prev, next, lookups atomic.Int32
+			x.lookup = func(context.Context, string) []netip.Addr {
+				lookups.Add(1)
+				if tc == "no replacement" {
+					return nil
+				}
+				return []netip.Addr{b}
+			}
+			x.check = func(_ context.Context, _ string, ip netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
+				if ip == old.ip {
+					prev.Add(1)
+					if tc != "healthy" {
+						return pinprobe.Result{}, errors.New("lost")
+					}
+				} else {
+					next.Add(1)
+				}
+				return measurement(100, 1234), nil
+			}
+			got := x.selectHost(context.Background(), raw, old, pinprobe.Asset{}, tc == "full")
+			switch tc {
+			case "healthy":
+				if got.ip != old.ip || lookups.Load() != 0 || next.Load() != 0 || prev.Load() != 1 {
+					t.Fatal(got)
+				}
+			case "no replacement":
+				if got.ip.IsValid() || got.status != "无候选" || prev.Load() != 1 {
+					t.Fatal("stale pin survived", got)
+				}
+			default:
+				if got.ip != b || next.Load() != 2 || lookups.Load() != 1 || (tc == "lost") != (prev.Load() == 1) {
+					t.Fatal(got)
+				}
+			}
+		})
+	}
+}
+
+// Both the public page and the API may work while neither supplies the
+// required signed ticket. A TLS-only success must not be accepted for CDN.
+func TestSelectionReportIndependentHostsAndNoUnverifiedRelease(t *testing.T) {
+	x := offlineExaminer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := netip.MustParseAddr("20.27.177.113")
+	b := netip.MustParseAddr("20.27.177.116")
+	waitForWeb := make(chan struct{})
+	x.lookup = func(ctx context.Context, h string) []netip.Addr {
+		switch h {
+		case release:
+			t.Error("CDN lookup without a signed ticket")
+		case api:
+			select {
+			case <-waitForWeb:
+			case <-ctx.Done():
+				return nil
+			}
+			return []netip.Addr{b}
+		case raw:
+			return nil
+		}
+		return []netip.Addr{a}
+	}
+	x.check = func(context.Context, string, netip.Addr, pinprobe.Asset) (pinprobe.Result, error) {
+		return measurement(33, 2048), nil
+	}
+	x.git = func(context.Context, netip.Addr) error { return nil }
+	tickets := make(chan netip.Addr, 8)
+	x.ticket = func(_ context.Context, ip netip.Addr) (pinprobe.Asset, error) {
+		tickets <- ip
+		return pinprobe.Asset{}, errors.New("no redirect")
+	}
+	x.apiTicket = x.ticket
+	got := survey{}
+	x.run(ctx, nil, true, func(row report) {
+		if _, duplicate := got[row.host]; duplicate {
+			t.Fatalf("duplicate report %s", row.host)
+		}
+		got[row.host] = row.choice
+		if row.host == web {
+			close(waitForWeb)
+		}
+	})
+	if ctx.Err() != nil || len(got) != len(hostfile.Hosts()) || got[web].ip != a || got[api].ip != b || got[raw].ip.IsValid() || got[release].ip.IsValid() || got[release].status != "缺下载链接" {
+		t.Fatal(ctx.Err(), got)
+	}
+	if len(tickets) != 2 || <-tickets != a || <-tickets != b {
+		t.Fatal("wrong ticket fallback order")
+	}
+	if c := x.selectAsset(ctx, choice{}, got[api], choice{}, true); c.ip.IsValid() || len(tickets) != 1 || <-tickets != b {
+		t.Fatal("missing API fallback")
+	}
+}
+
+func TestSelectionGraceCancelsBlockedCandidates(t *testing.T) {
+	x := offlineExaminer(t)
+	x.grace = 0
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ip := netip.MustParseAddr("140.82.114.3")
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	x.lookup = func(context.Context, string) []netip.Addr { return []netip.Addr{ip, ip.Next()} }
+	x.check = func(ctx context.Context, _ string, candidate netip.Addr, _ pinprobe.Asset) (pinprobe.Result, error) {
+		if candidate == ip {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return pinprobe.Result{}, ctx.Err()
+		}
+		select {
+		case <-started:
+			return measurement(40, 2000), nil
+		case <-ctx.Done():
+			return pinprobe.Result{}, ctx.Err()
+		}
+	}
+	got := x.selectHost(ctx, api, choice{}, pinprobe.Asset{}, true)
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("late candidate still running")
+	}
+	if got.ip != ip.Next() || ctx.Err() != nil {
+		t.Fatal(got, ctx.Err())
+	}
+}
+
+func TestSelectionCancelledSlotNeverStartsProbe(t *testing.T) {
+	x := offlineExaminer(t)
+	x.slots = make(chan struct{}, 1)
+	if !x.enter(context.Background()) {
+		t.Fatal("slot unavailable")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ip := netip.MustParseAddr("140.82.114.3")
+	if x.test(ctx, web, ip, pinprobe.Asset{}, 2).ip.IsValid() {
+		t.Fatal("cancelled probe succeeded")
+	}
+	x.leave()
+	if x.test(ctx, web, ip, pinprobe.Asset{}, 2).ip.IsValid() || len(x.slots) != 0 {
+		t.Fatal("cancelled probe leaked slot")
+	}
+}

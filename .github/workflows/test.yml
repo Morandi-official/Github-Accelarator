@@ -25,3 +25,9 @@ jobs:
         run: go test -v ./...
       - if: runner.os == 'Linux'
         run: go test -race ./...
+      - if: runner.os == 'Windows' && always()
+        env:
+          GA_PINVIEW_CAPTURE: '1'
+        run: go test -count=1 -v -run '^TestNativeWindow$' ./internal/pinview
+      - if: runner.os == 'Windows' && always()
+        run: go test -v -count=1 -timeout 3m -tags pinrunner -run '^TestRunnerPins$' .
