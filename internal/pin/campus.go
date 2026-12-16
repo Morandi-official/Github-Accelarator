@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package pin
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/edgeprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
+	"github.com/Morandi-official/Github-Accelarator/internal/webrelay"
+	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
+)
+
+type poolServer interface {
+	Close()
+	CountHost(string) uint64
+}
+type campusConfig struct {
+	detect   func() winproxy.State
+	network  func() (string, bool)
+	load     func(string) map[string][]netip.Addr
+	save     func(string, map[string][]netip.Addr)
+	apply    writer
+	listen   func(context.Context, func(string) []netip.Addr, func(string, netip.Addr, time.Duration, bool)) (poolServer, error)
+	lookup   func(context.Context, string, bool) []route.Candidate
+	beat     func(context.Context, string, netip.Addr) pinprobe.Sample
+	measure  func(context.Context, string, netip.Addr, pinprobe.Asset, string) pinprobe.Sample
+	meta     func(context.Context, netip.Addr) ([]netip.Prefix, []netip.Prefix)
+	ticket   func(context.Context, netip.Addr, netip.Addr) pinprobe.Asset
+	edge     func(context.Context) string
+	download func()
+	policy   string
+	interval time.Duration
+}
+
+func defaults() campusConfig {
+	return campusConfig{
+		detect: winproxy.DetectForPins, network: winproxy.CampusNetwork, load: winproxy.LoadPeers, save: winproxy.SavePeers, apply: hostfile.Apply,
+		lookup: route.CampusCandidates, beat: pinprobe.Heartbeat, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
+		policy: edgeprobe.Policy(), interval: 500 * time.Millisecond,
+		listen: func(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool)) (poolServer, error) {
+			return webrelay.StartPool(ctx, pick, report)
+		},
+	}
+}
+
+// Each network generation owns its own channel and relay. A canceled probe
+// cannot publish results to a subsequent network, even after a fast reconnect.
+type cycle struct {
+	ctx                            context.Context
+	cancel                         context.CancelFunc
+	cfg                            campusConfig
+	current                        winproxy.State
+	key                            string
+	v6                             bool
+	started                        time.Time
+	events                         chan event
+	log                            *timeline
+	groups                         map[string]*group
+	names                          []string
+	relay                          poolServer
+	unavailable                    bool
+	offered                        atomic.Value // map[string][]netip.Addr, immutable
+	applied, desired               map[string]netip.Addr
+	skipped                        []string
+	review, saveAt                 time.Time
+	pending                        map[string][]netip.Addr
+	dnsJobs, tlsJobs, bodyJobs     int
+	asset                          pinprobe.Asset
+	css                            string
+	webRanges, apiRanges           []netip.Prefix
+	nextMeta, nextTicket, nextEdge time.Time
+	metaBusy, ticketBusy, edgeBusy bool
+	edgeStatus                     string
+	edgeCancel                     context.CancelFunc
+	edgeSeq                        int
+}
+
+func (cfg campusConfig) begin(parent context.Context, state winproxy.State, direct bool, log *timeline, now time.Time) *cycle {
+	ctx, cancel := context.WithCancel(parent)
+	key, v6 := cfg.network()
+	c := &cycle{ctx: ctx, cancel: cancel, cfg: cfg, current: state, key: key, v6: v6, started: now, log: log,
+		events: make(chan event, 192), groups: make(map[string]*group), pending: make(map[string][]netip.Addr),
+		names: slices.Clone(primaryNames), saveAt: now.Add(15 * time.Second)}
+	for _, host := range hostfile.AllHosts() {
+		if !slices.Contains(primaryNames, host) {
+			c.names = append(c.names, host)
+		}
+	}
+	cached := cfg.load(key)
+	for i, h := range c.names {
+		g := &group{host: h, main: i < len(primaryNames), peers: make(map[netip.Addr]*peer)}
+		c.groups[h] = g
+		if !g.main {
+			g.nextDNS = now.Add(3 * time.Second)
+		}
+		for _, ip := range cached[h] {
+			g.seed([]route.Candidate{{IP: ip, Source: "历史"}}, v6, now)
+		}
+	}
+	c.log.log(now, "新网络。IPv6=%t，历史地址一律重新验证", v6)
+	if !direct {
+		c.offered.Store(map[string][]netip.Addr{})
+		// Remove the hosts rows before closing the listener on every exit path.
+		server, err := cfg.listen(context.WithoutCancel(ctx), func(h string) []netip.Addr {
+			return c.offered.Load().(map[string][]netip.Addr)[h]
+		}, func(h string, ip netip.Addr, d time.Duration, ok bool) {
+			s := pinprobe.Sample{Elapsed: d}
+			if !ok {
+				s.Status = "接力失败"
+			}
+			select {
+			case c.events <- event{kind: "接力", host: h, ip: ip, s: s}:
+			default:
+			}
+		})
+		if err != nil {
+			c.unavailable = true
+			log.log(now, "本机 443 监听失败，使用公网地址")
+		} else {
+			c.relay = server
+		}
+	}
+	return c
+}
+func (c *cycle) close() {
+	c.cancel()
+	if c.relay != nil {
+		c.relay.Close()
+	}
+}
+
+// Reset the listener snapshot on every tick, including ticks on which hosts
+// stays unchanged. Public IP rotation never requires rewriting a relay row.
+func (c *cycle) mappings(now time.Time, public bool) (map[string]netip.Addr, map[string][]netip.Addr) {
+	pins := map[string]netip.Addr{}
+	pool := map[string][]netip.Addr{}
+	for _, host := range c.names {
+		g := c.groups[host]
+		ranked := g.ranked(now, !public)
+		if public {
+			if !g.main || !c.applied[host].IsValid() {
+				continue
+			}
+			for _, p := range ranked {
+				if p.content(now) && p.misses == 0 && now.Sub(p.lastBody) < freshness {
+					pins[host] = p.ip
+					break
+				}
+			}
+			continue
+		}
+		if len(ranked) == 0 {
+			continue
+		}
+		best := ranked[0]
+		if g.prior != best.ip {
+			c.log.log(now, "%s 首选 %s", host, best.ip)
+			g.prior = best.ip
+		}
+		if c.relay == nil {
+			// Avoid continually replacing a working public pin for tiny timing changes.
+			if prev := g.peers[c.applied[host]]; prev != nil && prev.healthy(now) && prev.misses == 0 && prev.score(now)+4 >= best.score(now) {
+				best = prev
+			}
+			pins[host] = best.ip
+			continue
+		}
+		pins[host] = localWeb
+		pool[host] = relayPicks(ranked, now)
+	}
+	return pins, pool
+}
+
+var changedRoute = errors.New("网络已切换")
+
+func (c *cycle) commit(now time.Time) error {
+	pins, pool := c.mappings(now, false)
+	if !maps.Equal(c.desired, pins) || !now.Before(c.review) {
+		if c.cfg.detect() != c.current || c.ctx.Err() != nil {
+			return changedRoute
+		}
+		skipped, err := c.cfg.apply(pins)
+		if err != nil {
+			return err
+		}
+		if c.cfg.detect() != c.current || c.ctx.Err() != nil {
+			return changedRoute
+		}
+		c.desired, c.skipped, c.review = pins, skipped, now.Add(30*time.Second)
+		actual := maps.Clone(pins)
+		for _, host := range skipped {
+			delete(actual, host)
+		}
+		for _, h := range c.names {
+			if actual[h] == c.applied[h] {
+				continue
+			}
+			if actual[h].IsValid() {
+				c.log.log(now, "hosts %s → %s", h, actual[h])
+			} else {
+				c.log.log(now, "hosts 移除 %s", h)
+			}
+			if h == web {
+				c.resetEdge()
+			}
+		}
+		c.applied = actual
+	}
+	if c.relay != nil {
+		for _, h := range c.skipped {
+			delete(pool, h)
+		}
+		c.offered.Store(pool)
+	}
+	if !now.Before(c.saveAt) && len(c.pending) > 0 {
+		c.cfg.save(c.key, c.pending)
+		c.pending = map[string][]netip.Addr{}
+		c.saveAt = now.Add(2 * time.Minute)
+	}
+	return nil
+}
+func (c *cycle) resetEdge() {
+	if c.edgeCancel != nil {
+		c.edgeCancel()
+		c.edgeCancel = nil
+	}
+	c.edgeSeq++
+	c.nextEdge = time.Time{}
+	c.edgeStatus = ""
+	c.edgeBusy = false
+}
+func (c *cycle) refresh(now time.Time, onlyWeb bool) {
+	c.resetEdge()
+	for _, g := range c.groups {
+		if onlyWeb && g.host != web {
+			continue
+		}
+		g.nextDNS = now
+		g.nextPulse = now
+		for _, p := range g.peers {
+			p.nextTLS = now
+			p.nextBody = now
+		}
+	}
+	c.nextTicket = now
+}
+
+func RunDesktop(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string, directOnly bool) error {
+	_, err := RunWindow(ctx, states, actions, check, nil, directOnly)
+	return err
+}
+func RunWindow(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string, download func(), directOnly bool) (bool, error) {
+	cfg := defaults()
+	cfg.edge, cfg.download = check, download
+	return cfg.run(ctx, states, actions, directOnly)
+}
+
+func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, actions <-chan string, direct bool) (keep bool, err error) {
+	ticker := time.NewTicker(cfg.interval)
+	defer ticker.Stop()
+	var c *cycle
+	var events <-chan event
+	var l timeline
+	paused := false
+	var current winproxy.State
+	clear := func() error {
+		if c != nil {
+			c.cancel()
+		}
+		_, e := cfg.apply(nil)
+		if c != nil {
+			c.close()
+			c = nil
+			events = nil
+		}
+		l.log(time.Now(), "撤销本程序的 hosts 映射")
+		return e
+	}
+	defer func() {
+		if !keep || err != nil {
+			err = errors.Join(err, clear())
+		} else if c != nil {
+			c.close()
+		}
+	}()
+	if err = clear(); err != nil {
+		return false, err
+	}
+	for {
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		now := time.Now()
+		state := cfg.detect()
+		if state != current || paused && c != nil {
+			if c != nil {
+				if err = clear(); err != nil {
+					return false, err
+				}
+			}
+			current = state
+			l.log(now, "网络模式 %s", state.Mode)
+		}
+		if state.Mode == "direct" && !paused {
+			if c == nil {
+				c = cfg.begin(ctx, state, direct, &l, now)
+				events = c.events
+			}
+			if err = c.commit(now); err != nil {
+				if errors.Is(err, changedRoute) {
+					if err = clear(); err != nil {
+						return false, err
+					}
+					continue
+				}
+				return false, err
+			}
+			c.schedule(now)
+			publish(states, c.view(now))
+		} else {
+			publish(states, cfg.inactive(current, paused, &l))
+		}
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return false, nil
+			case <-ticker.C:
+				break wait
+			case e := <-events:
+				c.receive(e, time.Now())
+			case action, ok := <-actions:
+				if !ok {
+					return false, nil
+				}
+				now = time.Now()
+				switch action {
+				case "pause":
+					paused = true
+				case "resume":
+					paused = false
+				case "download":
+					if cfg.download != nil {
+						cfg.download()
+					}
+				case "refresh", "retry":
+					if c != nil {
+						c.refresh(now, action == "retry")
+					}
+				case "edge":
+					if c != nil && !c.edgeBusy {
+						c.resetEdge()
+					}
+				case "switch":
+					if c == nil {
+						continue
+					}
+					c.resetEdge()
+					if srv := c.relay; srv != nil {
+						direct = true
+						c.relay = nil
+						err = c.commit(now)
+						if err != nil {
+							c.relay = srv
+							if errors.Is(err, changedRoute) {
+								if err = clear(); err != nil {
+									return false, err
+								}
+								break
+							}
+							return false, err
+						}
+						srv.Close()
+						l.log(now, "手动退回公网 IP")
+					} else if p := c.groups[web].peers[c.applied[web]]; p != nil && len(c.groups[web].ranked(now, false)) > 1 {
+						p.blocked = now.Add(cooldown)
+						p.nextTLS = p.blocked
+					}
+				case "keep":
+					if c == nil || cfg.detect() != current || ctx.Err() != nil {
+						return false, nil
+					}
+					pins, _ := c.mappings(now, true)
+					if len(pins) == 0 {
+						return false, nil
+					}
+					skipped, e := cfg.apply(pins)
+					if e != nil {
+						return false, e
+					}
+					return len(skipped) < len(pins) && cfg.detect() == current && ctx.Err() == nil, nil
+				}
+				break wait
+			}
+		}
+	}
+}

@@ -60,35 +60,47 @@ func (v *window) createFonts() {
 // exact-domain-only row so all seven mappings and the stop action remain visible.
 type geometry struct {
 	width, height, pad, brand, hero, table, footer int
-	buttonWidth, buttonHeight, gap                 int
+	buttonHeight, gap                              int
+	buttons                                        [buttonCount]rect
 }
 
 func (v *window) layout(r rect) geometry {
 	p := v.px
 	w, h := int(r.right), int(r.bottom)
-	l := geometry{width: w, height: h, pad: p(22), brand: p(63), hero: p(95), footer: p(74), buttonHeight: p(38), gap: p(10)}
+	l := geometry{width: w, height: h, pad: p(22), brand: p(63), hero: p(95), footer: p(90), buttonHeight: p(38), gap: p(10)}
 	if w < p(800) {
 		l.pad = p(14)
 		l.gap = p(7)
 	}
-	// Reserve space for the two-line Edge notice, even at minimum width.
-	available := w - 2*l.pad - p(216) - (buttonCount-1)*l.gap
-	l.buttonWidth = min(p(112), available/buttonCount)
+	bottom := p(14)
 	if h < p(542) {
 		l.brand = p(48)
 		l.hero = p(77)
-		l.footer = p(58)
+		l.footer = p(68)
 		l.buttonHeight = p(33)
+		bottom = p(8)
 	}
 	l.table = l.brand + l.hero + l.gap
+	// The status line spans the full width above a single toolbar. Hidden
+	// actions take no room, even at the minimum usable client width.
+	count := 0
+	var visible [buttonCount]int
+	for _, i := range buttonOrder {
+		if (i == buttonDiagnostic || i == buttonDownload) && !v.enabled(i) {
+			continue
+		}
+		visible[count] = i
+		count++
+	}
+	space := w - 2*l.pad - (count-1)*l.gap
+	y := h - l.buttonHeight - bottom
+	for n, i := range visible[:count] {
+		x := l.pad + n*l.gap
+		l.buttons[i] = bounds(x+n*space/count, y, x+(n+1)*space/count, y+l.buttonHeight)
+	}
 	return l
 }
-func (l geometry) button(i int) rect {
-	w, h := l.buttonWidth, l.buttonHeight
-	x := l.width - l.pad - w - (buttonCount-1-i)*(w+l.gap)
-	y := l.height - (l.footer+h)/2
-	return bounds(x, y, x+w, y+h)
-}
+func (l geometry) button(i int) rect { return l.buttons[i] }
 
 func bounds(x, y, r, b int) rect { return rect{int32(x), int32(y), int32(r), int32(b)} }
 func rgb(hex int) uintptr        { return uintptr((hex&255)<<16 | hex&0xff00 | hex>>16) }
@@ -181,7 +193,11 @@ func (v *window) draw(dc uintptr, r rect) {
 	}
 	c.text("Github-Accelarator", fontBrand, ink, x+p(45), 0, x+p(197), l.brand, 0)
 	c.text("v"+strings.TrimPrefix(v.version, "v"), fontSmall, muted, x+p(201), 0, x+p(330), l.brand, 0)
-	c.text("系统 hosts  /  自动识别 FlClash", fontNormal, muted, x+p(335), 0, end, l.brand, right)
+	route := v.state.Route
+	if route == "" {
+		route = "系统 hosts"
+	}
+	c.text(route, fontNormal, muted, x+p(335), 0, end, l.brand, right)
 
 	y, b := l.brand, l.brand+l.hero
 	c.box(x, y, end, b, p(13), navy)
@@ -195,6 +211,8 @@ func (v *window) draw(dc uintptr, r rect) {
 		tag, accent = "检测中", 0x88dafa
 	case len(v.state.Rows) > 0 && v.state.Rows[0].Status == "已暂停":
 		tag, accent = "自动暂停", 0xd5e0ef
+	case v.state.Adaptive && v.state.Relay:
+		tag = "接力运行"
 	}
 	mid := y + l.hero/2
 	c.text(v.state.Title, fontTitle, white, x+p(20), y+p(7), end-p(133), mid+p(6), 0)
@@ -223,16 +241,21 @@ func (v *window) draw(dc uintptr, r rect) {
 	if b-y < p(300) {
 		header = p(29)
 	}
+	ipLabel, speedLabel := "当前 IP", "下载测速"
+	if v.state.Adaptive {
+		ipLabel, speedLabel = "首选 IP / 备用数", "实测速度"
+	}
 	fields := []struct {
 		label         string
 		x, end, align int
 	}{
-		{"服务与域名", left, ip, 0}, {"当前 IP", ip, delay, 0}, {"响应耗时", delay, speed, right}, {"下载测速", speed, status, right}, {"状态", status + p(16), last, center},
+		{"服务与域名", left, ip, 0}, {ipLabel, ip, delay, 0}, {"响应耗时", delay, speed, right}, {speedLabel, speed, status, right}, {"状态", status + p(16), last, center},
 	}
 	for _, f := range fields {
 		c.text(f.label, fontSmall, muted, f.x, y, f.end, y+header, f.align)
 	}
 	t := y + header
+	fullRows := (b-t)/7 >= p(41)
 	for i, row := range v.state.Rows {
 		if i >= 7 {
 			break
@@ -242,10 +265,25 @@ func (v *window) draw(dc uintptr, r rect) {
 		mid = (y + z) / 2
 		c.box(left, y, last, y+1, 0, line)
 		service := serviceName(row.Host)
-		if z-y >= p(41) && service != "" {
-			c.text(service, fontMedium, ink, left, y+p(2), ip-p(8), mid+p(3), 0)
+		core := v.state.Adaptive && (row.Host == "github.com" || row.Host == "raw.githubusercontent.com" || row.Host == "release-assets.githubusercontent.com")
+		if fullRows && service != "" {
+			labelEnd := ip - p(8)
+			if v.state.Adaptive {
+				role, fg, bg := "依赖", muted, 0xf0f4f7
+				if core {
+					role, fg, bg = "核心", teal, 0xe1f7f0
+				}
+				badge, cy := left+p(120), (y+mid)/2+p(2)
+				labelEnd = badge - p(5)
+				c.box(badge, cy-p(9), badge+p(40), cy+p(9), p(5), bg)
+				c.text(role, fontSmall, fg, badge, cy-p(9), badge+p(40), cy+p(9), center)
+			}
+			c.text(service, fontMedium, ink, left, y+p(2), labelEnd, mid+p(3), 0)
 			c.text(row.Host, fontSmall, muted, left, mid, ip-p(6), z-p(2), 0)
 		} else {
+			if core {
+				c.box(left-p(9), mid-p(7), left-p(6), mid+p(7), p(1), teal)
+			}
 			c.text(row.Host, fontSmall, ink, left, y, ip-p(6), z, 0)
 		}
 		font := fontNormal
@@ -260,21 +298,29 @@ func (v *window) draw(dc uintptr, r rect) {
 		c.box(status+p(14), mid-half, last, mid+half, half, bg)
 		c.text(value(row.Status), fontSmall, fg, status+p(14), y, last, z, center)
 	}
-	next := int(l.button(buttonRefresh).left) - p(6)
-	c.text("Edge 使用临时配置，日常窗口不变。", fontSmall, ink, x, b+p(7), next, b+l.footer/2+p(2), 0)
-	c.text("退出恢复 hosts。", fontSmall, muted, x, b+l.footer/2-p(1), next, l.height-p(7), 0)
+	noticeEnd := int(l.button(buttonRefresh).top)
+	rightEnd := end
+	if v.state.Adaptive {
+		legend := "＋数字表示备用 IP 数量"
+		if !fullRows {
+			legend = "绿线标记核心域名，＋数字为备用 IP 数量"
+		}
+		rightEnd -= p(248)
+		c.text(legend, fontSmall, muted, rightEnd, b, end, noticeEnd, right)
+	}
+	c.text("退出默认恢复 hosts。即使 Edge 临时配置测试通过，日常窗口仍可能超时。", fontSmall, muted, x, b, rightEnd, noticeEnd, 0)
 }
 
 func statusColors(status string) (fg, bg int) {
 	switch {
-	case status == "Edge 通过", status == "接力通过", status == "已验证", strings.HasPrefix(status, "已锁定"):
+	case status == "Edge 通过", status == "接力通过", status == "已验证", status == "接力中", strings.HasPrefix(status, "已锁定"):
 		return teal, 0xddf7ed
 	case strings.Contains(status, "未通过"), strings.Contains(status, "失败"),
 		strings.HasSuffix(status, "超时"), strings.HasSuffix(status, "不符"):
 		return 0xa13a2a, 0xffeee8
-	case status == "Edge 检测", status == "待验证", strings.HasSuffix(status, "中"):
+	case status == "Edge 检测", status == "待验证", status == "待测速", strings.HasSuffix(status, "中"):
 		return 0x1a619a, 0xe9f3ff
-	case status == "仅系统", status == "暂无备用", status == "等待重试", strings.HasPrefix(status, "待重试"):
+	case status == "波动", status == "仅系统", status == "暂无备用", status == "等待重试", status == "传输慢", status == "仅握手", status == "暂保留", strings.HasPrefix(status, "待重试"):
 		return 0x865005, 0xfff4dc
 	}
 	return muted, 0xf0f4f7
@@ -315,6 +361,14 @@ func (v *window) drawButton(dc uintptr, area rect, i int, state uint32) {
 	fg, bg, stroke := ink, white, 0xc6d4df
 	if i == buttonRefresh {
 		fg, bg, stroke = navy, mint, 0x4ed5af
+	}
+	if i == buttonDiagnostic {
+		switch v.copyMessage {
+		case "已复制":
+			fg, bg, stroke = teal, 0xddf7ed, 0x95dccb
+		case "复制失败":
+			fg, bg, stroke = 0xa13a2a, 0xffeee8, 0xeec0b2
+		}
 	}
 	switch {
 	case state&4 != 0:

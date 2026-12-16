@@ -6,14 +6,15 @@ import (
 	"net/netip"
 )
 
-// A route is a snapshot of Windows' choice for one destination. It never
-// leaves the process. Only a digest, with a new seed per process, survives
-// a poll. Do not include changing route ages or lease countdowns.
+// A route is a snapshot of Windows' choice for one destination. Raw route
+// fields never leave the process. pinState uses a process-local hash and
+// CampusNetwork hashes the subnet rather than retaining a device address.
 type pinRoute struct {
-	luid    uint64
-	network [16]byte
-	source  netip.Prefix
-	gateway netip.Addr // unspecified for on-link or point-to-point routes
+	luid      uint64
+	routeBits uint8 // selected destination prefix length (zero for default)
+	network   [16]byte
+	source    netip.Prefix
+	gateway   netip.Addr // unspecified for on-link or point-to-point routes
 }
 
 // These destinations are examples of the repository and asset networks.

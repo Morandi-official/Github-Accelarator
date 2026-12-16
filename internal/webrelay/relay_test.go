@@ -209,7 +209,21 @@ func TestRaceOnlyTheClientHello(t *testing.T) {
 	wantClosed(t, c)
 }
 
+func testRelay(t *testing.T, pool bool, dial dialFunc) (*Server, string) {
+	t.Helper()
+	if pool {
+		return localPool(t, func(string) []netip.Addr { return verified }, make(reports, 8), dial)
+	}
+	s, _, addr := local(t, dial)
+	return s, addr
+}
+
 func TestSingleAttemptForEarlyDataAndFragmentedClientHello(t *testing.T) {
+	t.Run("fixed", func(t *testing.T) { checkSingleAttempt(t, false) })
+	t.Run("pool", func(t *testing.T) { checkSingleAttempt(t, true) })
+}
+
+func checkSingleAttempt(t *testing.T, pool bool) {
 	h := helloFor(t, "github.com")
 	early := append(slices.Clone(h), 0, 42, 0, 0)
 	pos := 44 + int(h[43])
@@ -224,7 +238,7 @@ func TestSingleAttemptForEarlyDataAndFragmentedClientHello(t *testing.T) {
 	binary.BigEndian.PutUint16(fragmented[67:], uint16(len(h)-64))
 	for _, hello := range [][]byte{early, fragmented} {
 		out := make(attempts, 8)
-		s, _, addr := local(t, out.dial)
+		s, addr := testRelay(t, pool, out.dial)
 		c := connect(t, addr)
 		c.Write(hello)
 		a := out.receive(t, hello)
@@ -282,11 +296,16 @@ func TestCancelMidRaceAndBeforeClientHello(t *testing.T) {
 // The only test trust anchor is ephemeral and private to this TLS client.
 // No certs, keys or settings are provided to the relay.
 func TestEndToEndTLS(t *testing.T) {
+	t.Run("fixed", func(t *testing.T) { checkEndToEndTLS(t, false, "github.com") })
+	t.Run("pool", func(t *testing.T) { checkEndToEndTLS(t, true, "release-assets.githubusercontent.com") })
+}
+
+func checkEndToEndTLS(t *testing.T, pool bool, host string) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"github.com"},
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{host},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
@@ -299,7 +318,7 @@ func TestEndToEndTLS(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 	cfg := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	s, _, addr := local(t, func(_ context.Context, _, target string) (net.Conn, error) {
+	s, addr := testRelay(t, pool, func(_ context.Context, _, target string) (net.Conn, error) {
 		if target != "20.247.166.64:443" {
 			return nil, errors.New("unavailable")
 		}
@@ -313,7 +332,7 @@ func TestEndToEndTLS(t *testing.T) {
 		return a, nil
 	})
 	for _, trusted := range []bool{true, false} {
-		cfg := &tls.Config{ServerName: "github.com", RootCAs: x509.NewCertPool()}
+		cfg := &tls.Config{ServerName: host, RootCAs: x509.NewCertPool()}
 		if trusted {
 			cfg.RootCAs = roots
 		}

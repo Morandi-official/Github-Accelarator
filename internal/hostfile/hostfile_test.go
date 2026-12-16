@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
 )
 
 var web = netip.MustParseAddr("20.247.166.64")
@@ -68,12 +70,22 @@ func TestScope(t *testing.T) {
 
 func TestRelayScope(t *testing.T) {
 	relay := netip.MustParseAddr("127.0.0.73")
-	for _, name := range append(Hosts(), "github.com.", "GitHub.com", "example.com") {
+	all := AllHosts()
+	if len(all) != 30 || !slices.Equal(all, tunnel.Hosts()) {
+		t.Fatalf("unexpected relay allowlist: %v", all)
+	}
+	AllHosts()[0] = "example.com"
+	if !slices.Equal(all, AllHosts()) {
+		t.Fatal("caller changed the managed hosts")
+	}
+	for _, name := range append(AllHosts(), "github.com.", "GitHub.com", "example.com",
+		"*.githubusercontent.com", "github.io", "objects.githubusercontent.com.attacker.test",
+		".githubusercontent.com", "media.githubusercontent.com\tuser.example") {
 		for _, ip := range []netip.Addr{
 			relay, netip.MustParseAddr("127.0.0.72"), netip.MustParseAddr("127.0.0.74"),
 			netip.MustParseAddr("::ffff:127.0.0.73"), netip.MustParseAddr("::1"),
 		} {
-			if name == "github.com" && ip == relay {
+			if slices.Contains(all, name) && ip == relay {
 				continue
 			}
 			if _, _, err := render(image{}, map[string]netip.Addr{name: ip}); err == nil {
@@ -84,6 +96,93 @@ func TestRelayScope(t *testing.T) {
 			if _, _, err := render(image{[]byte(forged), true}, nil); !errors.Is(err, errMarker) {
 				t.Fatalf("accepted saved %s for %s", ip, name)
 			}
+		}
+	}
+}
+
+func TestFullManagedBlock(t *testing.T) {
+	// The widest valid rows exercise the saved-block size limit, even
+	// though a typical relay setup uses a much shorter loopback address.
+	longV6 := netip.MustParseAddr("2606:50c0:abcd:1234:5678:90ab:cdef:aaab")
+	for _, addr := range []netip.Addr{netip.MustParseAddr(RelayIP), web, longV6} {
+		pins := make(map[string]netip.Addr)
+		for _, name := range AllHosts() {
+			pins[name] = addr
+		}
+		initial := image{[]byte("# Original hosts\n127.0.0.1 localhost"), true}
+		got, skipped, err := render(initial, pins)
+		if err != nil || len(skipped) > 0 {
+			t.Fatal(err, skipped)
+		}
+		for name := range pins {
+			if bytes.Count(got.data, []byte(addr.String()+"\t"+name+"\r\n")) != 1 {
+				t.Fatalf("missing or duplicate row for %s", name)
+			}
+		}
+		again, _, err := render(got, pins)
+		if err != nil || !bytes.Equal(again.data, got.data) {
+			t.Fatal("full block did not survive refresh", err)
+		}
+		delete(pins, "media.githubusercontent.com")
+		part, _, err := render(got, pins)
+		if err != nil || bytes.Contains(part.data, []byte("media.githubusercontent.com")) ||
+			bytes.Count(part.data, []byte(addr.String()+"\t")) != len(pins) {
+			t.Fatal("changed unrelated mappings while removing one name", err)
+		}
+		for _, pinned := range []image{got, part} {
+			clean, _, err := render(pinned, nil)
+			if err != nil || !bytes.Equal(clean.data, initial.data) {
+				t.Fatal("could not remove expanded block", err)
+			}
+		}
+	}
+}
+
+func TestVerifyPublicRejectsMixedOrInvalidSelection(t *testing.T) {
+	manual := RelayIP + "\tmanual.example\r\n"
+	public := block("plain", []string{web.String() + "\tgithub.com", raw.String() + "\tmedia.githubusercontent.com"})
+	for _, text := range []string{manual + public, public + manual, strings.ReplaceAll(public, "\r\n", "\n")} {
+		if err := verifyPublic(image{[]byte(text), true}); err != nil {
+			t.Fatal("valid public selection rejected", err)
+		}
+	}
+	for _, text := range []string{
+		manual, public + public, strings.Replace(public, web.String(), "20.247.166.65", 1),
+		block("plain", []string{RelayIP + "\tgithub.com"}),
+		block("plain", []string{web.String() + "\tgithub.com", RelayIP + "\tobjects.githubusercontent.com"}),
+		block("plain", []string{"127.0.0.1\tgithub.com"}),
+		block("plain", []string{web.String() + "\tthird.party"}),
+	} {
+		if verifyPublic(image{[]byte(text), true}) == nil {
+			t.Fatal("accepted an invalid selection", text)
+		}
+	}
+}
+
+func TestExpandedScopeUpgradeAndAliases(t *testing.T) {
+	legacy := make([]string, 0, len(Hosts()))
+	for _, name := range Hosts() {
+		value := web.String()
+		if name == "github.com" {
+			value = RelayIP
+		}
+		legacy = append(legacy, value+"\t"+name)
+	}
+	original := "10.3.1.10\tlocal Gist.GitHub.Com. OBJECTS.GITHUBUSERCONTENT.COM\r\n"
+	old := image{[]byte(original + block("plain", legacy)), true}
+	pins := make(map[string]netip.Addr)
+	for _, name := range AllHosts() {
+		pins[name] = netip.MustParseAddr(RelayIP)
+	}
+	next, skipped, err := render(old, pins)
+	if err != nil || !slices.Equal(skipped, []string{"gist.github.com", "objects.githubusercontent.com"}) ||
+		bytes.Count(next.data, []byte(RelayIP+"\t")) != len(pins)-2 {
+		t.Fatal("legacy upgrade overwrote existing aliases", skipped, err)
+	}
+	for _, pinned := range []image{old, next} {
+		clean, _, err := render(pinned, nil)
+		if err != nil || string(clean.data) != original {
+			t.Fatal("failed to restore manual aliases", err)
 		}
 	}
 }

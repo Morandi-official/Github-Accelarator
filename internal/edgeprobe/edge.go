@@ -48,7 +48,7 @@ func arguments(profile string) []string {
 		"--headless=new", "--user-data-dir=" + profile, "--inprivate",
 		"--no-first-run", "--no-default-browser-check", "--disable-extensions",
 		"--disable-sync", "--disable-background-networking", "--disable-component-update",
-		"--dump-dom", target,
+		"--disable-quic", "--dump-dom", target,
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/fetchui"
 	"github.com/Morandi-official/Github-Accelarator/internal/launch"
 	"github.com/Morandi-official/Github-Accelarator/internal/panel"
 	"github.com/Morandi-official/Github-Accelarator/internal/pin"
@@ -32,7 +33,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.5.1"
+var version = "0.6.0"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
@@ -45,7 +46,7 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		if runtime.GOOS == "windows" && (len(os.Args) == 1 ||
-			os.Args[1] == "pin" || os.Args[1] == "pin-edge" || os.Args[1] == "restore") {
+			os.Args[1] == "download-window" || os.Args[1] == "pin" || os.Args[1] == "pin-edge" || os.Args[1] == "restore") {
 			pinwin.ShowError(err)
 		} else {
 			var exit *exec.ExitError
@@ -60,7 +61,7 @@ func main() {
 
 func usage() {
 	fmt.Printf("%s %s · Morandi-official\n", app, version)
-	fmt.Println(`ga pin                        Windows 默认入口，临时锁定通过验证的 GitHub 域名
+	fmt.Println(`ga pin                        Windows 默认入口，逐连接优选 GitHub HTTPS 地址
 ga pin -direct                只使用 GitHub 公网 IP，禁用本机接力
 ga scan                       只读测速，不写入 hosts
 ga restore                    Windows 清理本程序的锁定记录
@@ -75,7 +76,7 @@ ga download -j 4 -o FILE URL  指定并发数和输出文件
 ga git -port 17891 pull       使用已启动的本机服务
 ga check                      测试四个常用 GitHub 域名的 TLS 连接
 ga warp -csv result.csv       查看已有 WARP 测速结果的前十个端点
-ga hosts                      查看兼容模式的域名列表
+ga hosts                      查看优选和兼容模式的域名列表
 ga version                    显示版本
 
 用 ga 命令 -h 查看选项。仅支持 HTTPS，请将加速器选项放在 Git 子命令前。`)
@@ -100,6 +101,11 @@ func run(ctx context.Context, args []string) error {
 	case "-h", "--help", "help":
 		usage()
 		return nil
+	case "download-window":
+		if len(args) != 0 {
+			return errors.New("请从优选窗口点击下载附件")
+		}
+		return fetchui.Show(ctx)
 	case "pin-edge":
 		direct := len(args) == 2 && args[1] == "-direct"
 		if len(args) == 0 || len(args[0]) != 32 || (len(args) != 1 && !direct) {

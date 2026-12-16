@@ -32,13 +32,42 @@ const backupSuffix = ".ga-original.bak"
 // trust an environment variable, a user-editable path or a command-line
 // argument to choose the elevated write target.
 func Apply(pins map[string]netip.Addr) ([]string, error) {
+	path, err := systemHosts()
+	if err != nil {
+		return nil, err
+	}
+	return applyAt(path, pins)
+}
+
+func systemHosts() (string, error) {
 	var buf [syscall.MAX_PATH]uint16
 	n, _, _ := systemDirectory.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 || n >= uintptr(len(buf)) {
-		return nil, errors.New("无法确定 Windows 系统目录")
+		return "", errors.New("无法确定 Windows 系统目录")
 	}
-	path := filepath.Join(syscall.UTF16ToString(buf[:n]), "drivers", "etc", "hosts")
-	return applyAt(path, pins)
+	return filepath.Join(syscall.UTF16ToString(buf[:n]), "drivers", "etc", "hosts"), nil
+}
+
+// VerifyPublic lets the guard check the final write independently before
+// honoring an explicit keep request. It never accepts a path from IPC.
+func VerifyPublic() error {
+	path, err := systemHosts()
+	if err != nil {
+		return err
+	}
+	return verifyPublicAt(path)
+}
+
+func verifyPublicAt(path string) error {
+	if err := checkDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	current, err := read(path, false)
+	if err != nil {
+		return err
+	}
+	defer current.close()
+	return verifyPublic(current.image)
 }
 
 func applyAt(path string, pins map[string]netip.Addr) ([]string, error) {

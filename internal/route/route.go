@@ -23,6 +23,7 @@ type Router struct {
 	mode       string
 	port       int
 	doh        bool
+	campus     bool // desktop download lookup already includes family-filtered backups
 
 	traffic  traffic
 	mu       sync.Mutex

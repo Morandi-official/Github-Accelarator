@@ -12,10 +12,11 @@ import (
 	"strings"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/resolve"
+	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
 )
 
-// Hosts lists the exact names that can be pinned. No wildcard or user
-// input can broaden the set, including on restoration of an older block.
+// Hosts lists the seven names used for the desktop's full content checks.
+// Keep this order stable for the original public-IP selection mode.
 func Hosts() []string {
 	return []string{
 		"github.com", "api.github.com", "raw.githubusercontent.com",
@@ -24,9 +25,16 @@ func Hosts() []string {
 	}
 }
 
+// AllHosts returns the same exact names as the GitHub-only relay and PAC.
+// Use a case-sensitive check for managed rows even though DNS itself
+// ignores case. Existing manual aliases are checked case-insensitively.
+func AllHosts() []string { return slices.Clone(managed) }
+
+var managed = tunnel.Hosts()
+
 const (
-	// RelayIP is reserved for the temporary github.com TLS relay. No
-	// other hostname may use it, even when parsing a saved section.
+	// RelayIP is the only permitted non-public address. It is valid only
+	// for an exact name in the relay's allowlist.
 	RelayIP = "127.0.0.73"
 
 	begin    = "# BEGIN Github-Accelarator"
@@ -47,10 +55,8 @@ type image struct {
 }
 
 func valid(host string, addr netip.Addr) bool {
-	if host == "github.com" && addr == netip.MustParseAddr(RelayIP) {
-		return true
-	}
-	return slices.Contains(Hosts(), host) && resolve.Public(addr) && !addr.Is4In6()
+	return slices.Contains(managed, host) &&
+		(addr == netip.MustParseAddr(RelayIP) || resolve.Public(addr) && !addr.Is4In6())
 }
 
 // The digest catches accidental edits within the section. It is not an
@@ -63,12 +69,14 @@ func block(mode string, rows []string) string {
 func inspect(src []byte) (string, error) {
 	// Accept CRLF or LF so normalizing the file in an editor does not prevent
 	// cleanup. Nothing outside this section is transcoded, trimmed or sorted.
-	if len(src) > 2048 {
+	// A full set of 30 uncompressed IPv6 rows can exceed 2 KiB.
+	// Bound the header/trailer and each address, name and separator.
+	if len(src) > 256+len(managed)*(39+1+64+2) {
 		return "", errMarker
 	}
 	normal := strings.ReplaceAll(string(src), "\r\n", "\n")
 	lines := strings.Split(strings.TrimSuffix(normal, "\n"), "\n")
-	if len(lines) < 3 || len(lines) > len(Hosts())+2 {
+	if len(lines) < 3 || len(lines) > len(managed)+2 {
 		return "", errMarker
 	}
 	header := strings.Split(strings.TrimPrefix(lines[0], begin+" v1 "), " ")
@@ -132,6 +140,20 @@ func strip(old image) (image, error) {
 	return image{data: plain, exists: mode != "created" || len(plain) != 0}, nil
 }
 
+// strip validates the complete block, including its digest, canonical IP
+// spelling and exact domain names. RelayIP is the only nonpublic address
+// valid in that block. Ignore unrelated user entries outside it.
+func verifyPublic(current image) error {
+	if _, err := strip(current); err != nil {
+		return err
+	}
+	first, last := bytes.Index(current.data, []byte(begin)), bytes.Index(current.data, []byte(end))
+	if first < 0 || bytes.Contains(current.data[first:last], []byte("\n"+RelayIP+"\t")) {
+		return errors.New("未能确认 hosts 管理段仅包含公网 IP")
+	}
+	return nil
+}
+
 // Detect aliases, mixed case and absolute names already managed by the
 // user. Leave all such rows untouched and suppress our conflicting rows.
 func existing(src []byte) map[string]bool {
@@ -152,7 +174,7 @@ func existing(src []byte) map[string]bool {
 				continue
 			}
 			name := strings.TrimSuffix(strings.ToLower(string(fields[i])), ".")
-			if slices.Contains(Hosts(), name) {
+			if slices.Contains(managed, name) {
 				out[name] = true
 			}
 		}
@@ -181,7 +203,7 @@ func render(old image, pins map[string]netip.Addr) (image, []string, error) {
 	}
 	user := existing(base.data)
 	var rows, skipped []string
-	for _, name := range Hosts() {
+	for _, name := range managed {
 		if ip, ok := pins[name]; ok {
 			if user[name] {
 				skipped = append(skipped, name)

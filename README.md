@@ -1,121 +1,97 @@
 # Github-Accelarator
 
-**在 Windows 10 / 11 x64 上临时锁定可用的 GitHub IP。** 连上校园网后双击 `ga.exe`，保持窗口运行。照常用自己的浏览器、IDE 和 Git 打开仓库、下载 Release、执行 HTTPS 拉取和推送。程序在后台用临时 Edge 配置验证仓库，日常使用无需专用窗口、启动脚本或重新登录 GitHub。
+**Windows 10 / 11 x64 的 GitHub 连接优选工具。** 登录校园网后双击 `ga.exe`，继续使用平时的浏览器、IDE 和 HTTPS Git。程序在本机为每个新连接从多个可用的 GitHub 地址中选路。遇到某个 IP 刚才能用、现在超时的情况，下一条连接有机会换到别的 IP。
 
-[下载 Windows x64 版](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.5.1/Github-Accelarator-v0.5.1-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.5.1/Github-Accelarator-v0.5.1-windows-amd64.zip) · [发布说明与 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.5.1) · [Android 保留 v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
+[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.0/Github-Accelarator-v0.6.0-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.0/Github-Accelarator-v0.6.0-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.0) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
 
-如果浏览器打不开发布页，但 PowerShell 中的 `curl.exe` 可以直连 GitHub，可先在旧版运行时执行以下命令下载新版。下载成功后对照发布页的 SHA-256，再按下方步骤升级。
+## 启动和恢复
+
+1. 如果在升级，先在旧版点「恢复并退出」。把 ZIP 解压到新目录。程序未做 Authenticode 签名，运行前建议核对发布说明中的 SHA-256。
+2. 从普通桌面**双击 ga.exe**，同意当前账户的管理员授权。更新系统 `hosts` 需要权限。直接右键以管理员身份运行时，普通权限的浏览器实测和附件下载窗口不可用。
+3. 保持窗口运行，可以最小化。看「仓库网页与 Git」一行，再用平时的浏览器访问[项目仓库](https://github.com/Morandi-official/Github-Accelarator)。下载时另看「Release 附件」。Git 继续用原来的 HTTPS 命令。
+4. 开启 FlClash 系统代理或 TUN 时，程序自动撤回受管映射。关闭代理恢复直连后自动重选。切网也会重选，无需选择启动脚本。
+5. 「暂停并恢复」、关闭窗口或按 Esc 会清理本程序写入的映射。默认退出也恢复原解析。需要保留地址时，在「退出选项」里明确选择「否」，只保留最近五分钟通过正文检查且当前可用的常用域名公网 IP。退出后不再监测切网和代理，地址可能失效。可用 `.\ga.exe restore` 清理。
+
+**使用 Git SSH 请先点「退回直连」或暂停。** 系统 `hosts` 影响同名域名的全部端口。默认接力只转发 HTTPS，`github.com:22`、普通 HTTP 等可能连到本机。也可从一开始用 `.\ga.exe pin -direct` 禁用接力。
+
+![Windows 界面示例，IP 和速度为模拟数据](docs/pin.png)
+
+## 如果 GitHub 发布页也打不开
+
+只要 GitHub API 仍然可用，就可以在 PowerShell 从官方仓库的备用分支下载同一份 ZIP。下载完核对哈希再解压。
 
 ```powershell
-curl.exe -fL --noproxy "*" --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" "https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.5.1/Github-Accelarator-v0.5.1-windows-amd64.zip" -o GA-0.5.1.zip
-Get-FileHash .\GA-0.5.1.zip
+curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.0-windows-amd64.zip?ref=packages%2Fv0.6.0" -o GA-0.6.0.zip
+Get-FileHash .\GA-0.6.0.zip -Algorithm SHA256
 ```
 
-## 如何使用
+## 怎样判断能否使用
 
-1. 完成校园网登录。升级时请在旧版点「恢复并退出」，将新版 ZIP 解压到新目录，双击 **ga.exe**，用当前 Windows 桌面账户同意管理员授权。程序需要权限才能更新系统 `hosts`。Windows 程序未做 Authenticode 签名，运行前可用 `Get-FileHash .\*windows-amd64.zip` 对照发布页核验。
-2. 请从普通桌面启动，避免右键「以管理员身份运行」。等 **github.com** 显示「Edge 通过」或「接力通过」，再用原来的浏览器打开[项目仓库](https://github.com/Morandi-official/Github-Accelarator)，已超时的标签页可按 **Ctrl+F5**。Git 继续用原来的 HTTPS 命令。下载附件还要看 **release-assets.githubusercontent.com** 一行。
-3. 可以最小化窗口。换网络时程序会撤销旧记录并重新优选，卡顿时也可以点「重新优选」。打开 FlClash 系统代理或 TUN 后自动撤销锁定，恢复直连后自动重测。
-4. **暂停或关窗就恢复原解析**。关闭窗口会退出程序。下次需要时再双击，不安装常驻服务或开机启动项。
+仓库网页、HTTPS Git 和普通 Release 链接都要先连接 `github.com`。只有 API、页面资源或压缩包可用时，仓库仍可能打不开。程序会单独报告仓库正文、附件和首屏资源的结果。首选 IP 后面的 `+2` 表示这条线路还有两个候选，实际连接可能由其中一个胜出。
 
-![Windows 原生窗口示例，地址和速度为演示数据](docs/pin.png)
-
-## 只锁定了 6 / 7 项怎么办
-
-先看第一行。`github.com` 是仓库网页、HTTPS Git 和普通 Release 链接的入口。如果它超时，即便「Release 附件」已锁定，也可能无法从网页取得下载链接。
-
-- **主站等待重试** 表示本轮未能确认可用的主站地址，已恢复主站原解析。程序会自动重试。点 **重试主站** 可以提前单独检测 `github.com`，其余六项继续使用原有记录。主站没有映射时「复测 Edge」会暂时禁用。
-- **复测中** 表示保留候选，等待核对系统解析和浏览器实际结果。系统读取首页超时后，如果 Edge 加载了仓库文件列表，第一行会显示「Edge 通过」，上方同时提示系统首页的失败原因。
-- 看到「Edge 通过」或「接力通过」后，在原来的仓库标签页按 **Ctrl+F5**。如果多轮都没有可用地址，可开启已有的 FlClash 系统代理或 TUN。程序检测到后撤销映射，保留你的代理配置。
-
-## 第一行怎么看
-
-| 主站状态 | 含义和操作 |
+| 界面提示 | 含义和操作 |
 | --- | --- |
-| 复核中、Edge 检测、换址中 | 正在核对系统连接、用临时 Edge 读取仓库或尝试其他地址。等待检测结束。 |
-| Edge 通过 | 临时 Edge 已读到项目仓库的标题和列表中的文件或目录链接。按原方式访问 GitHub。 |
-| 接力通过 | 本机 HTTPS 接力期间验证了仓库页面，并观察到新的服务端 TLS 握手。第一行显示 `127.0.0.73`。需要 Git SSH 时点「退回直连」。 |
-| 仅系统 | 系统 HTTPS 成功，浏览器结果未确认。缺少 Edge、策略限制、以管理员身份直接启动或页面内容不符合预期时可能出现。不会因此启用接力。 |
-| Edge 超时、Edge 失败 | Edge 未读到仓库。程序会尽量保留可用于 Git 的直连地址。可点「复测 Edge」或打开已有的 FlClash 系统代理或 TUN。 |
+| 仅握手 | 已验证该域名的证书，可以尝试连接。正文尚未读完或检查未通过，速度栏显示原因。 |
+| 接力中、已验证 | 已读取对应资源。前者通过本机接力，后者使用公网 IP。 |
+| 传输慢、波动 | 首字节或正文偏慢，或最近有连接失败。优先使用更稳定的地址。 |
+| 暂保留 | 有近期验证记录，暂时没有健康候选。保留映射并复测，连接仍可能失败。 |
+| 等待重试、已跳过 | 当前没有通过验证的候选，或已有手工 hosts 记录。手工记录会保留。 |
+| 缺下载链接、缺页面资源 | 暂未取得签名附件链接，或未从仓库正文中提取到页面依赖。 |
+| Edge 通过 | 临时 Edge 已加载本项目标题和文件列表，系统解析符合预期。接力模式还核对测试期间是否有主站握手。 |
+| 解析未更新、未确认接力 | 临时窗口的系统解析或接力流量无法确认。先在原浏览器保存工作，完全退出浏览器再打开，然后点「复测 Edge」。 |
 
-**为什么 curl 成功，浏览器仍超时？** 两者可能使用不同的连接、协议、代理、缓存或扩展。TCP 建连和系统读取首页都不能证明浏览器读到了仓库。临时 Edge 独立于你的日常配置，也无法保证已打开的窗口、登录状态或其他仓库一定可用。
+程序用临时 Edge 配置检查公开仓库，禁用该临时进程的扩展和 QUIC。日常窗口的登录状态、连接复用、缓存、扩展和安全 DNS 设置可能不同。程序只读检查显式的 Edge 安全 DNS 和 QUIC 策略，未配置策略时显示未知。不会改动日常浏览器或刷新整机 DNS 缓存。
 
-- 先看第一行的 IP 和状态，点「复测 Edge」即可用当前映射重新检查。日常窗口仍超时，可先保存工作，完整退出 Edge 再打开。直连时可点「换主站 IP」单独换址。
-- 如需核对系统路径，可在 PowerShell 运行以下命令。它只对这次请求忽略代理。对照同一时间的第一行 IP，接力时预期显示 `127.0.0.73`。无需更改 DHCP、关闭防火墙或清除登录数据。
+**还打不开时**，保持程序运行，点击「复制诊断」。报告含最近的 TCP、TLS、首字节、前 64 KiB、样本字节数、候选来源、地址切换和 hosts 变更等信息。会包含 GitHub 候选 IP 和本机时间，不含 Wi-Fi 名称、内网地址、签名下载链接、Cookie 或浏览记录。报告仅复制到剪贴板，不自动上传。也可用下面的命令对照 Windows 当前的直连路径。接力生效时 `ip` 应为 `127.0.0.73`。
 
 ```powershell
 curl.exe -sS --noproxy "*" --max-time 30 -o NUL -w "ip=%{remote_ip} http=%{http_code} tls=%{time_appconnect} first=%{time_starttransfer} bytes=%{size_download} total=%{time_total}" https://github.com/Morandi-official/Github-Accelarator
 ```
 
-## 锁定了什么
+## 如何选路
 
-直连时，每个域名分别选择一个通过验证的公网 IPv4 或 IPv6 地址。下表是全部适用范围。已有手工记录的域名会跳过。只有 `github.com` 可以在 Edge 直连失败后临时试用本机接力。
+- **发现地址**。优先为下表七个域名查询系统 DNS 和四家加密 DNS，其他 GitHub 域名分批检查。没有可用 IPv6 默认路由时跳过 AAAA。读取本网络 24 小时内验证过的地址，仍需逐一重新验证。GitHub 官方网段仅用于评分。详见[候选来源、有效期和缓存](docs/pin-dns.md)。
+- **建立接力**。直连时独占监听 `127.0.0.73:443`。每个域名有候选通过对应域名的 TLS 证书验证后，就可以写入该域名的回环映射，无需等到整轮正文和 Edge 检测结束。没有任何通过证书验证的地址时，不会把请求发给未知 IP。端口被占用时自动改用单个已验证公网 IP。
+- **新连接选路**。只接受本机连接和清单中的精确 TLS 服务名。对可重复的 ClientHello，先尝试最多两个地址，超过 350 毫秒或先有失败时再尝试第三个。选择最先返回有效 ServerHello 开头的一路，由浏览器或 Git 自己完成 TLS 和证书校验。分片或含早期数据的握手只走一路。不会重复发送登录、下载、提交或推送请求，不安装证书，不解密 HTTPS。
+- **判断质量**。比较成功率、吞吐、延迟、抖动和最近成功时间。有两条正文表现良好的线路时，优先在这些线路内选。常用域名首选 IP 约每 8 秒复核握手，正文通常每 5 分钟复测。TCP、TLS 和响应头的阶段限时分别为 2、3、5 秒。正文连续 8 秒无进展判为停滞。首字节耗时达到 1.5 秒、前 64 KiB 超过 8 秒，或足够大的样本低于 20 KiB/s 时标慢。
+- **处理失败**。连续两次失败、接力失败或正文停滞时，问题地址通常暂停 60 秒。主要域名的所有候选都失效时，可提前单独复核一个网络超时的地址，相隔至少 8 秒。停滞和证书、内容错误不提前重试。短时网络故障保留最近可信的映射，最长 15 分钟。证书或内容不符立即剔除，其他域名继续运行。
 
-| 域名 | 作用 | 验证内容 |
-| --- | --- | --- |
-| `github.com` | 仓库网页、HTTPS Git、获取附件链接 | 公开仓库、首页、Git 服务和实际系统连接。另尝试获取附件跳转 |
-| `release-assets.githubusercontent.com` | Release 附件 | GitHub 签发的真实附件链接，读取前 64 KiB 并核对 SHA-256 |
-| `api.github.com` | API、备用附件入口 | GitHub API 返回的 JSON |
-| `raw.githubusercontent.com` | 原始文件 | 固定版本的 README 和 SHA-256 |
-| `github.githubassets.com` | 页面静态资源 | GitHub 图标 |
-| `codeload.github.com` | 源码压缩包 | ZIP 文件头 |
-| `avatars.githubusercontent.com` | 头像 | 头像图像 |
-
-**找地址。** 直接向 AliDNS、DNSPod、Google Public DNS 发起加密 DNS 查询，保留原域名证书校验。候选来源独立于本机 DNS 和已有 hosts。另有[限期备用记录与地区提示说明](docs/pin-dns.md)，本批备用记录于 2027 年 3 月 14 日 UTC 停用，在线查询继续工作。
-
-**挑地址。** 每个域名最多比较 10 个候选。主站同时最多测试 6 个地址，其他域名各 3 个，候选测试共用 10 个并发名额。新地址必须在两次独立 HTTPS 连接中都取得预期内容。主站分别读取仓库页和首页，并验证 Git 服务。某一步因网络超时或中断失败时，在本轮限时内只重试该步骤一次，优先选取各项一次通过的地址。证书不可信或内容不符时直接淘汰候选。获取附件跳转的速度不参与主站评分。文件域名优先比较两次中较低的样本速度，其他域名主要比较较慢一次收到响应头的用时。第一个合格结果出现后，主站最多再比较约 3.8 秒，其他域名约 1.8 秒。复选时给仍然可用的原地址 15% 的评分优势，减少频繁切换。
-
-**写入后再确认。** 主站临时写入后，程序等待 Windows 更新解析结果，核对按域名连接的目标 IP、证书、HTTP 状态和完整首页 HTML。遇到短暂超时或连接中断时，若仍有时间，等待 200 毫秒后再次检查解析并重连一次。两次请求合计最多 18 秒。解析错误、证书或页面内容校验失败时，撤销该地址，不用浏览器结果覆盖错误。
-
-**系统请求仍然超时。** 如果候选已通过仓库、首页和 Git 探测，只有写入后的系统读取出现网络错误，程序会再试一次真实 Edge。检测前后分别确认 Windows 只解析到该候选，且要求本次 Edge 确实加载了仓库。系统和浏览器都无法确认时，不会把该 IP 显示成验证成功。没有可用主站地址时，新一轮可重新测试临时失败的 IP。手动换掉或因证书、内容错误被拒绝的地址仍会暂避约 3 分钟。
-
-**实测仓库。** 程序用普通用户权限在后台启动已安装的 Microsoft Edge，使用独立的临时配置和 InPrivate，打开本项目的公开仓库。每次最多约 25 秒。检查页面标题和文件列表链接，识别浏览器错误页。无法启动浏览器或无法确认页面内容时，仅保留已通过系统验证的地址。临时进程由 Windows 作业对象管理，结束后清理临时目录。管理员进程仅发起固定检测并接收预定义状态，不接收网址、凭据或网页内容。
-
-**Edge 连接失败时。** 先试其他可用直连 IP，每轮最多换两次。仅因 Edge 失败寻找替代地址时，暂时保留通过候选测试的主站映射。若仍失败，尝试独占监听 `127.0.0.73:443`，临时将 `github.com` 映射到该地址。程序确认 Windows 解析结果后再次用 Edge 检查公开仓库。仅当仓库加载成功且这段时间内接力收到新的服务端握手响应，才保留这条映射。计数反映这段时间的连接总量，不能区分具体进程。端口不可用、解析不符、实测未通过或没有新握手时，尝试退回通过候选测试的公网地址并再次复核。复核仍失败时，恢复主站原解析并等待下一轮。
-
-**接力范围。** 仅接受本机发起、TLS 服务名为 `github.com` 的连接。对可安全重复的 TLS ClientHello，同时尝试最多三个已通过本轮仓库、首页和 Git 探测的主站 IP，选择最先返回 ServerHello 开头的连接。分片、含早期数据等情况只尝试一个 IP。浏览器或 Git 自己完成证书验证。程序不安装证书、不解密 HTTPS，也不会重复发送业务请求。接力不使用远端代理，所有候选都无法响应时仍可能失败。
-
-**持续监测。** 约每 2 秒检查网络和代理，约每 2 分钟复查锁定地址，失败时重新选址，约每 30 分钟重新比较全部域名。单独重试主站的间隔从约 30 秒增至 60 秒，最长 2 分钟。附件也未能锁定时会一并重测。常规复查到期时仍会检查其他域名。切网判断依据本机路由、网卡、源地址和网关等信息。Edge 直连验证通过后约 30 分钟复测，接力或回退后约 10 分钟复测，主站地址变化或手动重新优选时也会检测。若 Windows 报告的信息完全没变，可手动重新优选。
-
-**如何看速度。** 测速使用本项目 v0.3.1 的公开样本，包含建连时间，只用于同一资源的地址比较。程序不读取账号、仓库凭据或浏览记录，不上传测速文件。测速和 Edge 页面加载会产生网络流量，解析服务和 GitHub 能看到请求来源。Git 推送与拉取共用主站 IP，上行未经主动写入测试。出口拥塞、跨网丢包、服务器限速和单连接吞吐都可能影响速度，优选无法保证跑满宽带。
-
-## 对其他网络操作的影响
-
-- 直连时系统主站验证通过后，除 Edge 实测期间外，程序约每 2 秒只读查询 Windows TCP 连接表，仅匹配主站当前 IP 的 443 端口和 Edge、Chrome、Firefox 的进程名。连续 4 次观察到同一条浏览器连接正在等待建立，且未观察到浏览器已建立的连接时，才据此自动换址。程序在内存中短时比较匿名连接标识，不保存或上传连接表、浏览历史或网页内容。此方法看不到浏览器的 TLS 和页面加载结果，也无法判断使用代理、QUIC 或其他 IP 的访问。
-
-- 只管理上述七个精确域名，不修改 DNS 服务器、系统代理、路由表、证书、Git 全局设置或 FlClash 配置。直连优选不监听端口。只有尝试或使用接力时才在本机转发上述主站的 TLS 流量。其他域名保持原解析。网络带宽仍由所有程序共享。
-- `hosts` 的作用范围是整台电脑。所有使用 Windows 解析的账户、应用和端口都可能用到这些记录，包括其他网站引用的 GitHub 资源和使用 `github.com` 的 SSH。**试用及使用接力时，`github.com` 的 SSH 22 和其他非 443 端口也指向本机，可能无法使用或遇到本地服务。** 需要 SSH 时建议从一开始就用 `.\ga.exe pin -direct` 禁用接力。已进入接力时点击「退回直连」，本次运行内持续禁用接力，包括切网和暂停后继续。也可以随时暂停优选以撤销全部映射。
-- 识别 FlClash v0.9.4 的 Windows 系统代理、默认 PAC 和活动的默认 FlClash TUN 网卡，遇到无法确认的显式代理配置也暂停写入。程序不替你启停 FlClash。仅在应用内指定的代理、自定义网卡名、WPAD 或其他用户的代理配置可能无法识别。关闭代理后仍有 TUN 时会继续暂停。
-- 有些应用自行解析域名、缓存 IP 或通过远端代理解析，可能不采用这些映射。已建立的直连连接由应用管理。程序撤销接力时会关闭正在转发的连接，下载或 Git 操作可能需要重试。可先重新打开页面，必要时完全退出并重启该应用。程序不清空全机的 DNS 缓存。
-
-## 常见问题与恢复
-
-| 窗口或现象 | 如何处理 |
+| 常用域名 | 正文检查 |
 | --- | --- |
-| 解析不符、解析失败 | 系统尚未使用选中地址或没有返回结果。主站临时记录已撤销，会自动重试。 |
-| 主站等待重试、请求超时 | 暂无确认可用的主站 IP。可以等待自动重试或点「重试主站」。 |
-| 已跳过 | `hosts` 已有该域名的手工记录，程序会原样保留。可检查原记录是否过期。 |
-| 复测失败、Git 未通过 | 同一地址第二次读取失败，或网页可用但 Git 服务未通过。会自动尝试其他地址。 |
-| 无候选、未通过、超时、证书失败或内容不符 | 检查校园网认证和系统时间。若所有地址的 TCP、TLS 或实际内容测试都失败，程序不会写入该域名。此时仍可使用原有 FlClash。 |
-| 缺下载链接 | 未能从主站或 API 获得有效的 GitHub 附件链接，无法验证下载地址。 |
-| 提示账户不同或拒绝授权 | 系统优选需要在有管理员权限的同一桌面账户中运行。可用下方只读测速或兼容模式。 |
-| 程序意外结束 | 独立恢复进程会尝试清除锁定。断电或同时终止优选及恢复进程后，用本版重新启动再退出，或关闭所有实例后运行 `.\ga.exe restore`。 |
+| `github.com` | 本项目的公开仓库页面，检查标题和 HTML 正文 |
+| `github.githubassets.com` | 从仓库页面提取的一项真实 CSS 或 JS |
+| `avatars.githubusercontent.com` | GitHub 头像 PNG |
+| `raw.githubusercontent.com` | 固定版本的 README 和 SHA-256 |
+| `release-assets.githubusercontent.com` | 公开 Release ZIP 的前 512 KiB，核对范围和 SHA-256 |
+| `api.github.com` | API 返回的 JSON |
+| `codeload.github.com` | 固定源码 ZIP 的类型和内容特征 |
 
-降级到旧版本前，请先用本版「恢复并退出」。旧版无法识别接力地址。写入位置为 `%SystemRoot%\System32\drivers\etc\hosts`。已有文件首次被修改时会在同目录保留 `hosts.ga-original.bak`。恢复时只移除 `# BEGIN Github-Accelarator` 至 `# END Github-Accelarator` 的管理段，保留其他新旧内容。若管理段被手工改动、文件只读或路径含链接，程序会停止写入。请先备份并检查文件，避免用旧备份覆盖后来添加的配置。
+每次最多读取 512 KiB。响应耗时优先显示首字节时间，尚未读到正文时显示连接耗时。大样本速度按首字节后的传输时间估算，小样本计入连接耗时。计时精度不足会显示「样本不足」。测速会占用部分带宽，不主动上传文件。Git 推送和拉取共用主站线路。校园网出口拥塞、丢包和服务器限制都会降低速度，实际上下行可能远低于网卡标称速率。
+
+## 下载公开 Release 附件
+
+点「下载附件」，粘贴 `https://github.com/作者/仓库/releases/download/版本/文件名`，选择本机保存路径。支持公开附件的 latest 直链。普通用户权限的下载窗口独立选路，条件允许时最多四路并发，支持断点续传。普通 GitHub 跳转请求超时或出错时，可向 GitHub API 请求附件下载链接。如果回退时 API 提供 SHA-256，保存前校验文件。API 有匿名配额，最终仍需能连上附件服务器。普通浏览器的下载仍由浏览器管理。
+
+## 影响范围和故障恢复
+
+- 仅对 `.\ga.exe hosts` 列出的 30 个 GitHub 域名尝试写入映射。其他网站引用这些域名时也会使用同一映射。不更改系统 DNS 服务器、系统代理、路由表、证书、Git 全局设置或 FlClash 配置。所有用户和采用 Windows 解析的程序都受这些记录影响。
+- 自动识别 FlClash v0.9.4 系统代理、默认 PAC 和活动的默认 TUN 网卡。只有后台服务在跑或代理地址残留且系统代理已关闭时，继续直连。未知显式代理会暂停优选。自定义网卡名、WPAD、应用内独立代理和其他账户的代理设置可能无法识别。使用 FlClash 时仍由其现有规则决定 GitHub 如何出站。
+- 已建立的 TLS 连接不能中途换 IP。已卡住的页面可重新打开。暂停、切网、退回直连、代理接管或退出会关闭接力中的连接，下载或 Git 操作可能需要重试。所有直连地址都不可达时，可使用已有的 FlClash。
+- 程序只维护 `%SystemRoot%\System32\drivers\etc\hosts` 内的受管段。原文件首次修改时在同目录保留 `hosts.ga-original.bak`。独立恢复进程在主进程异常结束时尝试清理。断电或两个进程同时被结束后，重新启动再退出，或先关闭所有实例，再运行 `.\ga.exe restore`。降级前也请先清理。若管理段被手动改动、文件只读或路径含链接，程序会停止写入。不要用旧备份覆盖后来新增的配置。
 
 ## 可选命令
 
-在解压目录打开 PowerShell。普通浏览和 Git 操作无需运行这些命令。
-
 ```powershell
-.\ga.exe scan       # 仅测试候选，不写 hosts，不做写入后的系统复核
-.\ga.exe pin        # 等同于双击
-.\ga.exe pin -direct  # 保留 Edge 实测，仅锁定公网 IP，不尝试本机接力
-.\ga.exe restore    # 清理残留记录，需管理员权限
-.\ga.exe open       # 明确选择旧版独立浏览器，不写 hosts
+.\ga.exe pin          # 等同于双击
+.\ga.exe pin -direct  # 仅用公网 IP，禁用接力
+.\ga.exe restore      # 清理本程序管理的记录
+.\ga.exe scan         # 只读运行旧版单 IP 选址测试
+.\ga.exe check        # 只测四个域名的 TLS，不代表网页已加载
+.\ga.exe open         # 独立浏览器兼容模式，不写 hosts
+.\ga.exe download -j 4 -o 文件名 "公开的 Release 附件直链"
 ```
 
-大文件可额外使用 `.\ga.exe download -j 4 -o 文件名 "公开的 Release 附件直链"` 尝试并行下载和断点续传。普通浏览器下载沿用浏览器自己的连接策略。兼容模式的本机隧道、独立浏览器、下载命令、WARP CSV 和旧版 Android 用法见[详细说明](docs/browser-mode.md)。
+独立浏览器、`serve`、FlClash 混合端口、WARP CSV 和旧版 Android 用法见[兼容模式](docs/browser-mode.md)。
 
 ## 构建与许可
 

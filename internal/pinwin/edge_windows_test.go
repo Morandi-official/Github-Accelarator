@@ -41,6 +41,17 @@ func TestEdgeNamespace(t *testing.T) {
 	if !signal(peer[request]) || waitAny(e[request:request+1], 100) != 0 {
 		t.Fatal("request not received")
 	}
+	check, open, err := desktopClient(nonce, false, true)
+	if err != nil || check != nil || open == nil {
+		t.Fatal("expected only a download action")
+	}
+	open()
+	if waitAny(e[:], 100) != downloadRequest || waitAny(e[:], 0) != syscall.WAIT_TIMEOUT {
+		t.Fatal("expected a single auto-reset download signal")
+	}
+	if check, open, err := desktopClient(nonce, true, false); err != nil || check == nil || open != nil {
+		t.Fatal("legacy session should not expose downloads")
+	}
 	if signal(peer[reply]) {
 		t.Fatal("client should have read-only access to results")
 	}
@@ -48,6 +59,13 @@ func TestEdgeNamespace(t *testing.T) {
 	e.close()
 	if _, err := edgeSession(nonce, false); err == nil {
 		t.Fatal("events leaked")
+	}
+	open() // A stale action must never start a window in the caller.
+	if check, open, err := desktopClient(nonce, true, true); err == nil || check != nil || open != nil {
+		t.Fatal("accepted a missing parent session")
+	}
+	if check, open, err := desktopClient("", true, true); err != nil || check != nil || open != nil {
+		t.Fatal("direct elevated launch should not offer desktop actions")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -57,6 +75,11 @@ func TestEdgeNamespace(t *testing.T) {
 }
 
 func edgeFixture(t *testing.T, probe func(context.Context) string) (*edgeClient, syscall.Handle, <-chan struct{}) {
+	t.Helper()
+	return desktopFixture(t, probe, nil)
+}
+
+func desktopFixture(t *testing.T, probe func(context.Context) string, download func()) (*edgeClient, syscall.Handle, <-chan struct{}) {
 	t.Helper()
 	nonce, err := newNonce()
 	if err != nil {
@@ -75,7 +98,7 @@ func edgeFixture(t *testing.T, probe func(context.Context) string) (*edgeClient,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serveEdge(context.Background(), exit, e, probe)
+		serveDesktop(context.Background(), exit, e, probe, download)
 	}()
 	t.Cleanup(func() {
 		signal(exit)
@@ -88,6 +111,78 @@ func edgeFixture(t *testing.T, probe func(context.Context) string) (*edgeClient,
 		}
 	})
 	return &edgeClient{nonce: nonce, gate: make(chan struct{}, 1)}, exit, done
+}
+
+func TestDesktopDownloadsIndependentOfProbeAndExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	probing, resumeProbe := make(chan struct{}, 1), make(chan struct{})
+	opened, closeWindow := make(chan struct{}, 2), make(chan struct{})
+	defer close(closeWindow)
+	client, exit, done := desktopFixture(t, func(c context.Context) string {
+		probing <- struct{}{}
+		select {
+		case <-resumeProbe:
+			return ""
+		case <-c.Done():
+			return cancelled
+		}
+	}, func() {
+		select {
+		case opened <- struct{}{}:
+			<-closeWindow
+		case <-ctx.Done():
+		}
+	})
+	check, open, err := desktopClient(client.nonce, true, true)
+	if err != nil || open == nil || check == nil {
+		t.Fatal("missing desktop actions")
+	}
+	result := make(chan string, 1)
+	go func() { result <- check(ctx) }()
+	select {
+	case <-probing:
+	case <-ctx.Done():
+		t.Fatal("probe did not start")
+	}
+	open()
+	select {
+	case <-opened:
+	case <-ctx.Done():
+		t.Fatal("probe blocked download launch")
+	}
+	for i := 0; i < 8; i++ {
+		open()
+	}
+	close(resumeProbe)
+	if <-result != "" || check(ctx) != "" {
+		t.Fatal("download blocked or changed probe results")
+	}
+	select {
+	case <-opened:
+		t.Fatal("concurrent download windows")
+	case <-time.After(100 * time.Millisecond):
+	}
+	closeWindow <- struct{}{}
+	// Allow the callback to return and the busy flag to clear.
+	retry := time.NewTicker(20 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		select {
+		case <-retry.C:
+			open()
+		case <-opened:
+			signal(exit)
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				t.Fatal("worker waited for the download window on exit")
+			}
+		case <-ctx.Done():
+			t.Fatal("could not reopen after the first window closed")
+		}
+	}
 }
 
 func TestEdgeResults(t *testing.T) {

@@ -1,18 +1,24 @@
-# 系统优选的地址来源
+# Windows 系统优选的地址来源
 
-系统优选只查询七个固定的 GitHub 域名。程序不读取系统 DNS 或 hosts 的解析结果作为候选，因此不会把上轮锁定的地址当作新的 DNS 答案。是否适合当前网络，要看本机对该域名的 HTTPS 验证和内容测试结果。
+双击 `ga.exe` 后，程序只为[清单中的 30 个 GitHub 域名](../internal/tunnel/tunnel.go)寻找地址。优先处理主站、API、Raw、Release 附件、头像、页面资源和源码压缩包，其余域名分批处理。检测到 FlClash 系统代理或 TUN 后撤销程序管理的映射。程序不改 DNS 服务器。
 
 ## 在线查询
 
-每次为一个域名收集候选时，程序通过 HTTPS 直接向 AliDNS、DNSPod 和 Google Public DNS 查询 A 和 AAAA 记录。解析服务的连接地址内置，按原域名校验证书，不跟随重定向。不同来源的结果交替取用，过滤非公网地址和重复地址，每个域名最多取 12 个。通常最多等待 2 秒，切网等原因导致查询取消时放弃本轮结果。
+- 七个主要域名同时查询 Windows 当前配置的 DNS 和四家加密 DNS（AliDNS、DNSPod、Google、Cloudflare）。其余域名查询系统 DNS 和轮换选出的一家加密 DNS，后者响应慢或无有效结果时再查另一家。正常情况下两组分别每 3 分钟和 10 分钟刷新，主要域名失败时可提前重试。
+- Windows 查询只在本次请求中跳过 hosts 和解析缓存，避免把本机接力地址当作新答案。加密 DNS 使用内置服务地址，按服务域名校验证书，不跟随重定向。查询不带区域提示、仓库路径或账号。解析服务能看到请求来源和域名。
+- 只有 Windows 为 GitHub 资源地址选出 IPv6 默认路由和公网 IPv6 源地址时，才查询 AAAA 并尝试 IPv6。其余情况只用 IPv4。每个域名的查询最多等待 2 秒，切网后丢弃旧结果。
 
-每次启动，首次查询 `github.com` 和 `api.github.com` 时各可多发一次 Google A 记录请求，使用 [EDNS Client Subnet](https://developers.google.com/speed/public-dns/docs/doh/json) 参数 `168.95.1.0/24`。这是 HiNet 的公共 DNS 网段，仅用来获取另一组地区相关的候选。程序不会将本机或校园网 IP 填入参数。与普通 HTTPS 服务一样，解析服务可以看到连接来源和查询的域名。查询不包含仓库路径、账号或下载链接。
+## 验证和缓存
 
-## 备用候选
+[候选收集](../internal/route/campus.go)交替取用各来源的公网地址，合并重复地址的来源，每个域名每轮最多 12 个。无论来源，候选 IP 都要通过对应域名的 TLS 证书验证才能用于转发。主要域名另测正文传输，选路还考虑成功率、延迟和抖动。DNS 返回了地址并不保证网页或下载可用。
 
-首页和 API 的记录见[来源表](bootstrap.md)，Raw 和 Release 的备用记录见[候选代码](../internal/route/probe.go)。系统优选另收录下列三个域名的独立 DNS 查询结果，均于 2026 年 12 月 15 日核对，2027 年 3 月 14 日 00:00 UTC 起停用本批记录。DNS 记录可能提前变化。地址只用作候选，仍须通过本机验证。
+API 通过验证后，程序可直接请求 [GitHub 元数据](https://api.github.com/meta)，通常每 4 小时更新。只给落在相应 `web` 或 `api` 网段的已有候选加分，不扫描网段，也不跳过证书验证。
 
-下表前两个域名的 A 和 AAAA 记录经 AliDNS、DNSPod、Google、Cloudflare 四家 DoH 服务交叉核对。表中用于维护的网段提示不会随这三个域名的运行时查询发送。
+[本机历史](../internal/winproxy/campus.go)保存在 `HKCU\Software\Morandi-official\Github-Accelarator` 的 `CampusPeersV1` 值中。网络标识取接口、网络 GUID、网关和本机地址前缀的 SHA-256 摘要，不保存 Wi-Fi 名称或原始路由信息。最多保留 4 个网络，每个域名最多 12 个验证成功的公网 IP。各地址自写入起 24 小时过期，读取不会续期，过期记录在下次读写时清理。切网或重启后，历史地址只作候选。
+
+## 限期备用记录
+
+主站和 API 见[来源表](bootstrap.md)，Raw 和 Release 附件见[候选代码](../internal/route/probe.go)。下表是 2026 年 12 月 15 日核对的另外三个域名。表中区域提示只用于维护时查询。以上内置记录均于 2027 年 3 月 14 日 00:00 UTC 停用，在线查询继续工作。
 
 | 域名 | 核对来源 | 查询返回的地址 |
 | --- | --- | --- |

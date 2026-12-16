@@ -16,6 +16,13 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 )
 
+// Ordinary limits desktop actions such as downloads to a non-elevated,
+// medium-integrity process.
+func Ordinary() bool {
+	admin, err := elevated()
+	return err == nil && !admin && mediumToken()
+}
+
 // A named kernel object's lifetime, rather than a thread-owned mutex, guards
 // the machine-wide file. The guard takes a second reference BEFORE the first
 // write, keeping other sessions out until any crash cleanup is finished.
@@ -40,19 +47,37 @@ func acquire(name string) (func(), error) {
 	return release, nil
 }
 
-// Watch is called while holding Acquire's lock. The child cannot accept
-// paths, hostnames, or addresses. Its only operation is to remove our own
-// tagged entries when the parent pipe closes, including on a process crash.
-// The caller must stop writing before stop(), and release the lock last.
+// Watch always requests cleanup on exit.
 func Watch(ctx context.Context) (stop func() error, lost <-chan struct{}, err error) {
+	return restoreOnly(WatchChoice(ctx))
+}
+
+// WatchChoice is called while holding Acquire's lock. Call stop(true) only
+// after an explicit keep request and a successful final write of freshly
+// verified public addresses. All writers must have stopped. Release the lock
+// last. The child cannot accept paths, hostnames, or addresses.
+func WatchChoice(ctx context.Context) (stop func(bool) error, lost <-chan struct{}, err error) {
 	path, err := executable()
 	if err != nil {
 		return nil, nil, err
 	}
-	return startWatch(ctx, exec.Command(path, "pin-guard"))
+	return startWatchChoice(ctx, exec.Command(path, "pin-guard"))
+}
+
+func restoreOnly(stop func(bool) error, lost <-chan struct{}, err error) (func() error, <-chan struct{}, error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	return func() error { return stop(false) }, lost, nil
 }
 
 func startWatch(ctx context.Context, cmd *exec.Cmd) (func() error, <-chan struct{}, error) {
+	return restoreOnly(startWatchChoice(ctx, cmd))
+}
+
+const keepPublic byte = 'K'
+
+func startWatchChoice(ctx context.Context, cmd *exec.Cmd) (func(bool) error, <-chan struct{}, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -92,19 +117,31 @@ func startWatch(ctx context.Context, cmd *exec.Cmd) (func() error, <-chan struct
 		}
 		close(done)
 	}()
-	stop := sync.OnceValue(func() error {
+	finish := func(keep bool) error {
 		stopping.Store(true)
+		var writeErr error
+		if keep {
+			if _, err := heartbeat.Write([]byte{keepPublic}); err != nil {
+				writeErr = fmt.Errorf("发送保留公网 IP 请求失败 %w", err)
+			}
+		}
 		heartbeat.Close()
 		select {
 		case <-done:
 			if result != nil {
-				return fmt.Errorf("恢复进程异常退出，请检查 hosts 并尝试 ga.exe restore %w", result)
+				return errors.Join(writeErr, fmt.Errorf("恢复进程异常退出，请检查 hosts 并尝试 ga.exe restore %w", result))
 			}
-			return nil
+			return writeErr
 		case <-time.After(12 * time.Second):
 			return errors.New("恢复进程仍未退出，请检查 hosts 并稍后运行 ga.exe restore")
 		}
-	})
+	}
+	var once sync.Once
+	var stopErr error
+	stop := func(keep bool) error {
+		once.Do(func() { stopErr = finish(keep) })
+		return stopErr
+	}
 	ready := make(chan bool, 1)
 	go func() {
 		var b [1]byte
@@ -138,13 +175,17 @@ func Guard() error {
 	if admin, err := elevated(); err != nil || !admin {
 		return errors.New("恢复进程未获授权")
 	}
-	return guard(lockName, func() error {
+	return guardChoice(lockName, func() error {
 		_, err := hostfile.Apply(nil)
 		return err
-	})
+	}, hostfile.VerifyPublic)
 }
 
 func guard(name string, cleanup func() error) error {
+	return guardChoice(name, cleanup, nil)
+}
+
+func guardChoice(name string, cleanup, verify func() error) error {
 	for _, file := range []*os.File{os.Stdin, os.Stdout} {
 		t, err := syscall.GetFileType(syscall.Handle(file.Fd()))
 		if err != nil || t != syscall.FILE_TYPE_PIPE {
@@ -166,11 +207,25 @@ func guard(name string, cleanup func() error) error {
 	if _, err := os.Stdout.Write([]byte{1}); err != nil {
 		return err
 	}
-	var b [1]byte
-	if n, err := os.Stdin.Read(b[:]); n != 0 || err != io.EOF {
-		return errors.New("恢复进程控制管道异常")
+	return finishGuard(os.Stdin, cleanup, verify)
+}
+
+// A crash closes the pipe without a command. Any malformed signal or
+// failed final check also restores. Accept only a single K followed by EOF.
+func finishGuard(control io.Reader, cleanup, verify func() error) error {
+	var b [2]byte
+	n, err := io.ReadFull(control, b[:])
+	switch {
+	case n == 0 && err == io.EOF:
+		return cleanup()
+	case n == 1 && err == io.ErrUnexpectedEOF && b[0] == keepPublic && verify != nil:
+		if err := verify(); err != nil {
+			return errors.Join(err, cleanup())
+		}
+		return nil
+	default:
+		return errors.Join(errors.New("恢复进程控制管道异常"), cleanup())
 	}
-	return cleanup()
 }
 
 func checkParent() error {

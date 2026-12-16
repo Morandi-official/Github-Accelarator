@@ -72,7 +72,7 @@ func (r *Router) backups(host string, used []netip.Addr, limit int) []netip.Addr
 		seen[a.Unmap()] = true
 	}
 	var fresh, stale []netip.Addr
-	for _, a := range candidates(bootstrap(host, time.Now())) {
+	for _, a := range candidates(r.probeHints(host)) {
 		if seen[a] {
 			continue
 		}
@@ -94,7 +94,7 @@ func (c *meteredConn) CanRetryHello() bool {
 		return false
 	}
 	// With no alternative, preserve the client's existing read timeout.
-	if r.doh && len(bootstrap(c.host, time.Now())) > 1 {
+	if r.doh && len(r.probeHints(c.host)) > 1 {
 		return true
 	}
 	r.mu.Lock()

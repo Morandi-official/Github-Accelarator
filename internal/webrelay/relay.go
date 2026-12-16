@@ -22,9 +22,12 @@ import (
 )
 
 const (
-	address     = hostfile.RelayIP + ":443"
-	maxPeers    = 3
-	maxSessions = 64
+	address          = hostfile.RelayIP + ":443"
+	maxPeers         = 3
+	maxSessions      = 64
+	dialLimit        = 2 * time.Second
+	serverHelloLimit = 3 * time.Second
+	thirdDelay       = 350 * time.Millisecond
 )
 
 type dialFunc func(context.Context, string, string) (net.Conn, error)
@@ -33,6 +36,9 @@ type Server struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	count  atomic.Uint64
+	hits   map[string]*atomic.Uint64 // immutable keys, populated before serving
+	pick   func(string) []netip.Addr
+	report func(string, netip.Addr, time.Duration, bool)
 }
 
 // Start accepts only the caller's fresh, HTTPS-verified github.com addresses
@@ -42,29 +48,65 @@ func Start(ctx context.Context, ips []netip.Addr) (*Server, error) {
 	return start(ctx, ips, listen, d.DialContext)
 }
 
+// StartPool obtains a fresh selection per local TLS session. pick must
+// return a snapshot of addresses authenticated on the active route for the
+// exact SNI supplied. An empty selection closes the connection. Both
+// callbacks run concurrently across sessions and must return promptly.
+// report records failed attempts and the one winning ServerHello. Races
+// cancelled by that winner or by shutdown do not penalize losing peers.
+func StartPool(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool)) (*Server, error) {
+	d := &net.Dialer{Timeout: dialLimit}
+	return startPool(ctx, pick, report, listen, d.DialContext)
+}
+
+func startPool(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool), bind func(context.Context) (net.Listener, error), dial dialFunc) (*Server, error) {
+	if pick == nil {
+		return nil, errors.New("缺少 GitHub 候选地址来源")
+	}
+	return (&Server{pick: pick, report: report}).open(ctx, nil, bind, dial)
+}
+
+// Copy at most three distinct addresses. A name, port, local or reserved
+// address from a bad callback can never become a dial target.
+func candidates(ips []netip.Addr) []netip.Addr {
+	peers := make([]netip.Addr, 0, maxPeers)
+	for _, ip := range ips {
+		if !resolve.Public(ip) {
+			return nil
+		}
+		ip = ip.Unmap()
+		if len(peers) < maxPeers && !slices.Contains(peers, ip) {
+			peers = append(peers, ip)
+		}
+	}
+	return peers
+}
+
 func start(parent context.Context, ips []netip.Addr, bind func(context.Context) (net.Listener, error), dial dialFunc) (*Server, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	var peers []string
-	for _, ip := range ips {
-		if !resolve.Public(ip) {
-			return nil, errors.New("GitHub 转发地址不适用")
-		}
-		target := netip.AddrPortFrom(ip.Unmap(), 443).String()
-		if len(peers) < maxPeers && !slices.Contains(peers, target) {
-			peers = append(peers, target)
-		}
-	}
+	peers := candidates(ips)
 	if len(peers) == 0 {
 		return nil, errors.New("缺少已验证的 GitHub 地址")
+	}
+	return (&Server{}).open(parent, peers, bind, dial)
+}
+
+func (s *Server) open(parent context.Context, peers []netip.Addr, bind func(context.Context) (net.Listener, error), dial dialFunc) (*Server, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
 	}
 	l, err := bind(parent)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &Server{cancel: cancel, done: make(chan struct{})}
+	s.cancel, s.done = cancel, make(chan struct{})
+	s.hits = make(map[string]*atomic.Uint64)
+	for _, host := range tunnel.Hosts() {
+		s.hits[host] = new(atomic.Uint64)
+	}
 	go s.serve(ctx, l, peers, dial)
 	return s, nil
 }
@@ -79,7 +121,16 @@ func (s *Server) Close() {
 // Count counts sessions with an upstream ServerHello, not completed requests.
 func (s *Server) Count() uint64 { return s.count.Load() }
 
-func (s *Server) serve(ctx context.Context, l net.Listener, peers []string, dial dialFunc) {
+// CountHost counts winning upstream ServerHello responses for one exact
+// hostname. Neither counter implies a completed TLS or HTTP exchange.
+func (s *Server) CountHost(host string) uint64 {
+	if count := s.hits[host]; count != nil {
+		return count.Load()
+	}
+	return 0
+}
+
+func (s *Server) serve(ctx context.Context, l net.Listener, peers []netip.Addr, dial dialFunc) {
 	var wg sync.WaitGroup
 	defer close(s.done)
 	defer wg.Wait()
@@ -121,22 +172,31 @@ func (s *Server) serve(ctx context.Context, l net.Listener, peers []string, dial
 	}
 }
 
-func (s *Server) session(ctx context.Context, client net.Conn, peers []string, dial dialFunc) {
+func (s *Server) session(ctx context.Context, client net.Conn, peers []netip.Addr, dial dialFunc) {
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
 	if client.SetReadDeadline(time.Now().Add(5*time.Second)) != nil {
 		return
 	}
-	hello, repeatable := tunnel.ReadWebHello(client)
-	if len(hello) == 0 || ctx.Err() != nil {
+	host, hello, repeatable := tunnel.ReadGitHubHello(client)
+	hits := s.hits[host]
+	if hits == nil || len(hello) == 0 || ctx.Err() != nil {
+		return
+	}
+	if s.pick != nil {
+		peers = candidates(s.pick(host))
+		if len(peers) == 0 || ctx.Err() != nil {
+			return
+		}
+	} else if host != "github.com" {
 		return
 	}
 	if !repeatable {
 		peers = peers[:1]
 	}
 	// Finish choosing exactly one server before reading another client byte.
-	winner := race(ctx, peers, hello, dial)
+	winner := s.race(ctx, host, peers, hello, dial)
 	if winner.conn == nil {
 		return
 	}
@@ -144,6 +204,7 @@ func (s *Server) session(ctx context.Context, client net.Conn, peers []string, d
 	stopPeer := context.AfterFunc(ctx, func() { winner.conn.Close() })
 	defer stopPeer()
 	s.count.Add(1)
+	hits.Add(1)
 	if client.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
 		return
 	}
@@ -179,37 +240,95 @@ type response struct {
 	prefix [6]byte // TLS record header and first handshake type
 }
 
-func race(parent context.Context, peers []string, hello []byte, dial dialFunc) response {
+type outcome struct {
+	response
+	ip      netip.Addr
+	elapsed time.Duration
+}
+
+func (s *Server) race(parent context.Context, host string, peers []netip.Addr, hello []byte, dial dialFunc) response {
 	ctx, cancel := context.WithTimeout(parent, 9*time.Second)
 	defer cancel()
-	done := make(chan response, len(peers))
-	for _, peer := range peers {
-		go func() { done <- try(ctx, peer, hello, dial) }()
+	done := make(chan outcome, len(peers))
+	active := 0
+	launch := func(ip netip.Addr) {
+		active++
+		go func() {
+			start := time.Now()
+			target := netip.AddrPortFrom(ip, 443).String()
+			v := try(ctx, target, hello, dial, s.pick != nil)
+			done <- outcome{v, ip, time.Since(start)}
+		}()
+	}
+	// A third handshake costs a full upstream TCP session. Only spend
+	// that budget when the first pair is slow or one of them has failed.
+	var delayed <-chan time.Time
+	if s.pick != nil && len(peers) == maxPeers {
+		launch(peers[0])
+		launch(peers[1])
+		timer := time.NewTimer(thirdDelay)
+		defer timer.Stop()
+		delayed = timer.C
+	} else {
+		for _, ip := range peers {
+			launch(ip)
+		}
 	}
 	var winner response
-	for range peers {
-		v := <-done
-		if v.conn == nil {
-			continue
+	for active > 0 {
+		select {
+		case <-delayed:
+			delayed = nil
+			if ctx.Err() == nil {
+				launch(peers[2])
+			}
+		case v := <-done:
+			active--
+			if ctx.Err() != nil {
+				if v.conn != nil {
+					v.conn.Close()
+				}
+				continue
+			}
+			if v.conn != nil {
+				winner = v.response
+				cancel() // The winner has already detached its cancellation hook.
+				delayed = nil
+			} else if delayed != nil {
+				delayed = nil
+				launch(peers[2])
+			}
+			if s.report != nil && parent.Err() == nil {
+				s.report(host, v.ip, v.elapsed, v.conn != nil)
+			}
 		}
-		if winner.conn != nil || ctx.Err() != nil {
-			v.conn.Close()
-			continue
-		}
-		winner = v
-		cancel() // The winner has already detached its cancellation hook.
+	}
+	if parent.Err() != nil && winner.conn != nil {
+		winner.conn.Close()
+		return response{}
 	}
 	return winner
 }
 
-func try(ctx context.Context, peer string, hello []byte, dial dialFunc) response {
-	conn, err := dial(ctx, "tcp", peer)
+func try(ctx context.Context, peer string, hello []byte, dial dialFunc, adaptive bool) response {
+	dialCtx := ctx
+	if adaptive {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, dialLimit)
+		defer cancel()
+	}
+	conn, err := dial(dialCtx, "tcp", peer)
 	if err != nil {
 		return response{}
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	deadline, _ := ctx.Deadline()
+	if adaptive {
+		if limit := time.Now().Add(serverHelloLimit); limit.Before(deadline) {
+			deadline = limit
+		}
+	}
 	if ctx.Err() != nil || conn.SetDeadline(deadline) != nil {
 		conn.Close()
 		return response{}

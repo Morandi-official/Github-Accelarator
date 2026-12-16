@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package pin
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
+)
+
+type event struct {
+	kind, host           string
+	ip                   netip.Addr
+	s                    pinprobe.Sample
+	dns                  []route.Candidate
+	webRanges, apiRanges []netip.Prefix
+	ticket               pinprobe.Asset
+	seq                  int
+}
+
+func (c *cycle) send(e event) {
+	select {
+	case c.events <- e:
+	case <-c.ctx.Done():
+	}
+}
+func fetchTicket(ctx context.Context, site, endpoint netip.Addr) pinprobe.Asset {
+	if site.IsValid() {
+		direct, cancel := context.WithTimeout(ctx, 7*time.Second)
+		asset, _ := pinprobe.Ticket(direct, site)
+		cancel()
+		if asset.Valid() {
+			return asset
+		}
+	}
+	if endpoint.IsValid() && ctx.Err() == nil {
+		asset, _ := pinprobe.APITicket(ctx, endpoint)
+		return asset
+	}
+	return pinprobe.Asset{}
+}
+func (c *cycle) official(g *group) {
+	var ranges []netip.Prefix
+	switch g.host {
+	case web:
+		ranges = c.webRanges
+	case api:
+		ranges = c.apiRanges
+	default:
+		return
+	}
+	for ip, p := range g.peers {
+		p.official = slices.ContainsFunc(ranges, func(prefix netip.Prefix) bool { return prefix.Contains(ip) })
+	}
+}
+func (c *cycle) receive(e event, now time.Time) {
+	g := c.groups[e.host]
+	switch e.kind {
+	case "DNS":
+		c.dnsJobs--
+		g.looking = false
+		g.seed(e.dns, c.v6, now)
+		c.official(g)
+		g.nextDNS = now.Add(10 * time.Minute)
+		if g.main {
+			g.nextDNS = now.Add(3 * time.Minute)
+		}
+		if len(e.dns) == 0 {
+			c.log.log(now, "%s 没有新增 DNS 候选", e.host)
+			if g.main {
+				g.nextDNS = now.Add(20 * time.Second)
+			}
+		}
+		for _, d := range e.dns {
+			c.log.log(now, "来源 %s %s %s", e.host, d.IP, d.Source)
+		}
+	case "meta":
+		c.metaBusy = false
+		c.webRanges, c.apiRanges = e.webRanges, e.apiRanges
+		c.nextMeta = now.Add(4 * time.Hour)
+		if len(c.webRanges) == 0 {
+			c.nextMeta = now.Add(10 * time.Minute)
+		}
+		c.official(c.groups[web])
+		c.official(c.groups[api])
+		c.log.log(now, "GitHub meta 网段 web=%d api=%d", len(c.webRanges), len(c.apiRanges))
+	case "ticket":
+		c.ticketBusy = false
+		c.asset = e.ticket
+		c.nextTicket = now.Add(45 * time.Second)
+		c.log.log(now, "Release 跳转有效=%t", e.ticket.Valid())
+	case "edge":
+		if e.seq != c.edgeSeq {
+			return
+		}
+		c.edgeBusy = false
+		if c.edgeCancel != nil {
+			c.edgeCancel()
+			c.edgeCancel = nil
+		}
+		c.edgeStatus = e.s.Status
+		c.nextEdge = now.Add(45 * time.Second)
+		if c.edgeStatus == "" {
+			c.edgeStatus = "Edge 通过"
+			c.nextEdge = now.Add(15 * time.Minute)
+		}
+		c.log.log(now, "临时浏览器 %s", c.edgeStatus)
+	case "TLS", "正文", "接力":
+		if g == nil {
+			return
+		}
+		p := g.peers[e.ip]
+		if p == nil {
+			return
+		}
+		switch e.kind {
+		case "TLS":
+			c.tlsJobs--
+			if g.rescue == p {
+				g.rescue = nil
+				if e.s.Status == "" && len(g.ranked(now, false)) == 0 {
+					p.blocked = time.Time{}
+					p.nextBody = now
+					c.log.log(now, "%s %s 独立 TLS 复测通过，重新加载正文", g.host, p.ip)
+				}
+			}
+		case "正文":
+			c.bodyJobs--
+			if e.s.Status == "" && g.host == raw && e.s.BPS > 0 && e.s.BPS < 20<<10 {
+				e.s.Slow = true
+			}
+			if e.s.Status == "" && g.host == web && e.s.CSS != "" {
+				c.css = e.s.CSS
+			}
+			if e.s.Status == "下载链接受限" {
+				c.asset = pinprobe.Asset{}
+			}
+			if e.s.Status == "页面资源失效" && c.css != "" {
+				c.css = ""
+				for _, site := range c.groups[web].peers {
+					site.nextBody = now.Add(10 * time.Second)
+				}
+			}
+		case "接力":
+			if e.s.Status == "" {
+				if g.lastWinner != p.ip {
+					c.log.log(now, "%s 接力选中 %s 用时 %d ms", g.host, p.ip, e.s.Elapsed.Milliseconds())
+				}
+				g.lastWinner = p.ip
+			}
+		}
+		p.sample(now, e.kind, e.s)
+		if e.kind != "接力" || e.s.Status != "" {
+			c.log.log(now, "%s %s %s %s", e.kind, e.host, p.ip, sampleReport(e.s))
+		}
+		if e.s.Status == "" && e.kind != "接力" {
+			if !slices.Contains(c.pending[g.host], p.ip) {
+				c.pending[g.host] = append(c.pending[g.host], p.ip)
+			}
+			g.status = ""
+		} else if e.s.Status != "" {
+			g.status = e.s.Status
+			if !p.approved(now) {
+				c.pending[g.host] = slices.DeleteFunc(c.pending[g.host], func(ip netip.Addr) bool { return ip == p.ip })
+			}
+			if g.main && len(g.ranked(now, false)) == 0 && g.nextDNS.After(now.Add(15*time.Second)) {
+				g.nextDNS = now.Add(15 * time.Second)
+			}
+			if p.blocked.After(now) {
+				c.log.log(now, "%s %s 暂停至 %s", g.host, p.ip, p.blocked.Format("15:04:05"))
+			}
+		}
+	}
+}
+
+func (c *cycle) startTLS(g *group, p *peer, now time.Time) {
+	p.tlsBusy = true
+	p.nextTLS = now.Add(3 * time.Minute)
+	if g.main {
+		p.nextTLS = now.Add(80 * time.Second)
+	}
+	c.tlsJobs++
+	host, ip := g.host, p.ip
+	go func() { c.send(event{kind: "TLS", host: host, ip: ip, s: c.cfg.beat(c.ctx, host, ip)}) }()
+}
+
+// A heartbeat can displace an old best address, but does not by itself
+// report a working web page. Revalidate backups at a lower frequency.
+func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
+	if c.tlsJobs >= 12 {
+		return
+	}
+	if g.main && len(ready) > 0 && !now.Before(g.nextPulse) {
+		p := ready[0]
+		if !p.tlsBusy && !p.bodyBusy && now.Sub(p.lastTLS) >= 8*time.Second {
+			c.startTLS(g, p, now)
+			g.nextPulse = now.Add(8 * time.Second)
+		}
+	}
+	var order []*peer
+	active := 0
+	for _, p := range g.peers {
+		if p.tlsBusy {
+			active++
+		}
+		if !p.tlsBusy && !p.bodyBusy && !now.Before(p.blocked) && !now.Before(p.nextTLS) {
+			order = append(order, p)
+		}
+	}
+	// A brief campus-wide interruption can put every candidate in
+	// cooldown at once. Recheck only one peer at a time, at most once
+	// every 8 seconds. Keep hard trust failures and stalled bodies out.
+	if g.main && len(ready) == 0 && len(order) == 0 && active == 0 && g.rescue == nil && !now.Before(g.nextRescue) {
+		var retry *peer
+		for _, p := range g.peers {
+			if p.bodyBusy || !p.blocked.After(now) || now.Before(p.blocked.Add(8*time.Second-cooldown)) ||
+				p.pulse.Status == "证书失败" || p.body.Status == "证书失败" || p.body.Status == "内容不符" || p.body.Status == "正文停滞" {
+				continue
+			}
+			if retry == nil || p.blocked.Before(retry.blocked) {
+				retry = p
+			}
+		}
+		if retry != nil {
+			g.nextRescue = now.Add(8 * time.Second)
+			g.rescue = retry
+			c.startTLS(g, retry, now)
+		}
+		return
+	}
+	slices.SortFunc(order, func(a, b *peer) int {
+		priority := func(p *peer) int {
+			if p.healthy(now) || !p.blocked.IsZero() && p.approved(now) {
+				return 0
+			}
+			if strings.Contains(p.source, "历史") {
+				return 1
+			}
+			if p.official {
+				return 2
+			}
+			if strings.Contains(p.source, "系统") {
+				return 3
+			}
+			return 4
+		}
+		if d := priority(a) - priority(b); d != 0 {
+			return d
+		}
+		if a.bad != b.bad {
+			return a.bad - b.bad
+		}
+		return a.ip.Compare(b.ip)
+	})
+	target, parallel := 2, 1
+	if g.main {
+		target, parallel = 4, 2
+	}
+	if g.host == web {
+		target, parallel = 5, 3
+	}
+	for _, p := range order {
+		if c.tlsJobs >= 12 || active >= parallel {
+			return
+		}
+		if !p.approved(now) && len(ready)+active >= target {
+			continue
+		}
+		c.startTLS(g, p, now)
+		active++
+	}
+}
+
+func (c *cycle) top(h string, now time.Time) netip.Addr {
+	if r := c.groups[h].ranked(now, false); len(r) > 0 {
+		return r[0].ip
+	}
+	return netip.Addr{}
+}
+func (c *cycle) sampleBody(g *group, ready []*peer, now time.Time) {
+	if len(ready) == 0 || c.bodyJobs >= 4 {
+		return
+	}
+	for _, p := range g.peers {
+		if p.bodyBusy {
+			return
+		}
+	}
+	host := g.host
+	if host == assetsHost && c.css == "" {
+		return
+	}
+	// Once two addresses can transfer a representative response, avoid
+	// continuously consuming bandwidth with third and fourth speed tests.
+	tested := 0
+	for _, p := range ready {
+		if p.tlsBusy || now.Before(p.nextBody) {
+			if p.content(now) && !p.body.Slow {
+				tested++
+			}
+			if tested >= 2 || tested == 1 && !essential(host) {
+				return
+			}
+			continue
+		}
+		if host == release && !c.asset.Valid() {
+			if !c.ticketBusy && !now.Before(c.nextTicket) {
+				site, apiIP := c.top(web, now), c.top(api, now)
+				if !site.IsValid() && !apiIP.IsValid() {
+					return
+				}
+				c.ticketBusy = true
+				go func() { c.send(event{kind: "ticket", ticket: c.cfg.ticket(c.ctx, site, apiIP)}) }()
+			}
+			return
+		}
+		p.bodyBusy = true
+		c.bodyJobs++
+		ip, asset, css := p.ip, c.asset, c.css
+		go func() {
+			c.send(event{kind: "正文", host: host, ip: ip, s: c.cfg.measure(c.ctx, host, ip, asset, css)})
+		}()
+		return
+	}
+}
+
+func (c *cycle) schedule(now time.Time) {
+	for _, h := range c.names {
+		g := c.groups[h]
+		if !g.looking && !now.Before(g.nextDNS) && (c.dnsJobs < 3 || g.main && c.dnsJobs < 7) {
+			g.looking = true
+			c.dnsJobs++
+			go func() { c.send(event{kind: "DNS", host: h, dns: c.cfg.lookup(c.ctx, h, c.v6)}) }()
+		}
+		ready := g.ranked(now, false)
+		c.heartbeats(g, ready, now)
+		if g.main {
+			c.sampleBody(g, ready, now)
+		}
+	}
+	if ip := c.top(api, now); ip.IsValid() && !c.metaBusy && !now.Before(c.nextMeta) {
+		c.metaBusy = true
+		go func() {
+			w, a := c.cfg.meta(c.ctx, ip)
+			c.send(event{kind: "meta", webRanges: w, apiRanges: a})
+		}()
+	}
+	if c.cfg.edge != nil && !c.edgeBusy && !now.Before(c.nextEdge) && c.applied[web].IsValid() && c.top(web, now).IsValid() && (c.applied[assetsHost].IsValid() || now.Sub(c.started) > 12*time.Second) {
+		c.startBrowser()
+	}
+}
+
+func (c *cycle) startBrowser() {
+	ctx, cancel := context.WithTimeout(c.ctx, 40*time.Second)
+	c.edgeBusy, c.edgeCancel = true, cancel
+	ip, server, seq := c.applied[web], c.relay, c.edgeSeq
+	go func() {
+		defer cancel()
+		check := func() string {
+			var hits uint64
+			if server != nil {
+				if !relayResolved(ctx) {
+					return "解析未更新"
+				}
+				hits = server.CountHost(web)
+			} else if pinprobe.ConfirmResolution(ctx, ip) != "" {
+				return "解析未更新"
+			}
+			if status := c.cfg.edge(ctx); status != "" {
+				return status
+			}
+			if server != nil {
+				if server.CountHost(web) <= hits || !relayResolved(ctx) {
+					return "未确认接力"
+				}
+			} else if pinprobe.ConfirmResolution(ctx, ip) != "" {
+				return "解析已变化"
+			}
+			return ""
+		}
+		c.send(event{kind: "edge", seq: seq, s: pinprobe.Sample{Status: check()}})
+	}()
+}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
-	"github.com/Morandi-official/Github-Accelarator/internal/webrelay"
 )
 
 type relayServer interface {
@@ -223,16 +222,4 @@ func relayResolved(parent context.Context) bool {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-}
-
-// RunDesktop tests the direct mapping in a separate, unprivileged Edge.
-// Only an unsuccessful direct browser check can enable a github.com relay.
-func RunDesktop(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string, directOnly bool) error {
-	m := system()
-	m.desktop, m.edge, m.directOnly = true, check, directOnly
-	m.localReady = relayResolved
-	m.relay = func(ctx context.Context, ips []netip.Addr) (relayServer, error) {
-		return webrelay.Start(ctx, ips)
-	}
-	return m.run(ctx, states, actions)
 }

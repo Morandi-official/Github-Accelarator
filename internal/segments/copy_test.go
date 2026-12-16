@@ -60,6 +60,37 @@ func sendHeader(w http.ResponseWriter, start, end, size int, etag string) {
 	w.WriteHeader(http.StatusPartialContent)
 }
 
+// Measure the client's outstanding requests, not the number of server
+// goroutines. The client can consume the final byte and send another
+// request while the previous handler is still returning from Write.
+type measuredTransport struct {
+	http.RoundTripper
+	active, peak *atomic.Int64
+}
+
+func (tr measuredTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path != "/asset" {
+		return tr.RoundTripper.RoundTrip(r)
+	}
+	n := tr.active.Add(1)
+	for old := tr.peak.Load(); n > old && !tr.peak.CompareAndSwap(old, n); old = tr.peak.Load() {
+	}
+	resp, err := tr.RoundTripper.RoundTrip(r)
+	if err != nil {
+		tr.active.Add(-1)
+		return nil, err
+	}
+	resp.Body = measuredBody{resp.Body, sync.OnceFunc(func() { tr.active.Add(-1) })}
+	return resp, nil
+}
+
+type measuredBody struct {
+	io.ReadCloser
+	done func()
+}
+
+func (r measuredBody) Close() error { defer r.done(); return r.ReadCloser.Close() }
+
 func TestRateLimitedTransfer(t *testing.T) {
 	// Synthetic per-response bottleneck. Assert bytes, requests and actual
 	// concurrency; timing is informational because CI may be contended.
@@ -77,10 +108,6 @@ func TestRateLimitedTransfer(t *testing.T) {
 					t.Error("missing redirect")
 				}
 				requests.Add(1)
-				n := active.Add(1)
-				defer active.Add(-1)
-				for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
-				}
 				start, end := rangeFor(t, r, len(data))
 				if start > 0 && r.Header.Get("If-Match") != tag {
 					t.Error("missing If-Match")
@@ -97,6 +124,7 @@ func TestRateLimitedTransfer(t *testing.T) {
 			}))
 			defer server.Close()
 			client := server.Client()
+			client.Transport = measuredTransport{client.Transport, &active, &peak}
 			client.Jar, _ = cookiejar.New(nil)
 			url, _ := url.Parse(server.URL)
 			client.Jar.SetCookies(url, []*http.Cookie{{Name: "session", Value: "private"}})
@@ -116,6 +144,9 @@ func TestRateLimitedTransfer(t *testing.T) {
 			server.Close()
 			if err != nil || !bytes.Equal(buf.Bytes(), data) || payload.Load() != int64(len(data)) {
 				t.Fatal(err, buf.Len(), payload.Load())
+			}
+			if active.Load() != 0 {
+				t.Fatalf("%d response bodies not closed", active.Load())
 			}
 			if calls != 1 || info.ETag != tag || !info.Resume || info.Size != int64(len(data)) || redirects.Load() != 1 {
 				t.Fatal(calls, info, redirects.Load())
