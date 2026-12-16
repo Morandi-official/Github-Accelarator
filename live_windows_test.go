@@ -26,6 +26,9 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/pin"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinwin"
+	"github.com/Morandi-official/Github-Accelarator/internal/release"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
+	"github.com/Morandi-official/Github-Accelarator/internal/save"
 )
 
 func TestMain(m *testing.M) {
@@ -308,6 +311,20 @@ func (s *runnerSession) clients() {
 		t.Fatal("Release ZIP SHA-256 mismatch")
 	}
 	t.Log("PASS complete v0.3.1 Release ZIP through relay verified by SHA-256")
+	// Run the dialog's download backend with the system relay still active.
+	router := route.ManageCampusDownload()
+	defer router.Close()
+	client := release.Client(router)
+	defer client.CloseIdleConnections()
+	out := filepath.Join(t.TempDir(), "parallel.zip")
+	if err := save.Download(ctx, client, runnerRepo+"/releases/download/v0.3.1/Github-Accelarator-v0.3.1-windows-amd64.zip", out, 4, io.Discard); err != nil {
+		t.Fatal("GUI transfer path failed")
+	}
+	segmented, err := os.ReadFile(out)
+	if err != nil || !bytes.Equal(segmented, data) {
+		t.Fatal("GUI transfer path content mismatch")
+	}
+	t.Log("PASS parallel desktop backend while loopback mappings active")
 }
 
 func TestRunnerAdaptive(t *testing.T) {
