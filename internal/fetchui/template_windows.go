@@ -3,45 +3,68 @@ package fetchui
 import "unicode/utf16"
 
 const (
-	startID  = 1 // IDOK
-	stopID   = 2 // IDCANCEL
-	linkID   = 101
-	pathID   = 102
-	statusID = 103
+	startID   = 1 // IDOK
+	stopID    = 2 // IDCANCEL
+	linkID    = 101
+	pathID    = 102
+	statusID  = 103
+	readID    = 104
+	summaryID = 105
+	assetID   = 106
+
+	emptyPath = "下载前选择保存位置。同名文件不会被覆盖，选择原路径可续传。"
+	sample    = "例如 https://github.com/owner/repo\r\n支持 /releases、/releases/latest 和 /releases/tag/版本号。"
+	guide     = "仓库链接请点「读取仓库」。已知公开 Release 附件直链可直接下载。"
 )
 
 // A standard Win32 DLGTEMPLATE uses font-relative dialog units, native tab
 // navigation, and DWORD-aligned controls. No browser or shell is involved.
-func template() []uint16 {
+func template() []uint16 { return dialogLayout(false) }
+
+func dialogLayout(compact bool) []uint16 {
 	const (
 		button   = 0x80
 		edit     = 0x81
 		label    = 0x82
+		combo    = 0x85
 		noPrefix = 0x80 // SS_NOPREFIX
 		tab      = 0x10000
 	)
+	// On short screens keep every action accessible and scroll the preview.
+	font, bottom := uint16(10), uint16(155)
+	if compact {
+		font, bottom = 9, 113
+	}
 	// WS_POPUP | WS_CAPTION | WS_SYSMENU, centered with a dialog font.
-	buf := []uint16{0x08c0, 0x80c8, 0, 0, 8, 0, 0, 344, 161, 0, 0}
+	buf := []uint16{0x08c0, 0x80c8, 0, 0, 0, 0, 0, 406, bottom + 111, 0, 0}
 	text := func(s string) { buf = append(buf, utf16.Encode([]rune(s))...); buf = append(buf, 0) }
-	text("Github-Accelarator · 下载 Release 附件")
-	buf = append(buf, 10)
+	text("Github-Accelarator · 仓库与下载")
+	buf = append(buf, font)
 	text("Microsoft YaHei UI")
 	item := func(id, class, x, y, w, h uint16, style uint32, title string) {
 		if len(buf)%2 != 0 {
 			buf = append(buf, 0)
 		}
+		buf[4]++
 		style |= 0x50000000 // WS_VISIBLE | WS_CHILD
 		buf = append(buf, uint16(style), uint16(style>>16), 0, 0, x, y, w, h, id, 0xffff, class)
 		text(title)
 		buf = append(buf, 0)
 	}
-	item(10, label, 12, 10, 318, 12, noPrefix, "粘贴公开 GitHub Release 附件的 HTTPS 下载直链")
-	item(linkID, edit, 12, 25, 320, 17, tab|0x00800080, "") // border, auto-scroll
-	item(11, label, 12, 48, 320, 11, noPrefix, "例如 https://github.com/owner/repo/releases/download/v1/file.zip")
-	item(pathID, label, 12, 70, 320, 13, noPrefix|0x8000, "保存位置将在开始下载时选择。") // SS_PATHELLIPSIS
-	item(statusID, label, 12, 88, 320, 32, noPrefix, "最多使用 4 路连接。主站超时会尝试 GitHub API。\r\n已有文件不会被覆盖。选择原保存位置和文件名可续传。")
-	item(12, label, 12, 128, 320, 1, 0x10, "") // SS_ETCHEDHORZ
-	item(startID, button, 144, 135, 112, 18, tab|1, "选择位置并下载…")
-	item(stopID, button, 262, 135, 70, 18, tab, "关闭")
+	item(10, label, 12, 9, 382, 12, noPrefix, "公开仓库、Release 页面或附件直链")
+	item(linkID, edit, 12, 23, 306, 17, tab|0x00800080, "") // border, auto-scroll
+	item(readID, button, 324, 22, 70, 19, tab, "读取仓库")
+	item(11, label, 12, 46, 382, 12, noPrefix, "README 与发布说明  ·  GitHub API 只读预览")
+	// A plain, read-only, multiline EDIT with a vertical scrollbar and word
+	// wrap. Never load a browser engine or treat Markdown as active content.
+	item(summaryID, edit, 12, 60, 382, bottom-60, tab|0x00a00844, sample)
+	item(12, label, 12, bottom+8, 69, 13, noPrefix, "Release 附件")
+	item(assetID, combo, 82, bottom+6, 312, 95, tab|0x00200003, "")         // CBS_DROPDOWNLIST, WS_VSCROLL
+	item(pathID, label, 12, bottom+29, 382, 13, noPrefix|0x8000, emptyPath) // SS_PATHELLIPSIS
+	item(statusID, label, 12, bottom+46, 382, 26, noPrefix, guide)
+	item(13, label, 12, bottom+76, 382, 1, 0x10, "") // SS_ETCHEDHORZ
+	item(14, label, 12, bottom+86, 182, 13, noPrefix, "最多 4 路下载，保存后不会自动打开。")
+	item(startID, button, 206, bottom+83, 112, 19, tab|1, "选择位置并下载…")
+	item(stopID, button, 324, bottom+83, 70, 19, tab, "关闭")
 	return buf
 }

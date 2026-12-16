@@ -39,9 +39,14 @@ func Ticket(ctx context.Context, ip netip.Addr) (Asset, error) { return obtain(c
 func APITicket(ctx context.Context, ip netip.Addr) (Asset, error) { return obtain(ctx, api, ip) }
 
 func obtain(ctx context.Context, host string, ip netip.Addr) (Asset, error) {
-	ctx, cancel := context.WithTimeout(ctx, maxTime)
+	open, limit := transport, maxTime
+	if host == web {
+		// Avoid cutting a retried connection off just after its TCP handshake.
+		open, limit = adaptiveTransport, webTCPWait+webTLSWait+webHeadWait
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	tr, err := transport(ctx, host, ip)
+	tr, err := open(ctx, host, ip)
 	if err != nil {
 		return Asset{}, err
 	}

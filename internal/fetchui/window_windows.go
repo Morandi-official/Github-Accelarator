@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -21,6 +20,8 @@ var (
 )
 
 type transfer struct {
+	source   string          // Nonempty only for a repository lookup.
+	listing  release.Listing // Read on the UI thread only after receiving done.
 	cancel   context.CancelFunc
 	done     chan error
 	report   progress
@@ -28,6 +29,9 @@ type transfer struct {
 }
 
 type dialog struct {
+	lookup            func(context.Context, string) (release.Listing, error)
+	source            string
+	assets            []release.Attachment
 	ctx               context.Context
 	user, common      *syscall.LazyDLL
 	hwnd              uintptr
@@ -51,7 +55,7 @@ func Show(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	v := &dialog{ctx: ctx}
+	v := &dialog{ctx: ctx, lookup: readRepository}
 	if !active.CompareAndSwap(nil, v) {
 		return errors.New("下载窗口已打开")
 	}
@@ -85,7 +89,15 @@ func Show(ctx context.Context) error {
 	}
 
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
-	layout := template()
+	var work [4]int32
+	dpi := uintptr(96)
+	if proc := v.user.NewProc("GetDpiForSystem"); proc.Find() == nil {
+		if n, _, _ := proc.Call(); n != 0 {
+			dpi = n
+		}
+	}
+	v.user.NewProc("SystemParametersInfoW").Call(0x30, 0, uintptr(unsafe.Pointer(&work[0])), 0) // SPI_GETWORKAREA
+	layout := dialogLayout(uintptr(work[3]-work[1])*96 < 680*dpi || uintptr(work[2]-work[0])*96 < 850*dpi)
 	value, _, err := v.user.NewProc("DialogBoxIndirectParamW").Call(instance, uintptr(unsafe.Pointer(&layout[0])), 0, syscall.NewCallback(dialogProc), 0)
 	// On abnormal teardown still allow the worker to save its checkpoint.
 	if v.job != nil {
@@ -123,13 +135,12 @@ func (v *dialog) start() {
 	if v.choosing || v.job != nil || v.ctx.Err() != nil {
 		return
 	}
-	var raw [4098]uint16
-	n, _, _ := v.user.NewProc("GetDlgItemTextW").Call(v.hwnd, linkID, uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)))
-	if n > 4096 {
-		v.status("链接过长，请粘贴不含参数的公开 Release 附件直链。")
+	input := v.link()
+	link := v.selected(input)
+	if link == "" && release.ValidRepository(input) {
+		v.status("请先读取仓库并选择一个公开的 Release 附件。")
 		return
 	}
-	link := strings.TrimSpace(syscall.UTF16ToString(raw[:]))
 	name, err := release.Public(link)
 	if err != nil {
 		v.status(err.Error())
@@ -148,16 +159,24 @@ func (v *dialog) start() {
 	}
 	v.text(pathID, path)
 	v.status("正在连接 GitHub，检查附件和本地断点…")
-	v.enable(linkID, false)
-	v.enable(startID, false)
-	v.text(stopID, "取消下载")
-	v.user.NewProc("SetFocus").Call(v.item(stopID))
-	ctx, cancel := context.WithCancel(v.ctx)
-	job := &transfer{cancel: cancel, done: make(chan error, 1)}
-	v.job = job
+	ctx, job := v.begin("")
 	go func() {
 		job.done <- download(ctx, link, path, &job.report)
 	}()
+}
+
+func (v *dialog) begin(source string) (context.Context, *transfer) {
+	ctx, cancel := context.WithCancel(v.ctx)
+	job := &transfer{cancel: cancel, done: make(chan error, 1), source: source}
+	v.job = job
+	v.controls()
+	if source != "" {
+		v.text(stopID, "取消读取")
+	} else {
+		v.text(stopID, "取消下载")
+	}
+	v.user.NewProc("SetFocus").Call(v.item(stopID))
+	return ctx, job
 }
 
 func (v *dialog) stop(closeWindow bool) {
@@ -172,7 +191,11 @@ func (v *dialog) stop(closeWindow bool) {
 	v.job.stopping = true
 	v.job.cancel()
 	v.enable(stopID, false)
-	v.status("正在停止下载，等待保存可用的断点…")
+	if v.job.source != "" {
+		v.status("正在取消读取…")
+	} else {
+		v.status("正在停止下载，等待保存可用的断点…")
+	}
 }
 
 func (v *dialog) tick() {
@@ -184,19 +207,26 @@ func (v *dialog) tick() {
 	}
 	select {
 	case err := <-v.job.done:
-		line := v.job.report.text()
+		job := v.job
 		v.job.cancel()
 		v.job = nil
 		if v.closing {
 			v.stop(true)
 			return
 		}
-		v.status(result(err, line))
-		v.enable(linkID, true)
-		v.enable(startID, true)
+		if job.source != "" {
+			v.showListing(job, err)
+		} else {
+			v.status(result(err, job.report.text()))
+		}
+		v.controls()
 		v.enable(stopID, true)
 		v.text(stopID, "关闭")
-		v.user.NewProc("SetFocus").Call(v.item(linkID))
+		focus := uintptr(linkID)
+		if job.source != "" && len(v.assets) > 0 {
+			focus = assetID
+		}
+		v.user.NewProc("SetFocus").Call(v.item(focus))
 	default:
 		if s := v.job.report.text(); s != "" && !v.job.stopping {
 			v.status(s)
@@ -215,12 +245,20 @@ func dialogProc(hwnd, msg, wp, lp uintptr) uintptr {
 		// Keep one extra code unit to detect oversized links instead of
 		// silently turning a pasted URL into a different accepted URL.
 		v.user.NewProc("SendDlgItemMessageW").Call(hwnd, linkID, 0x00c5, 4097, 0)
+		v.user.NewProc("SendDlgItemMessageW").Call(hwnd, summaryID, 0x00c5, 64<<10, 0)
+		v.controls()
 		if id, _, _ := v.user.NewProc("SetTimer").Call(hwnd, 1, 150, 0); id == 0 {
 			v.err = errors.New("无法初始化下载进度")
 			v.stop(true)
 		}
 	case 0x0111: // WM_COMMAND
 		switch wp {
+		case linkID | (0x0300 << 16): // EN_CHANGE
+			v.edited()
+		case assetID | (1 << 16): // CBN_SELCHANGE
+			v.selectAsset()
+		case readID:
+			v.read()
 		case startID:
 			v.start()
 		case stopID:

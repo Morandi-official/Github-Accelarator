@@ -85,7 +85,7 @@ func TestPoolThirdAttemptTimingAndFailureReports(t *testing.T) {
 
 func TestPoolPerPeerDeadlines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const host = "github.com"
+		const host = "api.github.com"
 		out, events := make(attempts, 2), make(reports, 3)
 		s := &Server{pick: func(string) []netip.Addr { return verified }, report: events.record}
 		dial := func(ctx context.Context, network, target string) (net.Conn, error) {
@@ -112,4 +112,85 @@ func TestPoolPerPeerDeadlines(t *testing.T) {
 			t.Fatal("server hello limit", elapsed)
 		}
 	})
+}
+
+// A route that needs a TCP retransmission can miss both the standard
+// two-second cutoff and the former nine-second handshake budget.
+func TestPoolGitHubSlowDialAndServerHello(t *testing.T) {
+	for _, mode := range []string{"delayed response", "silent server", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const host = "github.com"
+				out, events := make(attempts, 1), make(reports, 3)
+				s := &Server{pick: func(string) []netip.Addr { return verified }, report: events.record}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				start := time.Now()
+				peers := candidates(verified)
+				dial := func(ctx context.Context, network, target string) (net.Conn, error) {
+					if target != netip.AddrPortFrom(peers[2], 443).String() {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					if time.Since(start) != 350*time.Millisecond {
+						t.Error("incorrect third launch time")
+					}
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(7 * time.Second):
+						return out.dial(ctx, network, target)
+					}
+				}
+				hello := []byte("test hello")
+				final := make(chan response, 1)
+				go func() { final <- s.race(ctx, host, peers, hello, dial) }()
+				time.Sleep(7 * time.Second)
+				a := out.receive(t, hello)
+				a.remote.SetDeadline(time.Time{})
+				if mode == "shutdown" {
+					cancel()
+					if v := <-final; v.conn != nil || len(events) != 0 || time.Since(start) != 7350*time.Millisecond {
+						t.Fatal("shutdown did not promptly cancel both active dials and the pending handshake")
+					}
+					wantClosed(t, a.remote)
+					return
+				}
+				// The initial pair should both fail at the eight-second TCP limit.
+				seen := map[netip.Addr]bool{}
+				for range 2 {
+					e := <-events
+					if e.ok || e.host != host || e.elapsed != 8*time.Second {
+						t.Fatal("unexpected TCP result", e)
+					}
+					seen[e.ip] = true
+				}
+				if !seen[peers[0]] || !seen[peers[1]] {
+					t.Fatal("wrong initial pair", seen)
+				}
+				if mode == "silent server" {
+					if v := <-final; v.conn != nil {
+						t.Fatal("silent peer won")
+					}
+					wantClosed(t, a.remote)
+					if elapsed := events.check(t, host, peers[2], false); elapsed != 12*time.Second {
+						t.Fatal("expected 7s TCP plus 5s ServerHello limit", elapsed)
+					}
+					return
+				}
+				time.Sleep(4 * time.Second)
+				if _, err := a.remote.Write([]byte{22, 3, 3, 0, 4, 2}); err != nil {
+					t.Fatal(err)
+				}
+				v := <-final
+				if v.conn == nil {
+					t.Fatal("late GitHub reply was discarded")
+				}
+				v.conn.Close()
+				if elapsed := events.check(t, host, peers[2], true); elapsed != 11650*time.Millisecond {
+					t.Fatal("incorrect winning duration", elapsed)
+				}
+			})
+		})
+	}
 }

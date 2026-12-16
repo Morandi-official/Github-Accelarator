@@ -39,6 +39,7 @@ type peer struct {
 	pulse, body                                         pinprobe.Sample
 	ok, bad, misses                                     int
 	tlsBusy, bodyBusy, official                         bool
+	longWeb, alternate                                  bool
 }
 
 func (p *peer) approved(now time.Time) bool {

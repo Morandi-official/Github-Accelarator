@@ -175,12 +175,18 @@ func (c *cycle) view(now time.Time) pinview.State {
 		v.Title = "仓库正文和页面资源、附件均已验证"
 		v.Problem = c.unavailable
 	}
+	if !ok[web] && !slices.Contains(c.skipped, web) {
+		if title, detail := c.webNotice(now); title != "" {
+			v.Title, v.Detail, v.Problem = title, detail, true
+		}
+	}
 	v.Diagnostic = c.report(v, now)
 	return v
 }
 func (c *cycle) report(v pinview.State, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Github-Accelarator · %s\r\n%s\r\n%s\r\n%s\r\nIPv6=%t · 临时 Edge 不代表日常窗口\r\n", v.Route, v.Title, v.Detail, c.cfg.policy, c.v6)
+	fmt.Fprint(&b, c.webStats.summary(), "\r\n")
 	for _, h := range c.names {
 		g := c.groups[h]
 		addr := "无映射"
@@ -196,6 +202,16 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 		b.WriteString("\r\n")
 		for _, p := range g.peers {
 			state := "未通过"
+			if p.ok+p.bad == 0 {
+				state = "尚未测试"
+			}
+			if p.tlsBusy {
+				if h == web && p.longWeb {
+					state = "延时复测中"
+				} else {
+					state = "握手中"
+				}
+			}
 			if p.healthy(now) {
 				state = "已验 TLS"
 			} else if p.blocked.After(now) {

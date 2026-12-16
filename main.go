@@ -33,7 +33,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.6.0"
+var version = "0.6.1"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
@@ -103,7 +103,7 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "download-window":
 		if len(args) != 0 {
-			return errors.New("请从优选窗口点击下载附件")
+			return errors.New("请从优选窗口点击「仓库与下载」")
 		}
 		return fetchui.Show(ctx)
 	case "pin-edge":

@@ -22,12 +22,10 @@ import (
 )
 
 const (
-	address          = hostfile.RelayIP + ":443"
-	maxPeers         = 3
-	maxSessions      = 64
-	dialLimit        = 2 * time.Second
-	serverHelloLimit = 3 * time.Second
-	thirdDelay       = 350 * time.Millisecond
+	address     = hostfile.RelayIP + ":443"
+	maxPeers    = 3
+	maxSessions = 64
+	thirdDelay  = 350 * time.Millisecond
 )
 
 type dialFunc func(context.Context, string, string) (net.Conn, error)
@@ -55,7 +53,9 @@ func Start(ctx context.Context, ips []netip.Addr) (*Server, error) {
 // report records failed attempts and the one winning ServerHello. Races
 // cancelled by that winner or by shutdown do not penalize losing peers.
 func StartPool(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool)) (*Server, error) {
-	d := &net.Dialer{Timeout: dialLimit}
+	// Each dial has a deadline selected for the requested SNI below.
+	// A fixed socket timeout here would cap the longer github.com retry.
+	d := &net.Dialer{}
 	return startPool(ctx, pick, report, listen, d.DialContext)
 }
 
@@ -246,8 +246,26 @@ type outcome struct {
 	elapsed time.Duration
 }
 
+type handshakeLimits struct {
+	tcp, serverHello, total time.Duration
+}
+
+func (s *Server) limits(host string) handshakeLimits {
+	if s.pick == nil {
+		// The original fixed-address mode has its own dialer timeout.
+		return handshakeLimits{total: 9 * time.Second}
+	}
+	if host == "github.com" {
+		// Allow a delayed TCP retransmission on the web and Git route.
+		// The total also accommodates the staggered third connection.
+		return handshakeLimits{tcp: 8 * time.Second, serverHello: 5 * time.Second, total: 14 * time.Second}
+	}
+	return handshakeLimits{tcp: 2 * time.Second, serverHello: 3 * time.Second, total: 9 * time.Second}
+}
+
 func (s *Server) race(parent context.Context, host string, peers []netip.Addr, hello []byte, dial dialFunc) response {
-	ctx, cancel := context.WithTimeout(parent, 9*time.Second)
+	limits := s.limits(host)
+	ctx, cancel := context.WithTimeout(parent, limits.total)
 	defer cancel()
 	done := make(chan outcome, len(peers))
 	active := 0
@@ -256,7 +274,7 @@ func (s *Server) race(parent context.Context, host string, peers []netip.Addr, h
 		go func() {
 			start := time.Now()
 			target := netip.AddrPortFrom(ip, 443).String()
-			v := try(ctx, target, hello, dial, s.pick != nil)
+			v := try(ctx, target, hello, dial, limits)
 			done <- outcome{v, ip, time.Since(start)}
 		}()
 	}
@@ -310,11 +328,11 @@ func (s *Server) race(parent context.Context, host string, peers []netip.Addr, h
 	return winner
 }
 
-func try(ctx context.Context, peer string, hello []byte, dial dialFunc, adaptive bool) response {
+func try(ctx context.Context, peer string, hello []byte, dial dialFunc, limits handshakeLimits) response {
 	dialCtx := ctx
-	if adaptive {
+	if limits.tcp > 0 {
 		var cancel context.CancelFunc
-		dialCtx, cancel = context.WithTimeout(ctx, dialLimit)
+		dialCtx, cancel = context.WithTimeout(ctx, limits.tcp)
 		defer cancel()
 	}
 	conn, err := dial(dialCtx, "tcp", peer)
@@ -324,8 +342,8 @@ func try(ctx context.Context, peer string, hello []byte, dial dialFunc, adaptive
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	deadline, _ := ctx.Deadline()
-	if adaptive {
-		if limit := time.Now().Add(serverHelloLimit); limit.Before(deadline) {
+	if limits.serverHello > 0 {
+		if limit := time.Now().Add(limits.serverHello); limit.Before(deadline) {
 			deadline = limit
 		}
 	}
