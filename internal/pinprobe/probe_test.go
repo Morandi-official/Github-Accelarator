@@ -260,6 +260,15 @@ func TestHTTPSNameAndChain(t *testing.T) {
 			if test != "trusted" && (err == nil || err.Error() != "TLS 证书验证失败") {
 				t.Error("bad certificate accepted", err)
 			}
+			tr.CloseIdleConnections()
+			s := measure(ctx, tr, host, Asset{}, "")
+			if test != "trusted" {
+				if s.Status != "证书失败" || s.Bytes != 0 {
+					t.Error(s)
+				}
+			} else if s.Status != "" || s.TCP <= 0 || s.TLS <= 0 || s.TTFB < s.TCP+s.TLS || s.TTFB > s.Elapsed || s.Bytes == 0 {
+				t.Error(s)
+			}
 		})
 	}
 }

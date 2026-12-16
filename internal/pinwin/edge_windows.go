@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,49 +18,79 @@ import (
 // process. Its UAC child receives only an event namespace. Launching pin
 // with an existing elevated token keeps pinning available without Edge.
 func Desktop(ctx context.Context, nonce string, probe func(context.Context) string, directOnly bool) (bool, func(context.Context) string, error) {
+	restarted, check, _, err := DesktopDownloads(ctx, nonce, probe, directOnly, nil)
+	return restarted, check, err
+}
+
+// DesktopDownloads also lets the UAC child request a fixed download window.
+// The ordinary desktop process runs download, which may wait for that window
+// to close. No URL, file name, command or other data crosses this boundary.
+func DesktopDownloads(ctx context.Context, nonce string, probe func(context.Context) string, directOnly bool, download func()) (bool, func(context.Context) string, func(), error) {
 	if err := ctx.Err(); err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	admin, err := elevated()
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	if admin {
-		if err := checkDesktopUser(); err != nil || nonce == "" {
-			return false, nil, err
+		if err := checkDesktopUser(); err != nil {
+			return false, nil, nil, err
 		}
-		events, err := edgeSession(nonce, false)
-		if err != nil {
-			return false, nil, err
-		}
-		events.close()
-		client := &edgeClient{nonce: nonce, gate: make(chan struct{}, 1)}
-		return false, client.check, nil
+		check, requestDownload, err := desktopClient(nonce, probe != nil, download != nil)
+		return false, check, requestDownload, err
 	}
 	// A private invocation must never prompt for elevation itself.
 	if nonce != "" {
-		return false, nil, errors.New("请直接双击 ga.exe 启动优选")
+		return false, nil, nil, errors.New("请直接双击 ga.exe 启动优选")
 	}
-	if probe == nil || !mediumToken() {
+	if (probe == nil && download == nil) || !mediumToken() {
 		restarted, err := Elevate("pin")
-		return restarted, nil, err
+		return restarted, nil, nil, err
 	}
 	nonce, err = newNonce()
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	events, err := edgeSession(nonce, true)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	defer events.close()
 	child, err := runAs("pin", nonce, directOnly)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	defer syscall.CloseHandle(child)
-	serveEdge(ctx, child, events, probe)
-	return true, nil, nil
+	serveDesktop(ctx, child, events, probe, download)
+	return true, nil, nil, nil
+}
+
+// A direct elevated launch has no ordinary parent and no desktop actions.
+// This side only gets event clients, never the local action implementations.
+func desktopClient(nonce string, edge, downloads bool) (check func(context.Context) string, requestDownload func(), err error) {
+	if nonce == "" {
+		return nil, nil, nil
+	}
+	events, err := edgeSession(nonce, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	events.close()
+	if edge {
+		client := &edgeClient{nonce: nonce, gate: make(chan struct{}, 1)}
+		check = client.check
+	}
+	if downloads {
+		requestDownload = func() {
+			e, err := edgeSession(nonce, false)
+			if err == nil {
+				defer e.close()
+				signal(e[downloadRequest])
+			}
+		}
+	}
+	return check, requestDownload, nil
 }
 
 // Require an ordinary desktop token as well as TokenElevation == 0.
@@ -100,10 +131,11 @@ func validNonce(nonce string) bool {
 	return true
 }
 
-// One auto-reset request, two manual flags and one auto-reset event per
+// Two auto-reset requests, two manual flags and one auto-reset event per
 // possible result. There is no IPC payload or shared writable memory.
 const (
 	request = iota
+	downloadRequest
 	abort
 	closing
 	reply
@@ -148,7 +180,7 @@ func edgeSession(nonce string, create bool) (edgeEvents, error) {
 			}
 		} else {
 			rights := uintptr(syscall.SYNCHRONIZE)
-			if i == request || i == abort {
+			if i == request || i == downloadRequest || i == abort {
 				rights = 2 // EVENT_MODIFY_STATE
 			}
 			h, _, _ = kernel.NewProc("OpenEventW").Call(rights, 0, uintptr(unsafe.Pointer(name)))
@@ -237,6 +269,33 @@ func (c *edgeClient) receive(ctx context.Context, e edgeEvents) string {
 		}
 	}
 	return unavailable
+}
+
+// The download listener remains responsive during a long browser probe.
+// Join the listener before releasing handles, but never wait for a download
+// window to close. Its callback owns no IPC handles.
+func serveDesktop(ctx context.Context, child syscall.Handle, e edgeEvents, probe func(context.Context) string, download func()) {
+	if download != nil {
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			var busy atomic.Bool
+			wait := []syscall.Handle{child, e[closing], e[downloadRequest]}
+			for waitAny(wait, syscall.INFINITE) == 2 && ctx.Err() == nil {
+				if busy.CompareAndSwap(false, true) {
+					go func() {
+						defer busy.Store(false)
+						download()
+					}()
+				}
+			}
+		}()
+		defer func() { <-stopped }()
+	}
+	if probe == nil {
+		probe = func(context.Context) string { return unavailable }
+	}
+	serveEdge(ctx, child, e, probe)
 }
 
 // The parent owns every event and the UAC child's real process handle.

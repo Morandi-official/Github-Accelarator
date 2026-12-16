@@ -6,10 +6,15 @@ package pinview
 type State struct {
 	Title, Detail         string
 	Paused, Busy, Problem bool
-	Relay                 bool // The switch button can return to public addressing.
-	CanEdge               bool // The controller can start an isolated Edge check.
-	CanSwitch             bool // A replacement for github.com is available, even during checks.
-	CanRetry              bool // Retry github.com alone when no mapping is active.
+	Adaptive              bool   // Show the per-connection selection and speed columns.
+	Route                 string // Current network / FlClash state.
+	Diagnostic            string // Plain-text report, already redacted by the controller.
+	Download              bool   // Offer the controller's release download action.
+	CanKeep               bool   // Offer explicit retention of tested public IPs on exit.
+	Relay                 bool   // The switch button can return to public addressing.
+	CanEdge               bool   // The controller can start an isolated Edge check.
+	CanSwitch             bool   // A replacement for github.com is available, even during checks.
+	CanRetry              bool   // Retry github.com alone when no mapping is active.
 	Rows                  []Row
 }
 

@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -19,24 +20,33 @@ func TestNativeWindow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	states := make(chan State, 1)
-	actions := make(chan string, 8)
+	actions := make(chan string, 16)
 	fixture := State{
-		Title:    "主站等待重试 · 已锁定 6 / 7",
-		Detail:   "界面示例 · 以下均为模拟数据。可点「重试主站」单独检测 github.com。",
-		Problem:  true,
-		CanRetry: true,
+		Title:      "仓库与附件可用 · 7 个常用域名已接力",
+		Detail:     "界面示例 · 以下均为模拟数据。已为 30 个 GitHub 域名按连接优选，头像传输较慢。",
+		Adaptive:   true,
+		Route:      "校园网直连  /  FlClash 未启用",
+		Diagnostic: "模拟诊断\ngithub.com 192.0.2.34",
+		Download:   true,
+		CanKeep:    true,
+		Relay:      true,
+		CanEdge:    true,
+		CanSwitch:  true,
 		Rows: []Row{
-			{"github.com", "", "请求超时", "", ""},
-			{"api.github.com", "192.0.2.114", "已锁定", "514 ms", ""},
-			{"raw.githubusercontent.com", "2001:db8:100::154", "已锁定", "218 ms", "674 KiB/s"},
-			{"release-assets.githubusercontent.com", "198.51.100.42", "已锁定", "256 ms", "1.2 MiB/s"},
-			{"github.githubassets.com", "203.0.113.26", "已锁定", "271 ms", ""},
-			{"codeload.github.com", "192.0.2.203", "已锁定", "619 ms", ""},
-			{"avatars.githubusercontent.com", "2001:db8:100::133", "已锁定", "308 ms", ""},
+			{"github.com", "192.0.2.34 +2", "接力中", "356 ms", "820 KiB/s"},
+			{"api.github.com", "192.0.2.114 +1", "已验证", "514 ms", "321 KiB/s"},
+			{"raw.githubusercontent.com", "2001:db8:100::154 +3", "接力中", "218 ms", "674 KiB/s"},
+			{"release-assets.githubusercontent.com", "198.51.100.42 +2", "接力中", "256 ms", "1.2 MiB/s"},
+			{"github.githubassets.com", "203.0.113.26 +2", "已验证", "271 ms", "719 KiB/s"},
+			{"codeload.github.com", "192.0.2.203 +1", "已验证", "619 ms", "525 KiB/s"},
+			{"avatars.githubusercontent.com", "2001:db8:100::133", "传输慢", "308 ms", "25 KiB/s"},
 		},
 	}
 	states <- fixture
-	v := &window{ctx: ctx, version: "0.5.1", states: states, actions: actions}
+	copied := ""
+	v := &window{ctx: ctx, version: "0.6.0", states: states, actions: actions,
+		copyReport: func(hwnd uintptr, text string) bool { copied = text; return hwnd != 0 && text == fixture.Diagnostic },
+	}
 	err := v.run(func(v *window) error {
 		label := func(i int) string {
 			var buf [32]uint16
@@ -47,12 +57,12 @@ func TestNativeWindow(t *testing.T) {
 			ok, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[i])
 			return ok != 0
 		}
-		for n, want := range []string{"重新优选", "复测 Edge", "重试主站", "暂停并恢复", "恢复并退出"} {
+		for n, want := range []string{"重新优选", "复测 Edge", "退回直连", "暂停并恢复", "退出选项", "复制诊断", "下载附件"} {
 			b := v.buttons[n]
 			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
 				return errors.New("missing control")
 			}
-			if label(n) != want || enabled(n) != (n != buttonEdge) {
+			if label(n) != want || !enabled(n) {
 				return errors.New("button not ready: " + want)
 			}
 		}
@@ -61,6 +71,46 @@ func TestNativeWindow(t *testing.T) {
 		}
 		click := func(i int) { send.Call(v.hwnd, wmCommand, uintptr(buttonBase+i), v.buttons[i]) } // BN_CLICKED
 		wake := func() { send.Call(v.hwnd, wmTimer, 1, 0) }
+		click(buttonDownload)
+		click(buttonDiagnostic)
+		if copied != fixture.Diagnostic || label(buttonDiagnostic) != "已复制" {
+			return errors.New("native copy action did not report success")
+		}
+		v.copyUntil = time.Now().Add(-time.Second)
+		wake()
+		if label(buttonDiagnostic) != "复制诊断" {
+			return errors.New("copy feedback did not expire")
+		}
+		v.copyReport = func(uintptr, string) bool { return false }
+		click(buttonDiagnostic)
+		if label(buttonDiagnostic) != "复制失败" {
+			return errors.New("copy failure was not reported")
+		}
+
+		v.exitChoice = func(uintptr) uintptr { return 2 } // IDCANCEL
+		click(buttonExit)
+		if v.destroyed || len(actions) != 1 {
+			return errors.New("cancelled exit changed state")
+		}
+		v.exitChoice = func(uintptr) uintptr { return exitKeep }
+		click(buttonExit)
+		if v.destroyed || len(actions) != 2 {
+			return errors.New("keep must wait for controller confirmation")
+		}
+		v.exitChoice = func(uintptr) uintptr {
+			states <- State{CanRetry: true}
+			wake() // Selection was invalidated while the dialog was open.
+			return exitKeep
+		}
+		click(buttonExit)
+		if v.destroyed || len(actions) != 2 {
+			return errors.New("stale keep action was accepted")
+		}
+		if label(buttonExit) != "恢复并退出" || label(buttonSwitch) != "重试主站" || !enabled(buttonSwitch) || enabled(buttonDownload) || enabled(buttonDiagnostic) {
+			return errors.New("optional actions not reset")
+		}
+		click(buttonDownload)
+		click(buttonDiagnostic)
 		click(buttonSwitch)
 		states <- State{CanEdge: true, CanSwitch: true}
 		wake()
@@ -114,7 +164,7 @@ func TestNativeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(actions)
-	for _, want := range []string{"retry", "switch", "refresh", "edge", "switch", "pause", "resume"} {
+	for _, want := range []string{"download", "keep", "retry", "switch", "refresh", "edge", "switch", "pause", "resume"} {
 		if got := <-actions; got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
@@ -133,6 +183,9 @@ func TestVerificationStatus(t *testing.T) {
 		"等待重试": 0x865005, "请求超时": 0xa13a2a,
 		"解析不符": 0xa13a2a, "网页超时": 0xa13a2a, "验证失败": 0xa13a2a,
 		"暂无备用": 0x865005, "已暂停": muted,
+		"接力中": teal, "超时": 0xa13a2a, "未通过": 0xa13a2a,
+		"传输慢": 0x865005, "暂保留": 0x865005, "仅握手": 0x865005,
+		"检测中": 0x1a619a, "待测速": 0x1a619a, "切换中": 0x1a619a, "已跳过": muted,
 	} {
 		if fg, _ := statusColors(status); fg != want {
 			t.Errorf("unexpected color for %s: %06x", status, fg)
@@ -141,18 +194,65 @@ func TestVerificationStatus(t *testing.T) {
 }
 
 func TestFooterLayout(t *testing.T) {
-	for _, dpi := range []int{96, 120, 144, 192} {
-		v := &window{dpi: dpi}
-		for _, w := range []int{minWidth - 18, 799, 800, 928} {
-			g := v.layout(bounds(0, 0, v.px(w), v.px(minHeight-40)))
-			end := g.pad + v.px(17*12)
-			for i := range v.buttons {
-				r := g.button(i)
-				if int(r.left) <= end || int(r.right) > g.width-g.pad || int(r.bottom) > g.height || int(r.right-r.left) < v.px(84) {
-					t.Fatalf("button %d outside footer or overlapping at %d dpi, width %d", i, dpi, w)
+	for _, state := range []State{{}, {Download: true}, {Diagnostic: "ok"}, {Download: true, Diagnostic: "ok"}} {
+		for _, dpi := range []int{96, 120, 144, 192} {
+			v := &window{dpi: dpi, state: state}
+			for _, w := range []int{minWidth - 18, 799, 800, 928} {
+				for _, h := range []int{minHeight - 40, 542, 632} {
+					g := v.layout(bounds(0, 0, v.px(w), v.px(h)))
+					end := g.pad - 1
+					for _, i := range buttonOrder {
+						r := g.button(i)
+						if (i == buttonDiagnostic && state.Diagnostic == "") || (i == buttonDownload && !state.Download) {
+							if r != (rect{}) {
+								t.Fatalf("hidden button %d takes space", i)
+							}
+							continue
+						}
+						if int(r.left) <= end || int(r.right) > g.width-g.pad || int(r.bottom) > g.height || int(r.top) < g.height-g.footer+v.px(22) || int(r.right-r.left) < v.px(84) {
+							t.Fatalf("button %d outside footer or overlapping at %d dpi, width %d", i, dpi, w)
+						}
+						end = int(r.right)
+					}
+					if end != g.width-g.pad {
+						t.Fatal("toolbar does not fill width")
+					}
 				}
-				end = int(r.right)
 			}
+		}
+	}
+}
+
+func TestClipboardText(t *testing.T) {
+	data := clipboardText("诊断测试 🌐\nGitHub\r\nIP\r")
+	if len(data) == 0 || data[len(data)-1] != 0 || syscall.UTF16ToString(data) != "诊断测试 🌐\r\nGitHub\r\nIP\r\n" {
+		t.Fatal("diagnostics must use NUL-terminated UTF-16 with Windows newlines")
+	}
+	for _, bad := range []string{"", "abc\x00def", "\xff", strings.Repeat("x", (2<<20)+1)} {
+		if clipboardText(bad) != nil {
+			t.Fatal("unsafe clipboard data was accepted")
+		}
+	}
+}
+
+func TestExitRestore(t *testing.T) {
+	for _, closeWindow := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		states := make(chan State, 1)
+		states <- State{CanKeep: true}
+		asked := false
+		v := &window{ctx: ctx, states: states, exitChoice: func(uintptr) uintptr { asked = true; return exitRestore }}
+		err := v.run(func(v *window) error {
+			if closeWindow {
+				send.Call(v.hwnd, wmClose, 0, 0)
+			} else {
+				v.activate(buttonExit)
+			}
+			return nil
+		})
+		cancel()
+		if err != nil || !v.destroyed || asked == closeWindow {
+			t.Fatal("restore path unexpected", err, asked, closeWindow)
 		}
 	}
 }
@@ -193,12 +293,16 @@ func renderExample(v *window) error {
 	v.createFonts()
 	r := bounds(0, 0, width, height)
 	v.draw(mem, r)
+	layout := v.layout(r)
 	for i := range v.buttons {
+		if layout.button(i) == (rect{}) {
+			continue
+		}
 		var state uint32
 		if !v.enabled(i) {
 			state = 4 // ODS_DISABLED
 		}
-		v.drawButton(mem, v.layout(r).button(i), i, state)
+		v.drawButton(mem, layout.button(i), i, state)
 	}
 	gdi.NewProc("GdiFlush").Call()
 	src := unsafe.Slice(pixels, width*height*4)

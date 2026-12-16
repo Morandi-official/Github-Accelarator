@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -128,6 +129,58 @@ func TestWindowsRelayCleanupAfterEdit(t *testing.T) {
 	}
 	if string(readTestFile(t, path)) != string(original)+edit || !bytes.Equal(readTestFile(t, path+backupSuffix), original) {
 		t.Fatal("cleanup changed user entry or initial backup")
+	}
+}
+
+func TestWindowsExpandedRelaySwaps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	original := "127.0.0.1 localhost\r\n10.0.0.3 lab gist.github.com\r\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pins := make(map[string]netip.Addr)
+	for _, name := range AllHosts() {
+		pins[name] = netip.MustParseAddr(RelayIP)
+	}
+	skipped, err := applyAt(path, pins)
+	if err != nil || !slices.Equal(skipped, []string{"gist.github.com"}) {
+		t.Fatal(err, skipped)
+	}
+	local := readTestFile(t, path)
+	if verifyPublicAt(path) == nil {
+		t.Fatal("relay left on disk at exit")
+	}
+	if bytes.Count(local, []byte(RelayIP+"\t")) != len(pins)-1 {
+		t.Fatal("missing relay mappings")
+	}
+	// A new user alias must take precedence immediately, including when
+	// switching from the loopback relay to verified public addresses.
+	added := "10.0.0.7 other MEDIA.GITHUBUSERCONTENT.COM.\r\n"
+	if err := os.WriteFile(path, append(local, added...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name := range pins {
+		pins[name] = raw
+	}
+	skipped, err = applyAt(path, pins)
+	if err != nil || !slices.Equal(skipped, []string{"gist.github.com", "media.githubusercontent.com"}) {
+		t.Fatal(err, skipped)
+	}
+	direct := readTestFile(t, path)
+	if err := verifyPublicAt(path); err != nil {
+		t.Fatalf("rejected public selection: %v", err)
+	}
+	if bytes.Contains(direct, []byte(RelayIP)) || bytes.Count(direct, []byte(raw.String()+"\t")) != len(pins)-2 {
+		t.Fatal("stale loopback or incomplete direct mappings")
+	}
+	if _, err := applyAt(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if string(readTestFile(t, path)) != original+added || string(readTestFile(t, path+backupSuffix)) != original {
+		t.Fatal("unexpected restoration or backup")
+	}
+	if verifyPublicAt(path) == nil {
+		t.Fatal("accepted a missing public selection")
 	}
 }
 

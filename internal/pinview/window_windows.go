@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -39,8 +40,13 @@ const (
 	buttonSwitch
 	buttonPause
 	buttonExit
+	buttonDiagnostic
+	buttonDownload
 	buttonCount
 )
+
+// Keep existing control IDs stable. Tab order follows visual order.
+var buttonOrder = [buttonCount]int{buttonRefresh, buttonEdge, buttonSwitch, buttonDownload, buttonDiagnostic, buttonPause, buttonExit}
 
 type point struct{ x, y int32 }
 type rect struct{ left, top, right, bottom int32 }
@@ -100,17 +106,21 @@ var (
 )
 
 type window struct {
-	ctx        context.Context
-	version    string
-	states     <-chan State
-	actions    chan<- string
-	state      State
-	hwnd       uintptr
-	buttons    [buttonCount]uintptr
-	dpi        int
-	fonts      [fontCount]uintptr
-	destroyed  bool
-	onShutdown func()
+	ctx         context.Context
+	version     string
+	states      <-chan State
+	actions     chan<- string
+	state       State
+	hwnd        uintptr
+	buttons     [buttonCount]uintptr
+	dpi         int
+	fonts       [fontCount]uintptr
+	destroyed   bool
+	onShutdown  func()
+	copyReport  func(uintptr, string) bool
+	exitChoice  func(uintptr) uintptr
+	copyMessage string
+	copyUntil   time.Time
 }
 
 func wide(s string) *uint16 {
@@ -122,9 +132,9 @@ func wide(s string) *uint16 {
 }
 
 // Run owns the window and all its GDI resources on a single OS thread.
-// The controller owns both channels and restores the hosts entries on return.
+// The controller owns both channels and handles hosts cleanup on return.
 func Run(ctx context.Context, version string, states <-chan State, actions chan<- string, onShutdown func()) error {
-	view := &window{ctx: ctx, version: version, states: states, actions: actions, onShutdown: onShutdown}
+	view := &window{ctx: ctx, version: version, states: states, actions: actions, onShutdown: onShutdown, copyReport: copyDiagnostic, exitChoice: chooseExit}
 	return view.run(nil)
 }
 
@@ -185,7 +195,8 @@ func (v *window) run(driver func(*window) error) error {
 		}
 	}()
 	v.createFonts()
-	for i, label := range v.labels() {
+	for _, i := range buttonOrder {
+		label := v.labels()[i]
 		const style = 0x40000000 | 0x10000000 | 0x00010000 | 0x0000000b // child, visible, tab stop, owner-drawn button
 		control, _, err := create.Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide(label))),
 			style, 0, 0, 0, 0, hwnd, uintptr(buttonBase+i), instance, 0)
@@ -265,7 +276,15 @@ func (v *window) labels() [buttonCount]string {
 		pause = "继续优选"
 	}
 	change, _, _ := v.siteButton()
-	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, "恢复并退出"}
+	copyLabel := "复制诊断"
+	if v.copyMessage != "" {
+		copyLabel = v.copyMessage
+	}
+	exit := "恢复并退出"
+	if v.state.CanKeep {
+		exit = "退出选项"
+	}
+	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "下载附件"}
 }
 
 func (v *window) enabled(i int) bool {
@@ -277,10 +296,26 @@ func (v *window) enabled(i int) bool {
 	case buttonSwitch:
 		_, _, enabled := v.siteButton()
 		return enabled
+	case buttonDiagnostic:
+		return v.state.Diagnostic != ""
+	case buttonDownload:
+		return v.state.Download
 	case buttonPause, buttonExit:
 		return true
 	}
 	return false
+}
+
+const (
+	exitRestore = 6 // IDYES
+	exitKeep    = 7 // IDNO
+)
+
+func chooseExit(hwnd uintptr) uintptr {
+	const flags = 0x03 | 0x30 // MB_YESNOCANCEL | MB_ICONWARNING, defaults to Yes
+	const prompt = "退出时恢复原有的 hosts 设置吗？\r\n\r\n是   恢复原设置并退出（推荐）。\r\n否   保留已验证的公网 IP 并退出。\r\n取消   继续运行。\r\n\r\n保留的 IP 可能失效。退出后切网或开启 FlClash 时不会自动更新或撤销。"
+	choice, _, _ := user.NewProc("MessageBoxW").Call(hwnd, uintptr(unsafe.Pointer(wide(prompt))), uintptr(unsafe.Pointer(wide("Github-Accelarator · 退出选项"))), flags)
+	return choice
 }
 
 func (v *window) activate(i int) {
@@ -293,14 +328,40 @@ func (v *window) activate(i int) {
 		action = "edge"
 	case buttonSwitch:
 		_, action, _ = v.siteButton()
+	case buttonDiagnostic:
+		v.copyMessage = "复制失败"
+		if v.copyReport != nil && v.copyReport(v.hwnd, v.state.Diagnostic) {
+			v.copyMessage = "已复制"
+		}
+		v.copyUntil = time.Now().Add(2200 * time.Millisecond)
+		v.updateControls()
+		return
+	case buttonDownload:
+		action = "download"
 	case buttonPause:
 		action = "pause"
 		if v.state.Paused {
 			action = "resume"
 		}
 	case buttonExit:
-		send.Call(v.hwnd, wmClose, 0, 0)
-		return
+		choice := uintptr(exitRestore)
+		if v.state.CanKeep && v.exitChoice != nil {
+			choice = v.exitChoice(v.hwnd)
+		}
+		switch choice {
+		case exitRestore:
+			send.Call(v.hwnd, wmClose, 0, 0)
+			return
+		case exitKeep:
+			// MessageBoxW processes timers while open. Ignore stale requests if
+			// FlClash took over or a network change invalidated the selection.
+			if !v.state.CanKeep || v.destroyed || v.ctx.Err() != nil {
+				return
+			}
+			action = "keep" // The controller confirms the write before cancelling.
+		default:
+			return
+		}
 	}
 	select {
 	case v.actions <- action:
@@ -311,6 +372,10 @@ func (v *window) activate(i int) {
 // Drain bounded bursts so user input and Ctrl+C remain responsive during DNS
 // selection. A closed state channel can still display its last snapshot.
 func (v *window) consume() (changed bool) {
+	if v.copyMessage != "" && !time.Now().Before(v.copyUntil) {
+		v.copyMessage = ""
+		changed = true
+	}
 	for range 32 {
 		select {
 		case s, ok := <-v.states:
@@ -318,7 +383,11 @@ func (v *window) consume() (changed bool) {
 				v.states = nil
 				return changed
 			}
+			reflow := (s.Diagnostic == "") != (v.state.Diagnostic == "") || s.Download != v.state.Download
 			v.state = s
+			if reflow {
+				v.layoutButtons()
+			}
 			changed = true
 		default:
 			return changed
@@ -329,14 +398,14 @@ func (v *window) consume() (changed bool) {
 
 func (v *window) updateControls() {
 	enable := user.NewProc("EnableWindow")
-	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch} {
+	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch, buttonDiagnostic, buttonDownload} {
 		var enabled uintptr
 		if v.enabled(i) {
 			enabled = 1
 		}
 		enable.Call(v.buttons[i], enabled)
 	}
-	for _, i := range []int{buttonSwitch, buttonPause} {
+	for _, i := range []int{buttonSwitch, buttonPause, buttonDiagnostic, buttonExit} {
 		user.NewProc("SetWindowTextW").Call(v.buttons[i], uintptr(unsafe.Pointer(wide(v.labels()[i]))))
 	}
 	for _, b := range v.buttons {
@@ -354,12 +423,19 @@ func (v *window) layoutButtons() {
 	l := v.layout(r)
 	for i, b := range v.buttons {
 		area := l.button(i)
+		if area.right <= area.left {
+			user.NewProc("ShowWindow").Call(b, 0) // hidden until available
+			continue
+		}
 		user.NewProc("MoveWindow").Call(b, uintptr(area.left), uintptr(area.top), uintptr(area.right-area.left), uintptr(area.bottom-area.top), 1)
+		if i == buttonDiagnostic || i == buttonDownload {
+			user.NewProc("ShowWindow").Call(b, 8) // SW_SHOWNA
+		}
 	}
 }
 
-// For these Win32 messages lParam points to a system-owned structure that
-// remains live only for the duration of this callback.
+// Convert a non-Go pointer to a Win32 structure or locked HGLOBAL. The
+// caller keeps it valid only for the callback or the duration of the lock.
 func param[T any](lp uintptr) *T { return *(**T)(unsafe.Pointer(&lp)) }
 
 func windowProc(hwnd, id, wp, lp uintptr) uintptr {

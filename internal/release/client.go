@@ -21,6 +21,7 @@ import (
 
 const (
 	GitHub  = "github.com"
+	apiHost = "api.github.com"
 	assets  = "release-assets.githubusercontent.com"
 	MaxLink = 16 << 10
 )
@@ -72,17 +73,28 @@ func Public(link string) (name string, err error) {
 	return name, nil
 }
 
-func valid(link string) bool {
-	if _, err := Public(link); err == nil {
-		return true
-	}
+// ValidLink accepts a public Release attachment, never a signed CDN ticket.
+func ValidLink(link string) bool {
+	_, err := Public(link)
+	return err == nil
+}
+
+func validTicket(link string) bool {
 	u, ok := parseURL(link)
 	return ok && strings.EqualFold(u.Host, assets) && strings.HasPrefix(u.Path, "/github-production-release-asset/") && u.Query().Get("sig") != ""
 }
 
+func valid(link string) bool { return ValidLink(link) || validTicket(link) }
+
 // No token is ever sent to another origin, even via a Referer header. The
 // downloader sends GETs only, with no redirect back to a user-supplied URL.
-type restricted struct{ *http.Transport }
+type restricted struct{ http.RoundTripper }
+
+func (t restricted) CloseIdleConnections() {
+	if c, ok := t.RoundTripper.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
 
 func (t restricted) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != http.MethodGet || !valid(req.URL.String()) || req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
@@ -97,7 +109,10 @@ func (t restricted) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	clean.Header.Set("Accept-Encoding", "identity")
 	clean.Header.Set("User-Agent", "Github-Accelarator")
-	return t.Transport.RoundTrip(clean)
+	if strings.EqualFold(clean.URL.Host, GitHub) {
+		return t.download(clean)
+	}
+	return t.RoundTripper.RoundTrip(clean)
 }
 
 func Client(router *route.Manager) *http.Client {
@@ -110,7 +125,7 @@ func Client(router *route.Manager) *http.Client {
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			host = strings.ToLower(host)
-			if err != nil || port != "443" || (host != GitHub && host != assets) {
+			if err != nil || port != "443" || (host != GitHub && host != assets && host != apiHost) {
 				return nil, ErrLink
 			}
 			return route.DialHTTPS(route.WithBulk(ctx), host, router.Dial)

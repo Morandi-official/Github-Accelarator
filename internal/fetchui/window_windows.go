@@ -1,0 +1,239 @@
+package fetchui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"unsafe"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/pinwin"
+	"github.com/Morandi-official/Github-Accelarator/internal/release"
+)
+
+var (
+	kernel = syscall.NewLazyDLL("kernel32.dll") // KnownDLL
+	active atomic.Pointer[dialog]
+)
+
+type transfer struct {
+	cancel   context.CancelFunc
+	done     chan error
+	report   progress
+	stopping bool
+}
+
+type dialog struct {
+	ctx               context.Context
+	user, common      *syscall.LazyDLL
+	hwnd              uintptr
+	job               *transfer
+	choosing, closing bool
+	last              string
+	err               error
+}
+
+func wide(s string) *uint16 {
+	p, _ := syscall.UTF16PtrFromString(s)
+	return p
+}
+
+// Show accepts no path or URL from the privileged process. Only the user
+// operating this ordinary, non-elevated window supplies those values.
+func Show(ctx context.Context) error {
+	if !pinwin.Ordinary() {
+		return errors.New("请用普通用户权限启动下载窗口")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	v := &dialog{ctx: ctx}
+	if !active.CompareAndSwap(nil, v) {
+		return errors.New("下载窗口已打开")
+	}
+	defer active.Store(nil)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	var sys [syscall.MAX_PATH]uint16
+	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&sys[0])), uintptr(len(sys)))
+	if n == 0 || n >= uintptr(len(sys)) {
+		return errors.New("无法定位 Windows 系统目录")
+	}
+	dir := syscall.UTF16ToString(sys[:n])
+	v.user = syscall.NewLazyDLL(filepath.Join(dir, "user32.dll"))
+	v.common = syscall.NewLazyDLL(filepath.Join(dir, "comdlg32.dll"))
+	ole := syscall.NewLazyDLL(filepath.Join(dir, "ole32.dll"))
+	for _, lib := range []*syscall.LazyDLL{v.user, v.common, ole} {
+		if err := lib.Load(); err != nil {
+			return err
+		}
+	}
+	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 6) // STA, disable OLE1 DDE
+	if hr != 0 && hr != 1 {
+		return errors.New("无法初始化 Windows 保存对话框")
+	}
+	defer ole.NewProc("CoUninitialize").Call()
+	if dpi := v.user.NewProc("SetThreadDpiAwarenessContext"); dpi.Find() == nil {
+		if old, _, _ := dpi.Call(^uintptr(3)); old != 0 {
+			defer dpi.Call(old)
+		}
+	}
+
+	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	layout := template()
+	value, _, err := v.user.NewProc("DialogBoxIndirectParamW").Call(instance, uintptr(unsafe.Pointer(&layout[0])), 0, syscall.NewCallback(dialogProc), 0)
+	// On abnormal teardown still allow the worker to save its checkpoint.
+	if v.job != nil {
+		v.job.cancel()
+		<-v.job.done
+	}
+	if value == ^uintptr(0) {
+		return fmt.Errorf("无法打开下载窗口，%w", err)
+	}
+	return v.err
+}
+
+func (v *dialog) item(id uintptr) uintptr {
+	h, _, _ := v.user.NewProc("GetDlgItem").Call(v.hwnd, id)
+	return h
+}
+func (v *dialog) text(id uintptr, s string) {
+	v.user.NewProc("SetDlgItemTextW").Call(v.hwnd, id, uintptr(unsafe.Pointer(wide(s))))
+}
+func (v *dialog) status(s string) {
+	if v.last != s {
+		v.last = s
+		v.text(statusID, s)
+	}
+}
+func (v *dialog) enable(id uintptr, enabled bool) {
+	var on uintptr
+	if enabled {
+		on = 1
+	}
+	v.user.NewProc("EnableWindow").Call(v.item(id), on)
+}
+
+func (v *dialog) start() {
+	if v.choosing || v.job != nil || v.ctx.Err() != nil {
+		return
+	}
+	var raw [4098]uint16
+	n, _, _ := v.user.NewProc("GetDlgItemTextW").Call(v.hwnd, linkID, uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)))
+	if n > 4096 {
+		v.status("链接过长，请粘贴不含参数的公开 Release 附件直链。")
+		return
+	}
+	link := strings.TrimSpace(syscall.UTF16ToString(raw[:]))
+	name, err := release.Public(link)
+	if err != nil {
+		v.status(err.Error())
+		v.user.NewProc("SetFocus").Call(v.item(linkID))
+		return
+	}
+	v.choosing = true
+	path, err := v.selectPath(name)
+	v.choosing = false
+	if err != nil {
+		v.status(err.Error())
+		return
+	}
+	if path == "" || v.ctx.Err() != nil {
+		return
+	}
+	v.text(pathID, path)
+	v.status("正在连接 GitHub，检查附件和本地断点…")
+	v.enable(linkID, false)
+	v.enable(startID, false)
+	v.text(stopID, "取消下载")
+	v.user.NewProc("SetFocus").Call(v.item(stopID))
+	ctx, cancel := context.WithCancel(v.ctx)
+	job := &transfer{cancel: cancel, done: make(chan error, 1)}
+	v.job = job
+	go func() {
+		job.done <- download(ctx, link, path, &job.report)
+	}()
+}
+
+func (v *dialog) stop(closeWindow bool) {
+	if v.choosing {
+		return
+	}
+	if v.job == nil {
+		v.user.NewProc("EndDialog").Call(v.hwnd, 1)
+		return
+	}
+	v.closing = v.closing || closeWindow
+	v.job.stopping = true
+	v.job.cancel()
+	v.enable(stopID, false)
+	v.status("正在停止下载，等待保存可用的断点…")
+}
+
+func (v *dialog) tick() {
+	if v.ctx.Err() != nil && !v.closing {
+		v.stop(true)
+	}
+	if v.job == nil {
+		return
+	}
+	select {
+	case err := <-v.job.done:
+		line := v.job.report.text()
+		v.job.cancel()
+		v.job = nil
+		if v.closing {
+			v.stop(true)
+			return
+		}
+		v.status(result(err, line))
+		v.enable(linkID, true)
+		v.enable(startID, true)
+		v.enable(stopID, true)
+		v.text(stopID, "关闭")
+		v.user.NewProc("SetFocus").Call(v.item(linkID))
+	default:
+		if s := v.job.report.text(); s != "" && !v.job.stopping {
+			v.status(s)
+		}
+	}
+}
+
+func dialogProc(hwnd, msg, wp, lp uintptr) uintptr {
+	v := active.Load()
+	if v == nil {
+		return 0
+	}
+	switch msg {
+	case 0x0110: // WM_INITDIALOG
+		v.hwnd = hwnd
+		// Keep one extra code unit to detect oversized links instead of
+		// silently turning a pasted URL into a different accepted URL.
+		v.user.NewProc("SendDlgItemMessageW").Call(hwnd, linkID, 0x00c5, 4097, 0)
+		if id, _, _ := v.user.NewProc("SetTimer").Call(hwnd, 1, 150, 0); id == 0 {
+			v.err = errors.New("无法初始化下载进度")
+			v.stop(true)
+		}
+	case 0x0111: // WM_COMMAND
+		switch wp {
+		case startID:
+			v.start()
+		case stopID:
+			v.stop(false)
+		default:
+			return 0
+		}
+	case 0x0113: // WM_TIMER
+		v.tick()
+	case 0x0010: // WM_CLOSE
+		v.stop(true)
+	default:
+		return 0
+	}
+	return 1
+}

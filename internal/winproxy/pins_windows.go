@@ -52,13 +52,15 @@ func nativeIP(s sockIP) netip.Addr {
 
 // MIB_IPFORWARD_ROW2.
 type forwardRow struct {
-	luid  uint64
-	index uint32
-	_     [32]byte // IP_ADDRESS_PREFIX
-	next  sockIP
-	_     [20]byte // site prefix length, lifetimes, metric and protocol
-	loop  byte
-	_     [11]byte
+	luid      uint64
+	index     uint32
+	_         [28]byte // IP_ADDRESS_PREFIX.Prefix (SOCKADDR_INET)
+	routeBits uint8    // IP_ADDRESS_PREFIX.PrefixLength
+	_         [3]byte
+	next      sockIP
+	_         [20]byte // site prefix length, lifetimes, metric and protocol
+	loop      byte
+	_         [11]byte
 }
 
 // MIB_IF_ROW2. Space for both fixed-length WCHAR names, address fields,
@@ -134,9 +136,10 @@ func windowsRoute(destination netip.Addr) pinRoute {
 		return pinRoute{}
 	}
 	return pinRoute{
-		luid:    row.luid,
-		network: iface.network,
-		source:  netip.PrefixFrom(nativeIP(addr.address), int(addr.prefix)),
-		gateway: nativeIP(row.next),
+		luid:      row.luid,
+		routeBits: row.routeBits,
+		network:   iface.network,
+		source:    netip.PrefixFrom(nativeIP(addr.address), int(addr.prefix)),
+		gateway:   nativeIP(row.next),
 	}
 }

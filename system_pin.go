@@ -19,9 +19,10 @@ import (
 func systemPin(parent context.Context, command, nonce string, directOnly bool) (err error) {
 	var check func(context.Context) string
 	var restarted bool
+	var download func()
 	if command == "pin" {
 		pinwin.HideConsole()
-		restarted, check, err = pinwin.Desktop(parent, nonce, edgeprobe.Check, directOnly)
+		restarted, check, download, err = pinwin.DesktopDownloads(parent, nonce, edgeprobe.Check, directOnly, openDownload)
 	} else {
 		restarted, err = pinwin.Elevate(command)
 	}
@@ -42,11 +43,12 @@ func systemPin(parent context.Context, command, nonce string, directOnly bool) (
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	stop, lost, err := pinwin.Watch(ctx)
+	var keep bool
+	stop, lost, err := pinwin.WatchChoice(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, stop()) }()
+	defer func() { err = errors.Join(err, stop(keep && err == nil)) }()
 	go func() {
 		select {
 		case <-lost:
@@ -59,7 +61,7 @@ func systemPin(parent context.Context, command, nonce string, directOnly bool) (
 	var monitorErr error
 	restored := make(chan struct{})
 	go func() {
-		monitorErr = pin.RunDesktop(ctx, states, actions, check, directOnly)
+		keep, monitorErr = pin.RunWindow(ctx, states, actions, check, download, directOnly)
 		close(restored)
 		cancel()
 	}()

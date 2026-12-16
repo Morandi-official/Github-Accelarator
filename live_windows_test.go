@@ -1,0 +1,371 @@
+//go:build windows && pinrunner
+
+// Disposable GitHub-hosted verification only. This file and its build tag
+// are intentionally excluded from the product and ordinary test runs.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/edgeprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pin"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinwin"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
+		if !edgeprobe.HostedRunner() {
+			os.Exit(1)
+		}
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func edgeOnRunner(t *testing.T) string {
+	t.Helper()
+	for _, key := range []string{"ProgramFiles(x86)", "ProgramFiles"} {
+		path := filepath.Join(os.Getenv(key), "Microsoft", "Edge", "Application", "msedge.exe")
+		if info, err := os.Stat(path); filepath.IsAbs(path) && err == nil && !info.IsDir() {
+			return path
+		}
+	}
+	t.Fatal("expected preinstalled Microsoft Edge in the disposable VM")
+	return ""
+}
+
+// No Actions job variables or credentials are forwarded to the clients.
+// Only stdout is captured. It stays in memory and never enters the logs.
+func runnerClient(t *testing.T, parent context.Context, label, path string, args ...string) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 32*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = t.TempDir() // isolate Git from the checked-out repository's configuration
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stderr = io.Discard
+	cmd.Env = []string{"GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=Never"}
+	for _, key := range []string{
+		"SystemRoot", "windir", "SystemDrive", "ComSpec", "Path", "PATHEXT",
+		"ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+		"TEMP", "TMP", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+		"HOMEDRIVE", "HOMEPATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+	} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			t.Fatalf("%s timed out", label)
+		}
+		t.Fatalf("%s invocation failed (%T)", label, err)
+	}
+	return out
+}
+
+func runnerEdge(t *testing.T, ctx context.Context, edge string) {
+	t.Helper()
+	titleElement := regexp.MustCompile(`(?is)<title(?:\s[^>]*)?>(.*?)</title\s*>`)
+	repoTitle := regexp.MustCompile(`\b(concord-net|chen08209)/flclash\b`)
+	for _, page := range []struct{ label, url string }{
+		{"homepage", "https://github.com/"},
+		{"FlClash repository", "https://github.com/concord-net/FlClash"},
+	} {
+		// The only network selection is via the machine's ordinary resolver.
+		// Use separate empty temporary profiles to avoid any session or cache.
+		out := runnerClient(t, ctx, "Edge "+page.label, edge,
+			"--headless=new", "--no-first-run", "--no-default-browser-check",
+			"--user-data-dir="+t.TempDir(), "--dump-dom", page.url)
+		m := titleElement.FindSubmatch(out)
+		if len(m) != 2 {
+			t.Fatalf("Edge %s did not return a DOM title", page.label)
+		}
+		title := strings.ToLower(strings.Join(strings.Fields(html.UnescapeString(string(m[1]))), " "))
+		if page.label == "homepage" {
+			if title != "github" && !strings.HasPrefix(title, "github · ") &&
+				!strings.HasPrefix(title, "github: ") && !strings.HasPrefix(title, "github - ") {
+				t.Fatal("Edge did not render the GitHub home title")
+			}
+		} else if !strings.Contains(title, "github") || !repoTitle.MatchString(title) {
+			t.Fatal("Edge did not render the FlClash repository title")
+		}
+		t.Log("PASS Edge DOM title for", page.label)
+	}
+}
+
+const runnerRepo = "https://github.com/Morandi-official/Github-Accelarator"
+
+func runnerHosts() ([]byte, error) {
+	return os.ReadFile(filepath.Join(os.Getenv("windir"), "System32", "drivers", "etc", "hosts"))
+}
+
+func runnerHash(t *testing.T) [32]byte {
+	t.Helper()
+	b, err := runnerHosts()
+	if err != nil {
+		t.Fatal("cannot read hosts")
+	}
+	return sha256.Sum256(b)
+}
+
+// Require the five actual system entries independently of the upstream IPs
+// shown in the UI. Missing, duplicate and conflicting aliases all fail.
+var runnerHostsRequired = []string{
+	"github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com",
+	"avatars.githubusercontent.com", "github.githubassets.com",
+}
+
+func runnerMissingEntry(t *testing.T) string {
+	t.Helper()
+	b, err := runnerHosts()
+	if err != nil {
+		t.Fatal("cannot read active hosts")
+	}
+	seen := make(map[string][]string)
+	for _, line := range strings.Split(string(b), "\n") {
+		before, _, _ := strings.Cut(line, "#")
+		fields := strings.Fields(before)
+		for i := 1; i < len(fields); i++ {
+			name := strings.ToLower(strings.TrimSuffix(fields[i], "."))
+			seen[name] = append(seen[name], fields[0])
+		}
+	}
+	for _, name := range runnerHostsRequired {
+		if values := seen[name]; len(values) != 1 || values[0] != hostfile.RelayIP {
+			return name
+		}
+	}
+	return ""
+}
+
+// The default Windows resolver must return the loopback entry alone,
+// including when the caller requests both address families.
+func runnerLookup(t *testing.T, parent context.Context, name string) {
+	t.Helper()
+	expected := netip.MustParseAddr(hostfile.RelayIP)
+	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", name)
+		ok := err == nil && len(ips) > 0
+		for _, ip := range ips {
+			ok = ok && ip.Unmap() == expected
+		}
+		if ok {
+			t.Log("PASS hosts and Windows resolver agree on", name, hostfile.RelayIP)
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	t.Fatalf("Windows resolver did not return only the relay for %s", name)
+}
+
+type runnerSession struct {
+	t       *testing.T
+	ctx     context.Context
+	before  [32]byte
+	states  chan pinview.State
+	actions chan string
+	done    chan struct{}
+	lost    <-chan struct{}
+}
+
+func (s *runnerSession) read(ctx context.Context) pinview.State {
+	s.t.Helper()
+	select {
+	case <-ctx.Done():
+		s.t.Fatal("monitor verification timed out")
+	case <-s.lost:
+		s.t.Fatal("restore guard exited unexpectedly")
+	case <-s.done:
+		s.t.Fatal("monitor exited unexpectedly")
+	case state, ok := <-s.states:
+		if !ok {
+			s.t.Fatal("monitor closed its state stream")
+		}
+		return state
+	}
+	return pinview.State{}
+}
+
+func (s *runnerSession) awaitReady() {
+	t := s.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
+	defer cancel()
+	last := ""
+	for {
+		state := s.read(ctx)
+		if state.Paused {
+			continue
+		}
+		edge := strings.Contains(state.Detail, "Edge 通过") || strings.Contains(state.Title, "Edge 通过")
+		missing := ""
+		if state.Relay && !state.Busy && edge {
+			missing = runnerMissingEntry(t)
+		}
+		key := fmt.Sprintf("relay=%v busy=%v edge=%v missing=%q", state.Relay, state.Busy, edge, missing)
+		if key != last {
+			t.Log("monitor", key)
+			last = key
+		}
+		if !state.Relay || state.Busy || !edge || missing != "" {
+			continue
+		}
+		if runnerHash(t) == s.before {
+			t.Fatal("expected temporary hosts entries")
+		}
+		t.Log("PASS automatic relay and real Edge repository probe")
+		for _, name := range runnerHostsRequired {
+			runnerLookup(t, ctx, name)
+		}
+		return
+	}
+}
+
+func (s *runnerSession) pause() {
+	s.t.Helper()
+	s.actions <- "pause"
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	defer cancel()
+	for !s.read(ctx).Paused {
+	}
+	if runnerHash(s.t) != s.before {
+		s.t.Fatal("pause did not restore hosts")
+	}
+	s.t.Log("PASS original hosts SHA-256 restored on pause")
+}
+
+// Use normal client resolution, ordinary TLS verification and temporary
+// profiles. Never dump HTML, Git objects or signed redirects into CI logs.
+func (s *runnerSession) clients() {
+	t, ctx := s.t, s.ctx
+	t.Helper()
+	curl := filepath.Join(os.Getenv("SystemRoot"), "System32", "curl.exe")
+	info := runnerClient(t, ctx, "repository HEAD", curl, "-q", "-fsSI", "--max-time", "20",
+		"--proto", "=https", "--output", "NUL", "--write-out", "%{http_code} %{remote_ip}", runnerRepo)
+	if strings.TrimSpace(string(info)) != "200 "+hostfile.RelayIP {
+		t.Fatal("curl repository HEAD did not return HTTP 200 through the relay")
+	}
+	t.Log("PASS curl.exe HEAD repository via", hostfile.RelayIP)
+
+	page := runnerClient(t, ctx, "repository body", curl, "-q", "-fsS", "--max-time", "20", "--proto", "=https", runnerRepo)
+	if !bytes.Contains(page, []byte("Morandi-official/Github-Accelarator")) {
+		t.Fatal("unexpected project page")
+	}
+	t.Log("PASS complete curl.exe repository HTML")
+	head := runnerClient(t, ctx, "Git", "git.exe", "ls-remote", runnerRepo+".git", "HEAD")
+	if !regexp.MustCompile(`(?m)^[0-9a-f]{40}\s+HEAD\s*$`).Match(head) {
+		t.Fatal("git ls-remote did not return a HEAD commit")
+	}
+	t.Log("PASS ordinary git ls-remote HEAD")
+
+	zip := filepath.Join(t.TempDir(), "v031.zip")
+	info = runnerClient(t, ctx, "Release ZIP", curl, "-q", "-fsSL", "--max-time", "25", "--max-filesize", "4000000",
+		"--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4", "--output", zip,
+		"--write-out", "%{http_code} %{remote_ip} %{num_redirects}",
+		runnerRepo+"/releases/download/v0.3.1/Github-Accelarator-v0.3.1-windows-amd64.zip")
+	fields := strings.Fields(string(info))
+	if len(fields) != 3 || fields[0] != "200" || fields[1] != hostfile.RelayIP || fields[2] == "0" {
+		t.Fatal("expected a redirected Release download through the local relay")
+	}
+	data, err := os.ReadFile(zip)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != "0e4f9560f88dadbe2f9c0d3b9e56fa69c9b0d71f1870a3da202783e8532d4f85" {
+		t.Fatal("Release ZIP SHA-256 mismatch")
+	}
+	t.Log("PASS complete v0.3.1 Release ZIP through relay verified by SHA-256")
+}
+
+func TestRunnerAdaptive(t *testing.T) {
+	if !edgeprobe.HostedRunner() {
+		t.Fatal("only runs on the designated hosted Windows push verification branch")
+	}
+	if hostfile.RelayIP != "127.0.0.73" {
+		t.Fatal("unexpected loopback target")
+	}
+	edge := edgeOnRunner(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+	defer cancel()
+	release, err := pinwin.Acquire()
+	if err != nil {
+		t.Fatal("cannot acquire pin lock")
+	}
+	defer release()
+	before := runnerHash(t)
+	stop, lost, err := pinwin.Watch(ctx)
+	if err != nil {
+		t.Fatal("cannot start restore guard")
+	}
+	defer func() {
+		if err := stop(); err != nil {
+			t.Error("restore guard failed")
+		}
+		if runnerHash(t) != before {
+			t.Error("hosts not restored")
+		} else {
+			t.Log("PASS original hosts SHA-256 restored on exit")
+		}
+	}()
+	go func() {
+		select {
+		case <-lost:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	s := &runnerSession{t: t, ctx: ctx, before: before, lost: lost,
+		states: make(chan pinview.State, 1), actions: make(chan string, 4), done: make(chan struct{})}
+	var monitorErr error
+	go func() {
+		defer close(s.done)
+		monitorErr = pin.RunDesktop(ctx, s.states, s.actions, edgeprobe.ProbeHosted, false)
+	}()
+	defer func() {
+		cancel()
+		<-s.done
+		if monitorErr != nil {
+			t.Error("monitor returned an error")
+		}
+		if runnerHash(t) != before {
+			t.Error("monitor did not restore hosts before guard")
+		}
+		select {
+		case <-lost:
+			t.Error("restore guard exited prematurely")
+		default:
+		}
+	}()
+	s.awaitReady()
+	s.clients()
+	runnerEdge(t, ctx, edge)
+	if missing := runnerMissingEntry(t); missing != "" {
+		t.Fatalf("lost loopback mapping during ordinary client checks for %s", missing)
+	}
+	s.pause()
+	s.actions <- "resume"
+	s.awaitReady()
+	t.Log("PASS relay mappings and real Edge verification on resume")
+	// Cancel with a live relay so both pause and exit must restore the file.
+}

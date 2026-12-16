@@ -13,7 +13,7 @@ func TestPinWindowsLayout(t *testing.T) {
 	var addr unicastRow
 	// MIB_IF_ROW2 stores a 4-byte MTU at offset 1124, then IFTYPE.
 	// The Flags byte is padded to the next DWORD before OperStatus.
-	if unsafe.Sizeof(row) != 104 || unsafe.Offsetof(row.next) != 44 || unsafe.Offsetof(row.loop) != 92 ||
+	if unsafe.Sizeof(row) != 104 || unsafe.Offsetof(row.routeBits) != 40 || unsafe.Offsetof(row.next) != 44 || unsafe.Offsetof(row.loop) != 92 ||
 		unsafe.Sizeof(iface) != 1352 || unsafe.Offsetof(iface.kind) != 1128 || unsafe.Offsetof(iface.status) != 1156 ||
 		unsafe.Offsetof(iface.media) != 1164 || unsafe.Offsetof(iface.network) != 1168 ||
 		unsafe.Sizeof(addr) != 80 || unsafe.Offsetof(addr.luid) != 32 || unsafe.Offsetof(addr.prefix) != 60 ||

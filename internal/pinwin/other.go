@@ -16,11 +16,19 @@ func Desktop(context.Context, string, func(context.Context) string, bool) (bool,
 	return false, nil, unsupported
 }
 
+func DesktopDownloads(context.Context, string, func(context.Context) string, bool, func()) (bool, func(context.Context) string, func(), error) {
+	return false, nil, nil, unsupported
+}
+
 func Elevate(command string) (bool, error)                         { return false, unsupported }
+func Ordinary() bool                                               { return false }
 func Acquire() (func(), error)                                     { return nil, unsupported }
 func Watch(context.Context) (func() error, <-chan struct{}, error) { return nil, nil, unsupported }
-func Guard() error                                                 { return unsupported }
-func HideConsole()                                                 {}
+func WatchChoice(context.Context) (func(bool) error, <-chan struct{}, error) {
+	return nil, nil, unsupported
+}
+func Guard() error { return unsupported }
+func HideConsole() {}
 func ShowError(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

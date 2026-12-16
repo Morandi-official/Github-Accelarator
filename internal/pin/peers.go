@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package pin
+
+import (
+	"fmt"
+	"math"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/resolve"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
+)
+
+const (
+	assetsHost = "github.githubassets.com"
+	avatarHost = "avatars.githubusercontent.com"
+	codeHost   = "codeload.github.com"
+	cooldown   = time.Minute
+	freshness  = 5 * time.Minute
+	staleLimit = 15 * time.Minute
+)
+
+var primaryNames = []string{web, raw, release, avatarHost, assetsHost, api, codeHost}
+
+func essential(host string) bool {
+	return host == web || host == release || host == raw || host == avatarHost
+}
+
+// All mutable ratings belong to the controller. A relay gets only an
+// immutable list of exact public addresses authenticated on this network.
+type peer struct {
+	ip                                                  netip.Addr
+	source                                              string
+	lastTLS, lastBody, nextTLS, nextBody, blocked, seen time.Time
+	latency, jitter                                     time.Duration
+	pulse, body                                         pinprobe.Sample
+	ok, bad, misses                                     int
+	tlsBusy, bodyBusy, official                         bool
+}
+
+func (p *peer) approved(now time.Time) bool {
+	return !p.lastTLS.IsZero() && now.Sub(p.lastTLS) < staleLimit && resolve.Public(p.ip)
+}
+func (p *peer) healthy(now time.Time) bool {
+	return p.approved(now) && !p.blocked.After(now) && now.Sub(p.lastTLS) < freshness
+}
+func (p *peer) content(now time.Time) bool {
+	return p.healthy(now) && !p.lastBody.IsZero() && now.Sub(p.lastBody) < staleLimit && p.body.Status == "" && p.body.Bytes > 0
+}
+func (p *peer) score(now time.Time) float64 {
+	ratio := float64(p.ok+1) / float64(p.ok+p.bad+2)
+	rtt := float64(p.latency+p.jitter) / float64(time.Second)
+	score := 45*ratio + 20/(1+rtt) + 10/(1+max(0, now.Sub(p.lastTLS).Seconds())/60)
+	if p.official {
+		score += 2
+	}
+	if p.content(now) {
+		score += 20 + min(18, math.Log2(1+float64(max(p.body.BPS, 0))/20480)*4)
+		if p.body.Slow {
+			score -= 18
+		}
+	} else if p.body.Status != "" {
+		score -= 30
+	}
+	if p.misses > 0 {
+		score -= 22
+	}
+	if p.blocked.After(now) {
+		score -= 1000
+	}
+	return score
+}
+func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
+	if kind == "TLS" {
+		p.tlsBusy = false
+		p.pulse = s
+	} else if kind == "正文" {
+		p.bodyBusy = false
+		p.body = s
+		p.nextBody = now.Add(5 * time.Minute)
+	}
+	if p.ok+p.bad >= 24 {
+		p.ok = (p.ok + 1) / 2
+		p.bad = (p.bad + 1) / 2
+	}
+	if s.Status != "" {
+		p.bad++
+		p.misses++
+		hard := s.Status == "证书失败" || s.Status == "内容不符" || s.Status == "目标无效"
+		if hard {
+			p.lastTLS = time.Time{}
+			p.lastBody = time.Time{}
+		}
+		// A failed race excludes only this peer. Canceled losing sockets
+		// do not constitute failures. Never stop existing data transfers.
+		if hard || p.misses >= 2 || kind == "接力" || kind == "正文" && s.Status == "正文停滞" {
+			p.blocked = now.Add(cooldown)
+			p.nextTLS = p.blocked
+		} else {
+			p.nextTLS = now.Add(7 * time.Second)
+		}
+		if kind == "正文" {
+			p.nextBody = now.Add(45 * time.Second)
+		}
+		return
+	}
+	p.ok++
+	// A ServerHello prefix alone does not authenticate the server and
+	// cannot extend the certificate lifetime or erase heartbeat failures.
+	if kind != "接力" {
+		p.lastTLS = now
+		p.misses = 0
+		if kind == "正文" {
+			p.lastBody = now
+		}
+	}
+	elapsed := s.TCP + s.TLS
+	if elapsed <= 0 {
+		elapsed = s.Elapsed
+	}
+	if elapsed <= 0 {
+		return
+	}
+	if p.latency == 0 {
+		p.latency = elapsed
+		return
+	}
+	p.jitter = (p.jitter*3 + (elapsed - p.latency).Abs()) / 4
+	p.latency = (p.latency*3 + elapsed) / 4
+}
+
+type group struct {
+	host               string
+	main               bool
+	peers              map[netip.Addr]*peer
+	nextDNS, nextPulse time.Time
+	looking            bool
+	status             string
+	lastWinner, prior  netip.Addr
+}
+
+func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
+	// Expired or never-reachable DNS entries do not grow without bound.
+	for ip, p := range g.peers {
+		if !p.approved(now) && !p.bodyBusy && !p.tlsBusy && now.Sub(p.seen) > staleLimit {
+			delete(g.peers, ip)
+		}
+	}
+	for _, c := range list {
+		ip := c.IP.Unmap()
+		if !resolve.Public(ip) || !v6 && ip.Is6() {
+			continue
+		}
+		p := g.peers[ip]
+		if p == nil {
+			if len(g.peers) >= 32 {
+				continue
+			}
+			p = &peer{ip: ip}
+			g.peers[ip] = p
+		}
+		p.seen = now
+		if p.source != c.Source && strings.Contains(p.source, "历史") && !strings.Contains(c.Source, "历史") {
+			p.source = "历史、" + c.Source
+		} else {
+			p.source = c.Source
+		}
+	}
+}
+func (g *group) ranked(now time.Time, allowStale bool) []*peer {
+	var ready, old []*peer
+	for _, p := range g.peers {
+		if p.healthy(now) {
+			ready = append(ready, p)
+		} else if allowStale && p.approved(now) {
+			old = append(old, p)
+		}
+	}
+	if len(ready) == 0 && allowStale {
+		ready = old
+	}
+	slices.SortFunc(ready, func(a, b *peer) int {
+		x, y := a.score(now), b.score(now)
+		if x > y {
+			return -1
+		}
+		if x < y {
+			return 1
+		}
+		return a.ip.Compare(b.ip)
+	})
+	return ready
+}
+
+type timeline struct{ lines []string }
+
+func (l *timeline) log(t time.Time, format string, args ...any) {
+	if len(l.lines) >= 320 {
+		l.lines = slices.Clone(l.lines[len(l.lines)-260:])
+	}
+	l.lines = append(l.lines, t.Format("15:04:05")+" "+fmt.Sprintf(format, args...))
+}
+func sampleReport(s pinprobe.Sample) string {
+	status := s.Status
+	if status == "" {
+		status = "成功"
+		if s.Slow {
+			status = "慢"
+		}
+	}
+	return fmt.Sprintf("%s TCP=%d TLS=%d TTFB=%d 64KiB=%d 总计=%d ms 字节=%d 速率=%d B/s", status, s.TCP.Milliseconds(), s.TLS.Milliseconds(), s.TTFB.Milliseconds(), s.First64.Milliseconds(), s.Elapsed.Milliseconds(), s.Bytes, s.BPS)
+}

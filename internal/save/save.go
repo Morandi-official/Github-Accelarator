@@ -202,6 +202,16 @@ func Download(ctx context.Context, client *http.Client, url string, path string,
 	m := meter{dest: dst, report: progress, current: offset, previous: offset}
 	resumable := false
 	received := false
+	// The Release API may supply an expected SHA-256 during ticket lookup.
+	// Reuse the checkpoint hash, including any restored prefix, before publishing.
+	var verify func([]byte) bool
+	if client != nil {
+		if v, ok := client.Transport.(interface {
+			VerifyDownload(context.Context) (context.Context, func([]byte) bool)
+		}); ok {
+			ctx, verify = v.VerifyDownload(ctx)
+		}
+	}
 	started := time.Now()
 	transferErr := segments.Copy(ctx, client, url, &m, offset, cp.ETag, workers, func(info segments.Info) error {
 		if offset > 0 && (!info.Resume || info.Size != cp.Size || info.ETag != cp.ETag) {
@@ -234,6 +244,8 @@ func Download(ctx context.Context, client *http.Client, url string, path string,
 		if err = cp.finish(f, h.Sum(nil)); err != nil {
 			return err
 		}
+	} else if verify != nil && !verify(h.Sum(nil)) {
+		return errors.New("附件 SHA-256 与 GitHub 发布信息不符，已停止保存")
 	}
 	if err = f.Sync(); err != nil {
 		return err

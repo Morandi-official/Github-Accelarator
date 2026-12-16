@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -25,8 +26,10 @@ func TestElevationBoundary(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) == 8 && unsafe.Sizeof(executeInfo{}) != 112 {
 		t.Fatal("SHELLEXECUTEINFOW layout")
 	}
-	if _, err := elevated(); err != nil {
+	if high, err := elevated(); err != nil {
 		t.Fatal(err)
+	} else if Ordinary() != (!high && mediumToken()) {
+		t.Fatal("unexpected desktop integrity")
 	}
 	h, err := syscall.GetCurrentProcess()
 	if err != nil {
@@ -67,14 +70,25 @@ func TestPinwinFixture(t *testing.T) {
 		}
 		os.Exit(0) // no stop(), no defer, no closing the parent's own lock
 	}
-	err := guard(name, func() error {
+	restore := func() error {
 		f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
 		_, err = f.WriteString("restored")
 		return errors.Join(err, f.Close())
-	})
+	}
+	var err error
+	if role == "choice" || role == "reject" {
+		err = guardChoice(name, restore, func() error {
+			if role == "reject" {
+				return errors.New("loopback mapping")
+			}
+			return nil
+		})
+	} else {
+		err = guard(name, restore)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -177,5 +191,74 @@ func TestCanceledWatch(t *testing.T) {
 	cancel()
 	if _, _, err := Watch(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	if _, _, err := WatchChoice(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestWatchChoice(t *testing.T) {
+	for _, test := range []struct {
+		role string
+		keep bool
+	}{
+		{"choice", true},
+		{"choice", false},
+		{"reject", true},
+	} {
+		t.Run(test.role+"-"+strconv.FormatBool(test.keep), func(t *testing.T) {
+			name := testName()
+			file := filepath.Join(t.TempDir(), "marker")
+			release, err := acquire(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			stop, lost, err := startWatchChoice(context.Background(), helper(test.role, name, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = stop(test.keep)
+			if (err != nil) != (test.role == "reject") {
+				t.Fatalf("unexpected stop result %v", err)
+			}
+			if stop(!test.keep) != err {
+				t.Fatal("repeated stop changed the first decision")
+			}
+			select {
+			case <-lost:
+				t.Fatal("intentional stop reported as lost guard")
+			default:
+			}
+			release()
+			if test.keep && test.role == "choice" {
+				if _, err := os.Stat(file); !os.IsNotExist(err) {
+					t.Fatal("explicit public selection was restored", err)
+				}
+			} else {
+				checkRestored(t, file, name)
+			}
+		})
+	}
+}
+
+func TestGuardChoiceRequiresExactSignal(t *testing.T) {
+	for _, data := range []string{"", "K", "KK", "K\n", "k", "\x00", "junk", "Khttps://github.com"} {
+		restores, checks := 0, 0
+		err := finishGuard(strings.NewReader(data),
+			func() error { restores++; return nil },
+			func() error { checks++; return nil })
+		if data == "K" {
+			if err != nil || checks != 1 || restores != 0 {
+				t.Fatal("explicit intent ignored", err)
+			}
+		} else if checks != 0 || restores != 1 || (err == nil) != (data == "") {
+			t.Fatalf("expected cleanup for %q, got %v", data, err)
+		}
+	}
+	restores := 0
+	err := finishGuard(strings.NewReader("K"), func() error { restores++; return nil }, nil)
+	if err == nil || restores != 1 {
+		t.Fatal("kept without a public-IP check")
 	}
 }
