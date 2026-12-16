@@ -2,7 +2,7 @@
 
 **Windows 10 / 11 x64 的 GitHub 连接优选工具。** 登录校园网后双击 `ga.exe`，继续使用平时的浏览器、IDE 和 HTTPS Git。程序在本机为每个新连接从多个可用的 GitHub 地址中选路。遇到某个 IP 刚才能用、现在超时的情况，下一条连接有机会换到别的 IP。
 
-[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.4/Github-Accelarator-v0.6.4-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.4/Github-Accelarator-v0.6.4-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.4) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
+[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.5/Github-Accelarator-v0.6.5-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.5/Github-Accelarator-v0.6.5-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.5) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
 
 ## 启动和恢复
 
@@ -18,7 +18,7 @@
 
 ## 遇到 Fastly 提示 unknown domain
 
-v0.6.4 为每个受管域名单独分配回环地址。例如 `github.com` 用 `127.0.73.1`，`api.github.com` 用 `127.0.73.3`，`raw.githubusercontent.com` 用 `127.0.73.13`。旧版把它们都指向 `127.0.0.73`。当同一张证书覆盖多个域名时，浏览器有可能把后续请求复用到不同服务的 HTTP/2 连接上。独立地址能消除这条由共用本机 IP 引起的误复用路径。
+自 v0.6.4 起为每个受管域名单独分配回环地址。例如 `github.com` 用 `127.0.73.1`，`api.github.com` 用 `127.0.73.3`，`raw.githubusercontent.com` 用 `127.0.73.13`。旧版把它们都指向 `127.0.0.73`。当同一张证书覆盖多个域名时，浏览器有可能把后续请求复用到不同服务的 HTTP/2 连接上。独立地址能消除这条由共用本机 IP 引起的误复用路径。
 
 如果升级后仍出现此错误，运行 `.\ga.exe diag --summary`。核对主站和 Raw 的系统解析是否分别指向上面列出的地址，检查有无旧地址、错配或主站解析到资源服务器的提示。使用自有 DNS 或代理的应用可能采用其他路径。诊断只检查系统和程序的路径，无法读取浏览器的加密请求。
 
@@ -33,8 +33,8 @@ v0.6.4 为每个受管域名单独分配回环地址。例如 `github.com` 用 `
 只要 GitHub API 仍然可用，就可以在 PowerShell 从官方仓库的备用分支下载同一份 ZIP。下载完核对哈希再解压。
 
 ```powershell
-curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.4-windows-amd64.zip?ref=packages%2Fv0.6.4" -o GA-0.6.4.zip
-Get-FileHash .\GA-0.6.4.zip -Algorithm SHA256
+curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.5-windows-amd64.zip?ref=packages%2Fv0.6.5" -o GA-0.6.5.zip
+Get-FileHash .\GA-0.6.5.zip -Algorithm SHA256
 ```
 
 ## 怎样判断能否使用
@@ -44,7 +44,7 @@ Get-FileHash .\GA-0.6.4.zip -Algorithm SHA256
 | 界面提示 | 含义和操作 |
 | --- | --- |
 | 主站正文复测中 | 上一次正文检查仍有效，正在采集新样本。 |
-| 文件服务器连接超时 | Raw、Release 和头像的共用文件地址均出现 TCP 超时。程序会合并复测并逐域验证恢复情况。 |
+| 文件服务器连接超时 | Raw、Release 和头像的共用文件地址均在建连或握手阶段超时、失败。程序会合并复测并逐域验证恢复情况。 |
 | 主站连接超时 | 建连阶段没有完成，程序将分批换址和复测。API 可用时可点「仓库与下载」查阅公开内容。 |
 | 正文已开始 | 已读到前 64 KiB，标题和页面结构匹配。等待完整校验，暂不据此保留地址。 |
 | 仓库正文可达 · 部分资源不可用 | 正文检查已通过，详情列出当前未映射的资源。临时 Edge 验证单独显示。 |
@@ -83,10 +83,10 @@ curl.exe -sS --noproxy "*" --max-time 30 -o NUL -w "ip=%{remote_ip} http=%{http_
 - **新连接选路**。只接受本机连接和清单中的精确 TLS 服务名。对可重复的 ClientHello，主站首选先发起连接，200 毫秒后仍未选出上游再尝试第二个。其他服务可同时尝试前两个。第 350 毫秒仍未选出时尝试第三个，前一路提前失败则立即尝试下一条。选择最先返回有效 ServerHello 开头的一路，由浏览器或 Git 自己完成 TLS 和证书校验。分片或含早期数据的握手只走一路。不会重复发送登录、下载、提交或推送请求，不安装证书，不解密 HTTPS。
 - 新连接优先使用最近一分钟正文实测良好、成功率达标的主站 IP。首字节延迟和吞吐分开评分。前 64 KiB 超过 8 秒或主站正文低于 60 KiB/s 会降低优先级。能完整读取的慢线路可作为备用。常用域名首选 IP 在温和、快速模式下分别约每 15、8 秒复核握手。主站持续使用时分别约每 30、15 秒复测首选正文，并轮换抽测备用地址。空闲时降低频率。其他域名正文通常每 5 分钟复测。
 - 主站还会统计加密下行的字节数与时间，样本至少 64 KiB 且持续至少 3 秒。忽略长时间空闲和明显的本机读取停顿。近 30 秒的「下行估计」来自活跃连接，「正文样本」来自单独的测速请求，均不能代表宽带上限。测速只影响新连接的排序，不切断进行中的下载或 Git 推送。
-- 当 Raw、Release 附件和头像的候选都落在已知的四个共用文件 IP 上且全部 TCP 超时，程序轮换复测，每次只测一个地址，温和、快速模式下间隔约 8、5 秒。某个地址恢复后，分别唤醒其他相关域名验证。每个域名都必须独立通过证书验证。相同地址在一分钟内重复出现的同类失败会合并日志，计数照常更新。
+- 当 Raw、Release 附件和头像的候选都落在已知的四个共用文件 IP 上且全部出现建连或握手阶段的暂时性失败，程序轮换复测，每次只测一个地址，温和、快速模式下间隔约 8、5 秒。某个地址恢复后，分别唤醒其他相关域名验证。每个域名都必须独立通过证书验证。相同地址在一分钟内重复出现的同类失败会合并日志，计数照常更新。
 - 主站快测先给 TCP 2 秒、TLS 3 秒。建连或握手出现暂时性故障时可独立复测，TCP、TLS 各给 4 秒。正文检查的响应头最多等待 5 秒。实际转发与测速分开，主站接力为 TCP 和首个 TLS 响应预留 8 秒和 5 秒。
 - 主站没有上游时约每 12 秒刷新 DNS。桌面温和模式最多同时测 4 个主站握手，按需提速时最多 6 个，快速模式最多 8 个。按需提速持续 10 秒，至少相隔 15 秒。触发条件为本机接力收到无路由的主站请求，或每秒一次的 Windows TCP 表检查发现 Edge、Chrome、Firefox 或 Git 正在对已知主站 IP 的 443 端口发起连接。只在主站没有映射和可用线路时检查 TCP 表，不保存进程或连接信息。遇到独立 DNS、代理、未知地址或短连接时可能检测不到。
-- 连续两次网络失败或接力失败时，地址通常暂停 30 秒，快速模式暂停 15 秒。按需复测可将网络故障的等待期缩短到 10 秒。所有候选都失效时还可提前单独复核一个地址，相隔至少 8 秒。证书错误、内容不符、主站握手后无响应头或正文停滞会暂停 60 秒。暂停期满后仍需重新验证。主站的验证有效期为 90 秒，其他域名为 5 分钟。
+- 主站首选在最近一分钟正文良好或仍有活跃下行、且成功率达标时，单次心跳超时不会撤销该首选。连续两次网络失败或接力失败时，地址通常暂停 30 秒，快速模式暂停 15 秒。按需复测可将网络故障的等待期缩短到 10 秒。所有候选都失效时还可提前单独复核一个地址，相隔至少 8 秒。证书错误、内容不符、主站握手后无响应头或正文停滞会暂停 60 秒。暂停期满后仍需重新验证。主站的验证有效期为 90 秒，其他域名为 5 分钟。
 - 程序会在等待在线解析的同时尝试补充地址，包括 `140.82.116.3`。如需补充其他主站 IP，可在 `ga.exe` 同目录新建 `github-ips.txt`，UTF-8 每行一个纯 IP，文件不超过 2 KiB。重启后最多取 8 个去重地址，必须属于内置 GitHub 官方 web 网段快照。程序不展开网段，所有候选都需现场验证。[快照与有效期](docs/bootstrap.md#主站补充候选)。
 - **同步映射**。先准备接力路由，再写入 hosts。最后一条上游失效时，先撤销该域名的 hosts 行再清空路由。约每 2 秒核对受管记录。撤销后新解析交回系统，原 DNS 及浏览器缓存仍可能导致连接失败。不会解密、重放或根据猜测的 HTTP 超时强制切断用户请求。
 
