@@ -87,7 +87,7 @@ func (e *edgeState) describe(v *pinview.State, n, total int) {
 }
 
 func (s *session) readyEdge() bool {
-	return !s.busy && !s.paused && s.network.Mode == "direct" && s.page.job.result == nil && s.edge.wants(s.page.checked)
+	return !s.busy && !s.paused && s.network.Mode == "direct" && s.page.job.result == nil && (s.page.provisional.IsValid() || s.edge.wants(s.page.checked))
 }
 
 // Edge runs on the non-elevated side of the UAC split. Cleanup and route
@@ -96,7 +96,15 @@ func (s *session) readyEdge() bool {
 func (s *session) startEdge(parent context.Context, m monitor) {
 	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	out := make(chan pageResult, 1)
+	// A later browser refresh cannot turn an earlier system timeout
+	// into an ordinary system success. Require the same evidence again.
+	if s.page.issue != "" && s.page.checked.IsValid() && s.edge.relay == nil {
+		s.page.provisional, s.page.checked = s.page.checked, netip.Addr{}
+	}
 	job := pageJob{edge: true, expected: s.page.checked, cancel: cancel, result: out}
+	if s.page.provisional.IsValid() {
+		job.expected, job.rescue = s.page.provisional, true
+	}
 	local := s.edge.relay != nil
 	if local {
 		job.hits = s.edge.relay.Count()
@@ -108,7 +116,20 @@ func (s *session) startEdge(parent context.Context, m monitor) {
 			out <- pageResult{reason: "接力解析失败"}
 			return
 		}
+		// A timeout is not evidence of a DNS mismatch. Require a real
+		// browser result between two independent by-name checks.
+		if job.rescue {
+			if reason := m.confirm(ctx, job.expected); reason != "" {
+				out <- pageResult{reason: reason}
+				return
+			}
+		}
 		status := m.edge(ctx)
+		if job.rescue && ctx.Err() == nil {
+			if reason := m.confirm(ctx, job.expected); reason != "" {
+				status = reason
+			}
+		}
 		if ctx.Err() != nil {
 			status = "未实测"
 		}
@@ -120,8 +141,8 @@ func edgeFailure(status string) bool {
 	return status == "Edge 超时" || status == "Edge 失败"
 }
 
-// When Edge fails, keep the addresses that passed every system check.
-// They are still useful to Git. A relay may be attempted only after the
+// Keep only this round's HTTPS-tested repository/home/Git candidates.
+// Each public rollback needs fresh system verification. A relay may be tried after the
 // direct alternatives are exhausted, on this network and within this run.
 func (s *session) fallback(ctx context.Context, m monitor) choice {
 	e := &s.edge
@@ -149,6 +170,9 @@ func (s *session) fallback(ctx context.Context, m monitor) choice {
 			e.detail = "本机接力不可用，保留系统直连。请检查本机 443 端口是否占用。"
 		}
 	}
+	if e.relay == nil {
+		s.page.rollback = site.ip
+	}
 	e.failed = nil
 	return site
 }
@@ -167,6 +191,7 @@ func (s *session) finishEdge(ip netip.Addr, status string, hits uint64) {
 		}
 		// Stop advertising localhost *before* shutting down its listener.
 		e.upstream = netip.Addr{}
+		s.page.rollback = ip
 		e.status = "仅系统"
 		if edgeFailure(status) {
 			e.status = status

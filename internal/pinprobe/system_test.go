@@ -29,8 +29,11 @@ const (
 )
 
 func TestSystemRefusesPrivateOrCancelled(t *testing.T) {
-	for _, addr := range []string{"127.0.0.1", "10.20.30.40", "198.18.0.1", "::1", "::ffff:192.168.1.1"} {
+	for _, addr := range []string{"127.0.0.1", "10.20.30.40", "198.18.0.1", "::1", "::ffff:192.168.1.1", "::ffff:140.82.114.3%zone"} {
 		ip := netip.MustParseAddr(addr)
+		if status := ConfirmResolution(context.Background(), ip); status != Mismatch {
+			t.Fatal(addr, status)
+		}
 		if d, s := SystemPage(context.Background(), ip); d != 0 || s != Mismatch {
 			t.Fatal(addr, d, s)
 		}
@@ -40,6 +43,9 @@ func TestSystemRefusesPrivateOrCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	if status := ConfirmResolution(ctx, netip.MustParseAddr("140.82.114.3")); status != DNSFailure {
+		t.Fatal("cancelled resolution", status)
+	}
 	if d, status := SystemPage(ctx, netip.MustParseAddr("140.82.114.3")); d != 0 || status == "" {
 		t.Fatal("cancelled system check", d, status)
 	}
@@ -280,6 +286,10 @@ func TestHomeStageFailuresAreSafe(t *testing.T) {
 		want  string
 	}{
 		{stageConnect, errPeer, Mismatch},
+		{stageConnect, context.Canceled, "已取消"},
+		{stageBody, context.Canceled, "已取消"},
+		{stageBody, gzip.ErrHeader, "页面不符"},
+		{stageBody, gzip.ErrChecksum, "页面不符"},
 		{stageConnect, &net.DNSError{Err: "unknown name"}, DNSFailure},
 		{stageConnect, context.DeadlineExceeded, "连接超时"},
 		{stageTLS, context.DeadlineExceeded, "握手超时"},

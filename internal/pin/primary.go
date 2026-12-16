@@ -13,8 +13,16 @@ import (
 // A direct socket test says nothing about the route Windows takes after
 // writing hosts. Keep its result provisional until a new request by name
 // has used the selected peer and received a complete GitHub homepage.
+// On transient network errors only, an independent browser read may
+// establish usability while the system resolver matches the expected IP.
 type primary struct {
 	checked      netip.Addr
+	provisional  netip.Addr // selected and pinned, waiting for a live Edge read
+	issue        string     // last system failure when accepted via Edge
+	rollback     netip.Addr // don't retry the same browser fallback after rollback
+	soft         map[netip.Addr]bool
+	retryAt      time.Time
+	backoff      time.Duration
 	delay        time.Duration
 	last         string
 	blocked      map[netip.Addr]time.Time
@@ -23,11 +31,12 @@ type primary struct {
 }
 
 type pageJob struct {
-	edge     bool
-	hits     uint64
-	expected netip.Addr // empty while looking for a replacement
-	cancel   context.CancelFunc
-	result   <-chan pageResult
+	edge                    bool
+	rescue, rollback, retry bool
+	hits                    uint64
+	expected                netip.Addr // empty while looking for a replacement
+	cancel                  context.CancelFunc
+	result                  <-chan pageResult
 }
 
 type pageResult struct {
@@ -54,6 +63,7 @@ func (p *primary) excluded() []netip.Addr {
 	for ip, until := range p.blocked {
 		if !now.Before(until) {
 			delete(p.blocked, ip)
+			delete(p.soft, ip)
 		} else {
 			ips = append(ips, ip)
 		}
@@ -64,6 +74,8 @@ func (p *primary) excluded() []netip.Addr {
 func (p *primary) reject(ip netip.Addr, reason string) {
 	p.cancel()
 	p.checked = netip.Addr{}
+	p.provisional = netip.Addr{}
+	p.issue = ""
 	p.delay = 0
 	p.last = reason
 	if ip.IsValid() && !resolutionError(reason) {
@@ -71,6 +83,14 @@ func (p *primary) reject(ip netip.Addr, reason string) {
 			p.blocked = make(map[netip.Addr]time.Time)
 		}
 		p.blocked[ip] = time.Now().Add(quarantine)
+		if pinprobe.Transient(reason) || edgeFailure(reason) || reason == browserStall {
+			if p.soft == nil {
+				p.soft = make(map[netip.Addr]bool)
+			}
+			p.soft[ip] = true
+		} else {
+			delete(p.soft, ip)
+		}
 	}
 }
 
@@ -86,16 +106,22 @@ func (p *primary) afterWrite(ctx context.Context, m monitor, ip netip.Addr, fres
 			p.cancel()
 		}
 		p.checked = netip.Addr{}
+		p.provisional = netip.Addr{}
+		p.rollback = netip.Addr{}
+		p.issue = ""
 		return
 	}
-	if p.job.expected == ip || (!fresh && ip == p.checked) {
+	if p.job.expected == ip || (!fresh && (ip == p.checked || ip == p.provisional)) {
 		return
 	}
 	p.cancel()
 	p.checked = netip.Addr{}
+	p.provisional = netip.Addr{}
+	p.issue = ""
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	out := make(chan pageResult, 1)
-	p.job = pageJob{expected: ip, cancel: cancel, result: out}
+	p.job = pageJob{expected: ip, cancel: cancel, result: out, rollback: p.rollback == ip}
+	p.rollback = netip.Addr{}
 	go func() {
 		defer cancel()
 		delay, status := m.verify(ctx, ip)
@@ -107,11 +133,17 @@ func (p *primary) afterWrite(ctx context.Context, m monitor, ip netip.Addr, fres
 }
 
 func (p *primary) replace(ctx context.Context, m monitor) {
+	p.lookup(ctx, m, false)
+}
+
+func (p *primary) lookup(ctx context.Context, m monitor, retry bool) {
 	p.cancel()
-	p.replacements++
+	if !retry {
+		p.replacements++
+	}
 	ctx, cancel := context.WithTimeout(ctx, 34*time.Second)
 	out := make(chan pageResult, 1)
-	p.job = pageJob{cancel: cancel, result: out}
+	p.job = pageJob{cancel: cancel, result: out, retry: retry}
 	excluded := p.excluded()
 	go func() {
 		defer cancel()

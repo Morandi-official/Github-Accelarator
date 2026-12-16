@@ -33,6 +33,7 @@ type monitor struct {
 	apply      writer
 	examine    func(context.Context, survey, bool, []netip.Addr, func(report))
 	verify     func(context.Context, netip.Addr) (time.Duration, string)
+	confirm    func(context.Context, netip.Addr) string
 	alternate  func(context.Context, []netip.Addr) choice
 	browser    func(netip.Addr) winproxy.BrowserState
 	interval   time.Duration
@@ -42,7 +43,7 @@ func system() monitor {
 	x := newExaminer()
 	return monitor{
 		detect: winproxy.DetectForPins, apply: hostfile.Apply, interval: poll,
-		verify: pinprobe.SystemPage, browser: winproxy.BrowserTCP,
+		verify: pinprobe.SystemPage, confirm: pinprobe.ConfirmResolution, browser: winproxy.BrowserTCP,
 		examine: func(ctx context.Context, prev survey, full bool, except []netip.Addr, emit func(report)) {
 			x.excluding(except).run(ctx, prev, full, emit)
 		},
@@ -98,7 +99,7 @@ type session struct {
 }
 
 func (s session) view() pinview.State {
-	v := pinview.State{Paused: s.paused, Busy: s.busy || s.page.job.result != nil || s.readyEdge()}
+	v := pinview.State{Paused: s.paused, CanRetry: s.canRetry(), Busy: s.busy || s.page.job.result != nil || s.readyEdge()}
 	names := hostfile.Hosts()
 	active := !s.paused && s.network.Mode == "direct"
 	n := 0
@@ -116,6 +117,14 @@ func (s session) view() pinview.State {
 		case h == web && c.ip.IsValid():
 			v.CanSwitch = true
 			label = "复核中"
+			if s.page.job.result != nil && !s.page.job.expected.IsValid() {
+				label, v.CanSwitch = "换址中", false
+			} else if c.ip == s.page.provisional {
+				label = "复测中"
+				if s.page.job.edge {
+					label = "Edge 检测"
+				}
+			}
 			if c.ip == s.page.checked {
 				label = s.edge.label(c.ip)
 				if s.page.job.edge {
@@ -156,6 +165,9 @@ func (s session) view() pinview.State {
 	case s.page.job.edge || s.readyEdge():
 		v.Title = "正在用 Edge 验证仓库"
 		v.Detail = "临时窗口在后台读取仓库文件列表。失败时自动测试其他直连 IP。"
+		if s.page.provisional.IsValid() {
+			v.Detail = "系统首页" + s.page.issue + "，正在核对解析并用 Edge 读取仓库文件列表。"
+		}
 		if s.edge.relay != nil {
 			v.Title = "正在验证本机 HTTPS 接力"
 			v.Detail = "仅接力 github.com:443。验证失败将自动撤销，使用 SSH 请点「退回直连」。"
@@ -163,6 +175,9 @@ func (s session) view() pinview.State {
 	case s.page.job.expected.IsValid():
 		v.Title = "正在复核 GitHub 首页"
 		v.Detail = "已临时写入地址。正在按域名核对系统连接并读取完整首页。"
+	case s.page.job.retry:
+		v.Title = "正在重试 GitHub 主站"
+		v.Detail = "重新测试仓库、首页和 Git。保留其余域名的现有记录。"
 	case s.page.job.result != nil:
 		v.Title = "正在更换 GitHub 主站 IP"
 		v.Detail = "已撤销原主站记录。正在测试其他地址。"
@@ -210,12 +225,25 @@ func (s session) view() pinview.State {
 			v.Detail = fmt.Sprintf("系统直连读取完整首页用时 %.2f 秒。浏览器仍超时，可点「换主站 IP」。", s.page.delay.Seconds())
 		}
 	}
+	if v.CanRetry {
+		v.Title = fmt.Sprintf("主站等待重试 · 已锁定 %d / %d", n, len(names))
+		cause := s.data[web].status
+		if s.page.last != "" && s.page.last != "手动换址" && !edgeFailure(s.page.last) && s.page.last != browserStall {
+			cause = "系统复核" + s.page.last
+		}
+		if cause == "" {
+			cause = "暂无可用地址"
+		}
+		v.Detail = cause + "，已恢复主站原解析。将自动重试，也可点「重试主站」。"
+	}
 	if s.edge.desktop && !v.Busy && active && s.page.checked.IsValid() {
 		s.edge.describe(&v, n, len(names))
 		if s.edge.status == "Edge 通过" {
 			switch {
 			case s.browser.consecutive >= 2:
 				v.Detail = s.browser.notice(s.page.checked)
+			case s.page.issue != "":
+				v.Detail = "系统首页" + s.page.issue + "，Edge 已读到仓库文件列表。请刷新原来的页面。"
 			case !s.data[release].ip.IsValid() || slices.Contains(s.skipped, release):
 				v.Detail = "Edge 已读到仓库。Release 附件未锁定，请查看附件行的状态。"
 			}
@@ -298,6 +326,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		if full {
 			nextFull = time.Now().Add(reselect)
 		}
+		s.page.retryAt = time.Time{}
+		if !s.data[web].ip.IsValid() {
+			s.page.reconsider()
+		}
 		prev := maps.Clone(s.data)
 		except := s.page.excluded()
 		if slices.Contains(except, prev[web].ip) {
@@ -320,7 +352,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		if n := m.detect(); n != s.network {
 			return reset(n, s.paused)
 		}
-		_, freshWeb := pending[web]
+		site, freshWeb := pending[web]
+		if freshWeb && !site.ip.IsValid() {
+			s.page.last = ""
+		}
 		maps.Copy(s.data, pending)
 		clear(pending)
 		wanted := make(map[string]netip.Addr)
@@ -366,6 +401,23 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 	fallback := func() error {
 		pending[web] = s.fallback(ctx, m)
 		return commit()
+	}
+	// Do not schedule a full survey early if only the main site needs help.
+	retryLater := func() {
+		if !s.edge.desktop || !s.data[release].ip.IsValid() {
+			due = time.Now().Add(30 * time.Second)
+		}
+	}
+	retrySite := func() error {
+		if !s.canRetry() || m.alternate == nil {
+			return nil
+		}
+		if n := m.detect(); n != s.network {
+			return reset(n, s.paused)
+		}
+		s.retrySite(ctx, m)
+		publish(states, s.view())
+		return nil
 	}
 	// A user switch and a failed system read invalidate only github.com.
 	// Unrelated probes may continue. Suppress later results from the old
@@ -413,7 +465,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			return fallback()
 		} else {
 			s.edge.recheck()
-			due = time.Now().Add(30 * time.Second)
+			retryLater()
 		}
 		return commit()
 	}
@@ -421,12 +473,17 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 		return e
 	}
 	for ctx.Err() == nil {
+		s.scheduleRetry(time.Now())
 		if !due.IsZero() && s.readyEdge() {
 			s.startEdge(ctx, m)
 			publish(states, s.view())
 		}
 		if !s.paused && s.network.Mode == "direct" && !s.busy && s.page.job.result == nil && !time.Now().Before(due) {
 			start()
+		} else if !s.page.retryAt.IsZero() && !time.Now().Before(s.page.retryAt) {
+			if e := retrySite(); e != nil {
+				return e
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -435,6 +492,10 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			switch action {
 			case "pause", "resume":
 				if e := reset(m.detect(), action == "pause"); e != nil {
+					return e
+				}
+			case "retry":
+				if e := retrySite(); e != nil {
 					return e
 				}
 			case "switch":
@@ -504,6 +565,22 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			ip := job.expected
 			s.page.cancel()
 			if job.edge {
+				if job.rescue {
+					s.page.provisional = netip.Addr{}
+					if page.reason == "" {
+						s.page.checked = ip
+					} else if !edgeFailure(page.reason) {
+						// An unavailable or cancelled browser proves nothing.
+						reason := s.page.issue
+						if resolutionError(page.reason) {
+							reason = page.reason
+						}
+						if e := replace(reason); e != nil {
+							return e
+						}
+						continue
+					}
+				}
 				if s.edge.relay == nil && edgeFailure(page.reason) {
 					s.edge.failed = append(s.edge.failed, s.data[web])
 					s.edge.status = page.reason
@@ -533,14 +610,28 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 					}
 				} else {
 					status := s.page.last
+					if job.retry {
+						status = page.next.status
+						if status == "" {
+							status = "未通过"
+						}
+					}
 					if status == "手动换址" {
 						status = "暂无备用"
 					}
 					s.data[web] = choice{status: status}
-					due = time.Now().Add(30 * time.Second)
+					retryLater()
 					publish(states, s.view())
 				}
 			} else if page.reason != "" {
+				if s.rescue(m, job, page.reason) {
+					publish(states, s.view())
+					continue
+				}
+				if job.rollback {
+					// Do not start an unbounded rotation after a failed relay.
+					s.page.replacements = maxReplacements
+				}
 				if e := replace(page.reason); e != nil {
 					return e
 				}
@@ -572,7 +663,7 @@ func (m monitor) run(ctx context.Context, states chan pinview.State, actions <-c
 			if nextFull.IsZero() { // A route change during commit reset this round.
 				continue
 			}
-			if !s.data[web].ip.IsValid() || !s.data[release].ip.IsValid() {
+			if (!s.edge.desktop && !s.data[web].ip.IsValid()) || !s.data[release].ip.IsValid() {
 				retry = min(health, max(30*time.Second, retry*2))
 				due = time.Now().Add(retry)
 			} else {

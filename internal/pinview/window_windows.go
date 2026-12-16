@@ -246,15 +246,25 @@ func (v *window) run(driver func(*window) error) error {
 	}
 }
 
+// Keep the label, action and enabled state together as the same button
+// changes roles. A running relay must always offer a return to direct mode.
+func (v *window) siteButton() (label, action string, enabled bool) {
+	switch {
+	case v.state.Relay:
+		return "退回直连", "switch", v.state.CanSwitch
+	case v.state.CanRetry:
+		return "重试主站", "retry", !v.state.Paused
+	default:
+		return "换主站 IP", "switch", v.state.CanSwitch
+	}
+}
+
 func (v *window) labels() [buttonCount]string {
 	pause := "暂停并恢复"
 	if v.state.Paused {
 		pause = "继续优选"
 	}
-	change := "换主站 IP"
-	if v.state.Relay {
-		change = "退回直连"
-	}
+	change, _, _ := v.siteButton()
 	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, "恢复并退出"}
 }
 
@@ -265,7 +275,8 @@ func (v *window) enabled(i int) bool {
 	case buttonEdge:
 		return v.state.CanEdge
 	case buttonSwitch:
-		return v.state.CanSwitch
+		_, _, enabled := v.siteButton()
+		return enabled
 	case buttonPause, buttonExit:
 		return true
 	}
@@ -281,7 +292,7 @@ func (v *window) activate(i int) {
 	case buttonEdge:
 		action = "edge"
 	case buttonSwitch:
-		action = "switch"
+		_, action, _ = v.siteButton()
 	case buttonPause:
 		action = "pause"
 		if v.state.Paused {
