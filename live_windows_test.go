@@ -505,8 +505,12 @@ func runnerAPIFile(t *testing.T, parent context.Context, router *route.Manager) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 80*time.Second)
 	defer cancel()
-	var api, other atomic.Int32
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(target string) {
+	var api, other, relay atomic.Int32
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		if info.Conn.RemoteAddr().String() == hostfile.RelayIP+":443" {
+			relay.Add(1)
+		}
+	}, GetConn: func(target string) {
 		if target == "api.github.com:443" {
 			api.Add(1)
 		} else {
@@ -526,10 +530,10 @@ func runnerAPIFile(t *testing.T, parent context.Context, router *route.Manager) 
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != runnerREADMEHash {
 		t.Fatal("API file checksum mismatch")
 	}
-	if api.Load() < 2 || other.Load() != 0 {
+	if api.Load() < 2 || other.Load() != 0 || relay.Load() < 2 {
 		t.Fatal("Raw link did not use only GitHub API endpoints")
 	}
-	t.Log("PASS v0.6.1 README SHA-256 through the API only, no Raw or web connection")
+	t.Log("PASS v0.6.1 README SHA-256 through the managed API relay only, no Raw or web connection")
 }
 
 // Stream one regular repository README to SHA-256. Never materialize any
