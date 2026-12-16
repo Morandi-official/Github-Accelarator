@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
 )
 
@@ -110,5 +111,68 @@ func TestWebResponseStallAndFreshness(t *testing.T) {
 				t.Fatal("stalled peer was offered again before a fresh TLS handshake", status)
 			}
 		}
+	}
+}
+
+func TestWebRotatesWithoutRetainingPreviousBrowserResult(t *testing.T) {
+	c, p, now := peerCase(t)
+	c.cfg.detect = func() winproxy.State { return c.current }
+	c.cfg.apply = func(map[string]netip.Addr) ([]string, error) { return nil, nil }
+	c.applied = nil
+	g := c.groups[web]
+	p.sample(now, "TLS", pinprobe.Sample{TLS: time.Second})
+	if err := c.commit(now); err != nil {
+		t.Fatal(err)
+	}
+	c.edgeStatus = "Edge 通过"
+	p.sample(now, "接力", pinprobe.Sample{Status: "接力失败"})
+	ip := netip.MustParseAddr("20.247.166.64")
+	g.seed([]route.Candidate{{IP: ip}}, false, now)
+	g.peers[ip].sample(now, "TLS", pinprobe.Sample{TLS: time.Millisecond})
+	if err := c.commit(now.Add(time.Second)); err != nil || c.edgeStatus != "" || !slices.Equal(c.routes()[web], []netip.Addr{ip}) {
+		t.Fatal(err, c.edgeStatus, c.routes())
+	}
+}
+func TestDNSRefreshUnderTotalWebOutage(t *testing.T) {
+	c, _, now := peerCase(t)
+	g := c.groups[web]
+	g.peers = map[netip.Addr]*peer{}
+	list := func(start, end int) []route.Candidate {
+		var out []route.Candidate
+		for i := start; i < end; i++ {
+			out = append(out, route.Candidate{IP: netip.AddrFrom4([4]byte{140, 82, 114, byte(i)})})
+		}
+		return out
+	}
+	g.seed(list(1, 13), false, now)
+	c.cfg.alternatives = func(time.Time) []route.Candidate { return list(25, 35) }
+	c.dnsJobs++
+	c.receive(event{host: web, kind: "DNS", dns: list(13, 25)}, now)
+	if len(g.peers) != 34 || c.webStats.extra != 10 || g.nextDNS.Sub(now) != 12*time.Second {
+		t.Fatal("missing candidates or recovery delayed", len(g.peers), g.nextDNS)
+	}
+}
+func TestPartialHintRecheckedAndClearedByBodyOnly(t *testing.T) {
+	c, p, now := peerCase(t)
+	var updates []bool
+	c.cfg.markPartial = func(key string, ip netip.Addr, v bool) {
+		if ip != p.ip {
+			t.Fatal(ip)
+		}
+		updates = append(updates, v)
+	}
+	p.sample(now, "TLS", pinprobe.Sample{})
+	send := func(k, status string) {
+		c.receive(event{kind: k, host: web, ip: p.ip, s: pinprobe.Sample{Status: status, Bytes: 200}}, now)
+	}
+	send("正文", pinprobe.NoWebHeaders)
+	now = now.Add(61 * time.Second)
+	send("TLS", "")
+	if !slices.Equal(updates, []bool{true}) || !p.partial || !p.healthy(now) || p.content(now) {
+		t.Fatal(updates, p)
+	}
+	send("正文", "")
+	if !slices.Equal(updates, []bool{true, false}) || p.partial || !p.content(now) {
+		t.Fatal("successful body did not revoke partial hint", updates, p)
 	}
 }

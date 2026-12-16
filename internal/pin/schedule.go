@@ -79,6 +79,14 @@ func (c *cycle) receive(e event, now time.Time) {
 				g.nextDNS = now.Add(20 * time.Second)
 			}
 		}
+		if len(g.ranked(now)) == 0 {
+			switch g.host {
+			case web:
+				g.nextDNS = now.Add(12 * time.Second)
+			case "www.github.com", "objects.github.com", "gist.github.com":
+				g.nextDNS = now.Add(time.Minute)
+			}
+		}
 		for _, d := range e.dns {
 			c.log.log(now, "来源 %s %s %s", e.host, d.IP, d.Source)
 		}
@@ -210,8 +218,15 @@ func (c *cycle) receive(e event, now time.Time) {
 			if !p.approved(now) {
 				c.pending[g.host] = slices.DeleteFunc(c.pending[g.host], func(ip netip.Addr) bool { return ip == p.ip })
 			}
-			if g.main && len(g.ranked(now)) == 0 && g.nextDNS.After(now.Add(15*time.Second)) {
-				g.nextDNS = now.Add(15 * time.Second)
+			if len(g.ranked(now)) == 0 {
+				switch {
+				case g.host == web:
+					g.nextDNS = minTime(g.nextDNS, now.Add(12*time.Second))
+				case g.main:
+					g.nextDNS = minTime(g.nextDNS, now.Add(15*time.Second))
+				case g.host == "www.github.com" || g.host == "objects.github.com" || g.host == "gist.github.com":
+					g.nextDNS = minTime(g.nextDNS, now.Add(time.Minute))
+				}
 			}
 			if p.blocked.After(now) {
 				c.log.log(now, "%s %s 暂停至 %s", g.host, p.ip, p.blocked.Format("15:04:05"))
@@ -483,4 +498,11 @@ func (c *cycle) startBrowser() {
 		}
 		c.send(event{kind: "edge", seq: seq, s: pinprobe.Sample{Status: check()}})
 	}()
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }

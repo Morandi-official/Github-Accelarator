@@ -270,6 +270,12 @@ func (c *cycle) commit(now time.Time) error {
 			delete(pool, h)
 		}
 		c.offered.Store(pool)
+		// A loopback row can be unchanged even though the browser will
+		// reach an entirely different set of web endpoints.
+		if len(before[web]) > 0 && len(pool[web]) > 0 && !slices.ContainsFunc(pool[web], func(ip netip.Addr) bool { return slices.Contains(before[web], ip) }) {
+			c.resetEdge()
+			c.log.log(now, "主站上游已全部更换，重新验证 Edge")
+		}
 		for _, h := range c.names {
 			if !slices.Equal(before[h], pool[h]) {
 				if len(pool[h]) > 0 {
@@ -456,6 +462,7 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 							return false, err
 						}
 						srv.Close()
+						c.offered.Store(map[string][]netip.Addr{})
 						l.log(now, "手动退回公网 IP")
 					} else if p := c.groups[web].peers[c.applied[web]]; p != nil && len(c.groups[web].ranked(now)) > 1 {
 						p.blocked = now.Add(cooldown)

@@ -53,6 +53,11 @@ func TestPinNetworkTransitions(t *testing.T) {
 			t.Errorf("missed %s change", name)
 		}
 	}
+	narrow := v6
+	narrow.routeBits = 48
+	if state(v4, v4, narrow) == initial {
+		t.Fatal("narrow route did not invalidate old IPv6 selection")
+	}
 	if state(v4, v4, none) == initial || state(none, none, v6).Mode != "direct" {
 		t.Fatal("IPv6-only changes not recognized")
 	}

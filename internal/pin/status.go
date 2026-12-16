@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
 )
@@ -71,7 +72,7 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 				r.Speed = "TCP 超时"
 			case "握手超时":
 				r.Speed = "TLS 超时"
-			case "TLS 通但无响应头":
+			case pinprobe.NoWebHeaders:
 				r.Speed = "TLS 通·无响应头"
 			}
 		} else if !g.looking && len(g.peers) == 0 {
@@ -185,7 +186,7 @@ func (c *cycle) view(now time.Time) pinview.State {
 	}
 	g := c.groups[web]
 	if !ok[web] && !slices.Contains(c.skipped, web) && now.Sub(c.started) > 8*time.Second {
-		if reason := g.lastFailure(now); !c.applied[web].IsValid() && (reason == "TLS 通但无响应头" || reason == "正文停滞") {
+		if reason := g.lastFailure(now); !c.applied[web].IsValid() && (reason == pinprobe.NoWebHeaders || reason == "正文停滞") {
 			v.Title = "主站" + reason + " · 已撤销映射"
 		}
 		if c.cfg.download != nil && c.top(api, now).IsValid() && !strings.Contains(v.Detail, "仓库与下载") {

@@ -174,7 +174,13 @@ func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
 		}
 		p := g.peers[ip]
 		if p == nil {
-			if len(g.peers) >= 32 {
+			capacity := 32
+			if g.host == web {
+				// Up to 12 cached + 12 current + 10 supplemental addresses,
+				// and room for some subsequent DNS rotation.
+				capacity = 40
+			}
+			if len(g.peers) >= capacity {
 				continue
 			}
 			p = &peer{ip: ip, mainSite: g.host == web}
