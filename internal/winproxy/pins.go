@@ -48,6 +48,7 @@ func pinState(state State, lookup func(netip.Addr) pinRoute) State {
 		digest.Write(key[:])
 		digest.Write(path.network[:])
 		digest.WriteByte(byte(path.source.Bits()))
+		digest.WriteByte(path.routeBits) // losing the IPv6 default invalidates cached AAAA candidates
 		addr := ip.As16()
 		digest.Write(addr[:])
 		gw := path.gateway.As16()

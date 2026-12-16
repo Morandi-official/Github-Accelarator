@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
 )
@@ -62,12 +63,20 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 		return r, false
 	}
 	g := c.groups[host]
-	ranked := g.ranked(now, true)
+	ranked := g.ranked(now)
 	if len(ranked) == 0 || !c.applied[host].IsValid() {
-		if g.status != "" {
-			r.Status, r.Speed = "等待重试", g.status
+		if reason := g.lastFailure(now); reason != "" {
+			r.Status, r.Speed = "未映射", reason
+			switch reason {
+			case "连接超时":
+				r.Speed = "TCP 超时"
+			case "握手超时":
+				r.Speed = "TLS 超时"
+			case pinprobe.NoWebHeaders:
+				r.Speed = "TLS 通·无响应头"
+			}
 		} else if !g.looking && len(g.peers) == 0 {
-			r.Status, r.Speed = "等待重试", "无候选"
+			r.Status, r.Speed = "未映射", "无候选"
 		}
 		return r, false
 	}
@@ -79,18 +88,13 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 		return r, false
 	}
 	r.IP = p.ip.String()
-	if c.relay != nil && len(relayPicks(ranked, now)) > 1 {
-		r.IP += fmt.Sprintf(" +%d", len(relayPicks(ranked, now))-1)
+	if n := len(c.routes()[host]); c.relay != nil && n > 1 {
+		r.IP += fmt.Sprintf(" +%d", n-1)
 	}
 	if p.latency > 0 {
 		r.Delay = fmt.Sprintf("%d ms", max(int64(1), p.latency.Milliseconds()))
 	}
 	switch {
-	case !p.healthy(now):
-		r.Status, r.Speed = "暂保留", "等待重试"
-		if g.status != "" {
-			r.Speed = g.status
-		}
 	case p.content(now):
 		r.Delay = fmt.Sprintf("%d ms", max(int64(1), p.body.TTFB.Milliseconds()))
 		r.Speed = rateText(p.body.BPS)
@@ -121,7 +125,7 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 
 func (c *cycle) view(now time.Time) pinview.State {
 	v := pinview.State{Adaptive: true, Relay: c.relay != nil, Route: "直连 · FlClash 未接管", Download: c.cfg.download != nil}
-	v.CanSwitch = v.Relay || len(c.groups[web].ranked(now, false)) > 1 && c.applied[web].IsValid()
+	v.CanSwitch = v.Relay || len(c.groups[web].ranked(now)) > 1 && c.applied[web].IsValid()
 	v.CanRetry = !v.Relay && !c.applied[web].IsValid()
 	v.CanEdge = c.cfg.edge != nil && !c.edgeBusy && c.applied[web].IsValid()
 	fresh, _ := c.mappings(now, true)
@@ -180,6 +184,25 @@ func (c *cycle) view(now time.Time) pinview.State {
 			v.Title, v.Detail, v.Problem = title, detail, true
 		}
 	}
+	g := c.groups[web]
+	if !ok[web] && !slices.Contains(c.skipped, web) && now.Sub(c.started) > 8*time.Second {
+		if reason := g.lastFailure(now); !c.applied[web].IsValid() && (reason == pinprobe.NoWebHeaders || reason == "正文停滞") {
+			v.Title = "主站" + reason + " · 已撤销映射"
+		}
+		if c.cfg.download != nil && c.top(api, now).IsValid() && !strings.Contains(v.Detail, "仓库与下载") {
+			v.Detail = "可点「仓库与下载」用 API 读取公开内容。登录和 HTTPS Git 仍需主站可用。"
+		}
+	}
+	if now.Before(c.repairUntil) {
+		v.Title, v.Problem = "已处理 hosts 映射与接力路由不一致", true
+		v.Detail = c.repairHost + " · " + c.domainState(c.repairHost, now)
+	}
+	service := fmt.Sprintf("上游 %d", len(c.routes()[web]))
+	if !v.Relay {
+		service = "公网直连"
+	}
+	v.WebSummary = fmt.Sprintf("主站候选 %d · %s · 最近 TLS %s · 正文 %s", len(g.peers), service, lastTime(g.lastHandshake), lastTime(g.lastContent))
+	v.DomainReport = c.domains(now)
 	v.Diagnostic = c.report(v, now)
 	return v
 }
@@ -187,6 +210,9 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Github-Accelarator · %s\r\n%s\r\n%s\r\n%s\r\nIPv6=%t · 临时 Edge 不代表日常窗口\r\n", v.Route, v.Title, v.Detail, c.cfg.policy, c.v6)
 	fmt.Fprint(&b, c.webStats.summary(), "\r\n")
+	if c.log.recorder == nil {
+		b.WriteString("本地诊断文件未启用，仅保留本次内存记录。\r\n")
+	}
 	for _, h := range c.names {
 		g := c.groups[h]
 		addr := "无映射"
@@ -195,11 +221,11 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 		} else if slices.Contains(c.skipped, h) {
 			addr = "已有手动记录"
 		}
-		fmt.Fprintf(&b, "%s  hosts=%s  候选=%d", h, addr, len(g.peers))
+		fmt.Fprintf(&b, "%s  hosts=%s  候选=%d  接力路由=%s  最近TLS=%s  最近正文=%s", h, addr, len(g.peers), routeText(c.routes()[h]), lastTime(g.lastHandshake), lastTime(g.lastContent))
 		if g.lastWinner.IsValid() {
 			fmt.Fprintf(&b, "  最近接力=%s", g.lastWinner)
 		}
-		b.WriteString("\r\n")
+		fmt.Fprintf(&b, "  %s\r\n", c.domainState(h, now))
 		for _, p := range g.peers {
 			state := "未通过"
 			if p.ok+p.bad == 0 {
@@ -216,6 +242,9 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 				state = "已验 TLS"
 			} else if p.blocked.After(now) {
 				state = "暂停至 " + p.blocked.Format("15:04:05")
+			}
+			if p.partial {
+				state += " · 半通待复核"
 			}
 			fmt.Fprintf(&b, "  %s %s %s 成功=%d 失败=%d 抖动=%d ms\r\n", p.ip, p.source, state, p.ok, p.bad, p.jitter.Milliseconds())
 			if p.pulse.Elapsed != 0 {

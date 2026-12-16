@@ -177,6 +177,10 @@ func TestSystemReadsCompleteAuthenticatedHTTP2Page(t *testing.T) {
 				t.Error("unwanted request header", name)
 			}
 		}
+		// Make the first byte observably later even on a Windows runner
+		// whose clock may report the same tick for an entire loopback GET.
+		// Keep the strict positive-duration assertion for both success paths.
+		time.Sleep(20 * time.Millisecond)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Encoding", "gzip")
 		io.WriteString(w, page)

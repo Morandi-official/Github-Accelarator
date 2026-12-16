@@ -30,7 +30,7 @@ func peerCase(t *testing.T) (*cycle, *peer, time.Time) {
 	return c, g.peers[ip], now
 }
 
-func TestStaleRelayUntilRevalidation(t *testing.T) {
+func TestWithdrawUnusableRelayUntilRevalidation(t *testing.T) {
 	c, p, now := peerCase(t)
 	if pins, _ := c.mappings(now, false); len(pins) > 0 {
 		t.Fatal("history alone cannot authorize a mapping")
@@ -48,10 +48,10 @@ func TestStaleRelayUntilRevalidation(t *testing.T) {
 	p.sample(now, "接力", pinprobe.Sample{Elapsed: time.Millisecond})
 	for _, d := range []time.Duration{time.Second, 61 * time.Second} {
 		pins, pool := c.mappings(now.Add(d), false)
-		if pins[web] != localWeb || len(pool[web]) != 0 {
-			t.Fatal("broke cooldown or abandoned hosts on transient failure")
+		if pins[web].IsValid() || len(pool[web]) != 0 {
+			t.Fatal("loopback hosts must be withdrawn with the last route")
 		}
-		if r, ok := c.row(web, now.Add(d)); ok || r.Status != "暂保留" {
+		if r, ok := c.row(web, now.Add(d)); ok || r.IP != "—" {
 			t.Fatal(r)
 		}
 	}

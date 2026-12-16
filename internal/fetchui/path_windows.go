@@ -36,7 +36,7 @@ func localPath(s string) bool {
 		!strings.HasSuffix(s, ".") && !strings.HasSuffix(s, " ")
 }
 
-func (v *dialog) selectPath(name string) (string, error) {
+func (v *dialog) selectPath(name, title string) (string, error) {
 	file := make([]uint16, 32768)
 	p, err := syscall.UTF16FromString(name)
 	if err != nil {
@@ -47,7 +47,7 @@ func (v *dialog) selectPath(name string) (string, error) {
 	// shortcut expansion and recent-items history. save refuses all overwrites.
 	dialog := fileDialog{
 		owner: v.hwnd, file: &file[0], maxFile: uint32(len(file)),
-		title: wide("保存 Release 附件"),
+		title: wide(title),
 		flags: 0x80000 | 0x800000 | 0x04 | 0x08 | 0x800 | 0x10000 | 0x100000 | 0x2000000,
 	}
 	dialog.size = uint32(unsafe.Sizeof(dialog))

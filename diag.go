@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/diaglog"
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
+	"github.com/Morandi-official/Github-Accelarator/internal/resolve"
+	"github.com/Morandi-official/Github-Accelarator/internal/route"
+	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
+)
+
+type diagReport struct {
+	Version      string               `json:"version"`
+	Started      time.Time            `json:"startedUtc"`
+	Elapsed      int64                `json:"elapsedMs"`
+	Mode         string               `json:"mode"`
+	IPv6         bool                 `json:"ipv6"`
+	Hosts        string               `json:"hostsState"`
+	HostsChanged bool                 `json:"hostsChanged"`
+	RouteChanged bool                 `json:"routeChanged"`
+	TimedOut     bool                 `json:"timedOut"`
+	Snapshot     string               `json:"snapshotUtc,omitempty"`
+	Fresh        bool                 `json:"snapshotFresh"`
+	Paths        []diagPath           `json:"paths"`
+	Candidates   []route.DirectSample `json:"candidates"`
+}
+
+type diagPath struct {
+	Host          string     `json:"host"`
+	Managed       string     `json:"managedIp,omitempty"`
+	System        []string   `json:"systemIps,omitempty"`
+	Resolution    string     `json:"resolution"`
+	SnapshotPeers *int       `json:"snapshotRelayCount,omitempty"`
+	Relay         *diagHTTPS `json:"relayHttps,omitempty"`
+}
+
+type diagHTTPS struct {
+	Status  string `json:"status"`
+	Code    int    `json:"httpCode"`
+	Elapsed int64  `json:"elapsedMs"`
+	TCP     int64  `json:"tcpMs,omitempty"`
+	TLS     int64  `json:"tlsMs,omitempty"`
+	TTFB    int64  `json:"ttfbMs,omitempty"`
+	First64 int64  `json:"first64Ms,omitempty"`
+	Bytes   int    `json:"bytes,omitempty"`
+}
+
+type diagConfig struct {
+	detect   func() winproxy.State
+	network  func() (string, bool)
+	pins     func() (map[string]netip.Addr, error)
+	lookup   func(context.Context, string, string) ([]netip.Addr, error)
+	relay    func(context.Context, string) (pinprobe.Sample, int)
+	direct   func(context.Context, []string) []route.DirectSample
+	snapshot func() (string, time.Time, error)
+	budget   time.Duration
+}
+
+func runDiag(ctx context.Context, args []string) error {
+	cfg := diagConfig{
+		detect: winproxy.DetectForPins, network: winproxy.CampusNetwork,
+		pins: hostfile.ManagedPins, lookup: net.DefaultResolver.LookupNetIP,
+		relay: pinprobe.RelayDiagnostic, direct: route.CollectDirect,
+		snapshot: diaglog.ReadSnapshot, budget: 90 * time.Second,
+	}
+	return cfg.command(ctx, args, os.Stdout)
+}
+
+func (c diagConfig) command(ctx context.Context, args []string, out io.Writer) error {
+	const usage = "ga diag [-json]    只读诊断系统解析、本机接力与 GitHub 主站直连，最长 90 秒"
+	asJSON := len(args) == 1 && (args[0] == "-json" || args[0] == "--json")
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	}
+	if len(args) > 0 && !asJSON {
+		return errors.New(usage)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := c.collect(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(r)
+	}
+	_, err := io.WriteString(out, r.text())
+	return err
+}
+
+func (c diagConfig) collect(parent context.Context) diagReport {
+	ctx, cancel := context.WithTimeout(parent, c.budget)
+	defer cancel()
+	now := time.Now()
+	state := c.detect()
+	r := diagReport{Version: version, Started: now.UTC(), Mode: state.Mode, Hosts: "已读取", Candidates: []route.DirectSample{}}
+	pins, err := c.pins()
+	if err != nil {
+		pins = nil
+		r.Hosts = "未能读取或校验管理段"
+		if errors.Is(err, errors.ErrUnsupported) {
+			r.Hosts = "仅 Windows 支持管理段"
+		}
+	}
+	// Schedule the seven common hosts first. Keep each result in a stable
+	// slot, irrespective of the order in which Windows answers.
+	names := hostfile.Hosts()
+	for _, h := range hostfile.AllHosts() {
+		if !slices.Contains(names, h) {
+			names = append(names, h)
+		}
+	}
+	for _, h := range names {
+		p := diagPath{Host: h, Resolution: "未检测"}
+		if ip := pins[h]; ip.IsValid() {
+			p.Managed = ip.String()
+		}
+		r.Paths = append(r.Paths, p)
+	}
+	if state.Mode == "direct" {
+		_, r.IPv6 = c.network()
+		done := make(chan struct{})
+		go func() {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if samples := c.direct(ctx, []string{"github.com"}); samples != nil {
+					r.Candidates = samples
+				}
+			}()
+			work := make(chan int, len(r.Paths))
+			for i := range r.Paths {
+				work <- i
+			}
+			close(work)
+			for range 5 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range work {
+						if ctx.Err() != nil {
+							return
+						}
+						c.checkPath(ctx, &r.Paths[i], r.IPv6)
+					}
+				}()
+			}
+			wg.Wait()
+			close(done)
+		}()
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+	wait:
+		for {
+			select {
+			case <-done:
+				break wait
+			case <-ticker.C:
+				if c.detect() != state {
+					r.RouteChanged = true
+					cancel()
+					<-done
+					break wait
+				}
+			}
+		}
+		r.RouteChanged = r.RouteChanged || c.detect() != state
+		if err == nil {
+			ending, e := c.pins()
+			r.HostsChanged = e != nil || !maps.Equal(pins, ending)
+		}
+	}
+	r.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if text, at, e := c.snapshot(); e == nil && !at.IsZero() {
+		r.Snapshot = at.UTC().Format(time.RFC3339)
+		age := time.Since(at)
+		r.Fresh = age >= 0 && age <= 30*time.Second
+		if r.Fresh && !r.HostsChanged && !r.RouteChanged && r.Mode == "direct" {
+			r.addCounts(text)
+		}
+	}
+	r.Elapsed = time.Since(now).Milliseconds()
+	return r
+}
+
+func (c diagConfig) checkPath(ctx context.Context, p *diagPath, v6 bool) {
+	family := "ip4"
+	if v6 {
+		family = "ip"
+	}
+	short, stop := context.WithTimeout(ctx, 2500*time.Millisecond)
+	ips, err := c.lookup(short, family, p.Host)
+	stop()
+	if ctx.Err() != nil {
+		return
+	}
+	p.Resolution = "解析失败"
+	if err == nil {
+		for _, ip := range ips {
+			ip = ip.Unmap()
+			if !ip.IsValid() || ip.Is6() && !v6 {
+				continue
+			}
+			value := ip.String()
+			if value != hostfile.RelayIP && !resolve.Public(ip) {
+				value = "非公网地址已隐藏"
+			}
+			if !slices.Contains(p.System, value) {
+				p.System = append(p.System, value)
+			}
+		}
+		switch {
+		case len(p.System) == 0:
+		case p.Managed != "" && (len(p.System) != 1 || p.System[0] != p.Managed):
+			p.Resolution = "与管理段不符"
+		case len(p.System) == 1 && p.System[0] == hostfile.RelayIP:
+			p.Resolution = "本机接力地址"
+		case p.Managed != "":
+			p.Resolution = "已选公网 IP"
+		default:
+			p.Resolution = "系统解析"
+		}
+	}
+	if p.Managed != hostfile.RelayIP || ctx.Err() != nil {
+		return
+	}
+	// A route or hosts change during the command must not turn an old
+	// loopback address into a new probe target.
+	active, e := c.pins()
+	if e != nil || ctx.Err() != nil || active[p.Host].String() != hostfile.RelayIP {
+		return
+	}
+	s, code := c.relay(ctx, p.Host)
+	status := s.Status
+	if status == "" {
+		status = "已收到响应头"
+		if p.Host == "github.com" {
+			status = "仓库正文通过"
+		}
+	}
+	p.Relay = &diagHTTPS{Status: status, Code: code, Elapsed: s.Elapsed.Milliseconds(), TCP: s.TCP.Milliseconds(), TLS: s.TLS.Milliseconds(), TTFB: s.TTFB.Milliseconds(), First64: s.First64.Milliseconds(), Bytes: s.Bytes}
+}
+
+// Never echo the snapshot. Accept only exact domain rows matching both
+// the managed address and the fixed route field. Zero and unknown differ.
+func (r *diagReport) addCounts(text string) {
+	for _, line := range strings.Split(text, "\n") {
+		host, fields, ok := strings.Cut(line, "  hosts="+hostfile.RelayIP+"  ")
+		if !ok {
+			continue
+		}
+		for _, p := range strings.Fields(fields) {
+			value, ok := strings.CutPrefix(p, "接力路由=")
+			if !ok {
+				continue
+			}
+			n := 0
+			if value != "无" {
+				for _, s := range strings.Split(value, ",") {
+					ip, err := netip.ParseAddr(s)
+					if err != nil || !resolve.Public(ip) {
+						n = -1
+						break
+					}
+					n++
+				}
+			}
+			if n < 0 || n > 3 {
+				break
+			}
+			for i := range r.Paths {
+				row := &r.Paths[i]
+				if row.Host == host && row.Managed == hostfile.RelayIP {
+					row.SnapshotPeers = &n
+					break
+				}
+			}
+			break
+		}
+	}
+}
+
+func (r diagReport) text() string {
+	var b strings.Builder
+	label := map[string]string{"direct": "直连", "tun": "FlClash TUN", "flclash": "FlClash 系统代理", "blocked": "代理状态待确认", "offline": "未联网"}[r.Mode]
+	fmt.Fprintf(&b, "Github-Accelarator %s · %s · %d ms\n网络 %s · IPv6 候选 %t · hosts %s\n", r.Version, r.Started.Format(time.RFC3339), r.Elapsed, label, r.IPv6, r.Hosts)
+	if r.Mode != "direct" {
+		b.WriteString("当前未使用直连，已跳过主动探测。\n")
+	}
+	if r.TimedOut {
+		b.WriteString("已达诊断时限，未测项目不代表失败。\n")
+	}
+	if r.RouteChanged || r.HostsChanged {
+		b.WriteString("检测过程中网络或 hosts 已变化，请在网络稳定后重新检测。\n")
+	}
+	if r.Snapshot == "" {
+		b.WriteString("无运行快照。\n")
+	} else {
+		fmt.Fprintf(&b, "运行快照 %s", r.Snapshot)
+		if !r.Fresh {
+			b.WriteString("（已过期，接力路由未知）")
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("\n系统路径（hosts 仅列本程序记录，浏览器缓存或代理可能不同）\n")
+	b.WriteString("接力实测固定访问本机映射。除主站外仅检查 HTTP 响应头，跳转或 404 不代表下载成功。\n")
+	for _, p := range r.Paths {
+		fmt.Fprintf(&b, "%s  hosts=%s  %s", p.Host, diagDefault(p.Managed, "—"), p.Resolution)
+		if len(p.System) > 0 {
+			fmt.Fprintf(&b, " %s", strings.Join(p.System, ","))
+		}
+		if p.SnapshotPeers != nil {
+			fmt.Fprintf(&b, "  快照上游=%d", *p.SnapshotPeers)
+		}
+		if s := p.Relay; s != nil {
+			fmt.Fprintf(&b, "  接力=%s %d ms", s.Status, s.Elapsed)
+			if s.Code > 0 {
+				fmt.Fprintf(&b, " HTTP %d", s.Code)
+			}
+			if p.Host == "github.com" {
+				fmt.Fprintf(&b, " TCP=%d ms TLS=%d ms TTFB=%d ms 首64KiB=%d ms 正文=%d B", s.TCP, s.TLS, s.TTFB, s.First64, s.Bytes)
+			}
+		}
+		b.WriteByte('\n')
+	}
+	if r.Mode == "direct" {
+		b.WriteString("\ngithub.com 直连候选（单位 ms，0 表示未达到该阶段或低于计时精度）\n")
+		b.WriteString("每个地址先验证 TLS，再新建连接读取仓库正文。\n")
+		for _, s := range r.Candidates {
+			ip := "—"
+			if s.IP.IsValid() {
+				ip = s.IP.String()
+			}
+			fmt.Fprintf(&b, "%s %s  初测 TCP=%d TLS=%d %s  复测 TCP=%d TLS=%d TTFB=%d 首64KiB=%d 正文=%d B 总计=%d %s\n",
+				ip, s.Source, s.ProbeTCPMS, s.ProbeTLSMS, diagDefault(s.ProbeStatus, "通过"), s.TCPMS, s.TLSMS, s.TTFBMS, s.First64MS, s.Bytes, s.ElapsedMS, diagDefault(s.Status, "正文通过"))
+		}
+		if len(r.Candidates) == 0 {
+			b.WriteString("未获得候选结果。\n")
+		}
+	}
+	return b.String()
+}
+func diagDefault(s, fallback string) string {
+	if s != "" {
+		return s
+	}
+	return fallback
+}

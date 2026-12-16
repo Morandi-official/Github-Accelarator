@@ -1,4 +1,4 @@
-// Package fetchui provides a read-only GitHub preview and Release downloads for ordinary users.
+// Package fetchui provides a read-only GitHub preview, public Release and source downloads for ordinary users.
 package fetchui
 
 import (
@@ -50,9 +50,23 @@ func download(ctx context.Context, link, path string, report io.Writer) error {
 	}
 	router := route.ManageCampusDownload()
 	defer router.Close()
-	client := release.Client(router)
+	client := release.APIClient(router)
 	defer client.CloseIdleConnections()
 	return save.Download(ctx, client, link, path, 4, report)
+}
+
+// Archive downloads deliberately use one stream. A generated tarball
+// cannot be assumed to have a stable byte range for resuming later.
+func downloadSource(ctx context.Context, link, path string, report io.Writer) error {
+	if _, err := release.SourceName(link); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	router := route.ManageCampusDownload()
+	defer router.Close()
+	return release.Source(ctx, router, link, path, report)
 }
 
 func result(err error, line string) string {

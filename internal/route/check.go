@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -94,10 +95,14 @@ type checkPool struct {
 	recent                 map[netip.AddrPort]bool
 	seen                   map[netip.AddrPort]bool
 	lookedUp, supplemented bool
+	ipv4Only               bool
 }
 
 func (r *Router) pool(host string) *checkPool {
 	p := &checkPool{initial: make(map[netip.AddrPort]bool), seen: make(map[netip.AddrPort]bool)}
+	// The compatibility browser's TLS-only check can see both an old
+	// cached AAAA record and the Raw bootstrap set. Gate both on Windows.
+	p.ipv4Only = runtime.GOOS == "windows" && !directIPv6()
 	if coreHost(host) {
 		p.recent = r.failureSnapshot(host)
 	}
@@ -119,7 +124,7 @@ func (r *Router) pool(host string) *checkPool {
 }
 
 func (p *checkPool) offer(addr netip.AddrPort) {
-	if p.seen[addr] {
+	if p.seen[addr] || p.ipv4Only && !addr.Addr().Unmap().Is4() {
 		return
 	}
 	p.seen[addr] = true
@@ -150,7 +155,7 @@ func (p *checkPool) next(ctx context.Context, r *Router, host string, tried []ne
 	}
 	if len(p.queue) == 0 && !p.supplemented && r.doh && ctx.Err() == nil {
 		p.supplemented = true
-		backup := candidates(bootstrap(host, time.Now()))
+		backup := candidates(r.probeHints(host))
 		lookup := ctx
 		if coreHost(host) && slices.ContainsFunc(backup, func(ip netip.Addr) bool {
 			addr := netip.AddrPortFrom(ip, 443)

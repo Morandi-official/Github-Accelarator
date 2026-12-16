@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/diaglog"
 	"github.com/Morandi-official/Github-Accelarator/internal/edgeprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
@@ -24,6 +25,8 @@ type poolServer interface {
 	CountHost(string) uint64
 }
 type campusConfig struct {
+	partials     func(string) []netip.Addr
+	markPartial  func(string, netip.Addr, bool)
 	detect       func() winproxy.State
 	network      func() (string, bool)
 	load         func(string) map[string][]netip.Addr
@@ -41,10 +44,12 @@ type campusConfig struct {
 	download     func()
 	policy       string
 	interval     time.Duration
+	recorder     journal
 }
 
 func defaults() campusConfig {
 	return campusConfig{
+		partials: winproxy.WebPartials, markPartial: winproxy.MarkWebPartial,
 		detect: winproxy.DetectForPins, network: winproxy.CampusNetwork, load: winproxy.LoadPeers, save: winproxy.SavePeers, apply: hostfile.Apply,
 		lookup: route.CampusCandidates, beat: pinprobe.Heartbeat,
 		recheck: pinprobe.RecheckWeb, alternatives: route.WebAlternatives, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
@@ -86,6 +91,8 @@ type cycle struct {
 	edgeCancel                     context.CancelFunc
 	edgeSeq                        int
 	webStats                       webAttempts
+	repairUntil                    time.Time
+	repairHost                     string
 }
 
 func (cfg campusConfig) begin(parent context.Context, state winproxy.State, direct bool, log *timeline, now time.Time) *cycle {
@@ -110,12 +117,29 @@ func (cfg campusConfig) begin(parent context.Context, state winproxy.State, dire
 			g.seed([]route.Candidate{{IP: ip, Source: "历史"}}, v6, now)
 		}
 	}
+	if cfg.partials != nil {
+		for _, ip := range cfg.partials(key) {
+			if p := c.groups[web].peers[ip.Unmap()]; p != nil {
+				p.partial = true
+				p.source = "历史·半通"
+			}
+		}
+	}
 	c.log.log(now, "新网络。IPv6=%t，历史地址一律重新验证", v6)
 	if !direct {
 		c.offered.Store(map[string][]netip.Addr{})
 		// Remove the hosts rows before closing the listener on every exit path.
 		server, err := cfg.listen(context.WithoutCancel(ctx), func(h string) []netip.Addr {
-			return c.offered.Load().(map[string][]netip.Addr)[h]
+			ips := c.routes()[h]
+			if len(ips) == 0 {
+				// Only an allowed SNI reaches this callback. Cached loopback
+				// addresses can outlive a withdrawn hosts row in a browser.
+				select {
+				case c.events <- event{kind: "无路由", host: h}:
+				default:
+				}
+			}
+			return ips
 		}, func(h string, ip netip.Addr, d time.Duration, ok bool) {
 			s := pinprobe.Sample{Elapsed: d}
 			if !ok {
@@ -149,7 +173,7 @@ func (c *cycle) mappings(now time.Time, public bool) (map[string]netip.Addr, map
 	pool := map[string][]netip.Addr{}
 	for _, host := range c.names {
 		g := c.groups[host]
-		ranked := g.ranked(now, !public)
+		ranked := g.ranked(now)
 		if public {
 			if !g.main || !c.applied[host].IsValid() {
 				continue
@@ -178,8 +202,10 @@ func (c *cycle) mappings(now time.Time, public bool) (map[string]netip.Addr, map
 			pins[host] = best.ip
 			continue
 		}
-		pins[host] = localWeb
-		pool[host] = relayPicks(ranked, now)
+		if ips := relayPicks(ranked, now); len(ips) > 0 {
+			pool[host] = ips
+			pins[host] = localWeb
+		}
 	}
 	return pins, pool
 }
@@ -188,9 +214,29 @@ var changedRoute = errors.New("网络已切换")
 
 func (c *cycle) commit(now time.Time) error {
 	pins, pool := c.mappings(now, false)
+	before := c.routes()
+	if c.relay != nil {
+		for host, ip := range c.applied {
+			if ip == localWeb && len(before[host]) == 0 {
+				c.alertRoute(host, now)
+			}
+		}
+	}
 	if !maps.Equal(c.desired, pins) || !now.Before(c.review) {
 		if c.cfg.detect() != c.current || c.ctx.Err() != nil {
 			return changedRoute
+		}
+		// Prepare new upstreams BEFORE publishing the hosts block. Keep
+		// outgoing routes until Windows has removed the old rows. Never
+		// mutate either snapshot while a session may be reading it.
+		if c.relay != nil {
+			staged := maps.Clone(pool)
+			for host, old := range before {
+				if len(staged[host]) == 0 && c.applied[host] == localWeb {
+					staged[host] = old
+				}
+			}
+			c.offered.Store(staged)
 		}
 		skipped, err := c.cfg.apply(pins)
 		if err != nil {
@@ -199,7 +245,7 @@ func (c *cycle) commit(now time.Time) error {
 		if c.cfg.detect() != c.current || c.ctx.Err() != nil {
 			return changedRoute
 		}
-		c.desired, c.skipped, c.review = pins, skipped, now.Add(30*time.Second)
+		c.desired, c.skipped, c.review = pins, skipped, now.Add(2*time.Second)
 		actual := maps.Clone(pins)
 		for _, host := range skipped {
 			delete(actual, host)
@@ -224,6 +270,21 @@ func (c *cycle) commit(now time.Time) error {
 			delete(pool, h)
 		}
 		c.offered.Store(pool)
+		// A loopback row can be unchanged even though the browser will
+		// reach an entirely different set of web endpoints.
+		if len(before[web]) > 0 && len(pool[web]) > 0 && !slices.ContainsFunc(pool[web], func(ip netip.Addr) bool { return slices.Contains(before[web], ip) }) {
+			c.resetEdge()
+			c.log.log(now, "主站上游已全部更换，重新验证 Edge")
+		}
+		for _, h := range c.names {
+			if !slices.Equal(before[h], pool[h]) {
+				if len(pool[h]) > 0 {
+					c.log.log(now, "%s 接力路由 %v", h, pool[h])
+				} else {
+					c.log.log(now, "%s 撤销接力路由", h)
+				}
+			}
+		}
 	}
 	if !now.Before(c.saveAt) && len(c.pending) > 0 {
 		c.cfg.save(c.key, c.pending)
@@ -265,6 +326,10 @@ func RunDesktop(ctx context.Context, states chan pinview.State, actions <-chan s
 func RunWindow(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string, download func(), directOnly bool) (bool, error) {
 	cfg := defaults()
 	cfg.edge, cfg.download = check, download
+	if recorder, err := diaglog.Open(); err == nil && recorder != nil {
+		cfg.recorder = recorder
+		defer recorder.Close()
+	}
 	return cfg.run(ctx, states, actions, directOnly)
 }
 
@@ -273,7 +338,15 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 	defer ticker.Stop()
 	var c *cycle
 	var events <-chan event
-	var l timeline
+	l := timeline{recorder: cfg.recorder}
+	var snapshotAt time.Time
+	sendState := func(v pinview.State, now time.Time) {
+		if cfg.recorder != nil && !now.Before(snapshotAt) {
+			cfg.recorder.Snapshot(v.Diagnostic)
+			snapshotAt = now.Add(2 * time.Second)
+		}
+		publish(states, v)
+	}
 	paused := false
 	var current winproxy.State
 	clear := func() error {
@@ -286,7 +359,12 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 			c = nil
 			events = nil
 		}
-		l.log(time.Now(), "撤销本程序的 hosts 映射")
+		if e == nil {
+			l.log(time.Now(), "已撤销本程序的 hosts 映射")
+		} else {
+			l.log(time.Now(), "撤销 hosts 映射失败")
+		}
+		snapshotAt = time.Time{}
 		return e
 	}
 	defer func() {
@@ -329,9 +407,9 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 				return false, err
 			}
 			c.schedule(now)
-			publish(states, c.view(now))
+			sendState(c.view(now), now)
 		} else {
-			publish(states, cfg.inactive(current, paused, &l))
+			sendState(cfg.inactive(current, paused, &l), now)
 		}
 	wait:
 		for {
@@ -384,8 +462,9 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 							return false, err
 						}
 						srv.Close()
+						c.offered.Store(map[string][]netip.Addr{})
 						l.log(now, "手动退回公网 IP")
-					} else if p := c.groups[web].peers[c.applied[web]]; p != nil && len(c.groups[web].ranked(now, false)) > 1 {
+					} else if p := c.groups[web].peers[c.applied[web]]; p != nil && len(c.groups[web].ranked(now)) > 1 {
 						p.blocked = now.Add(cooldown)
 						p.nextTLS = p.blocked
 					}

@@ -54,7 +54,7 @@ func TestDialogLayout(t *testing.T) {
 	}
 	defer user.NewProc("DestroyWindow").Call(hwnd)
 	v := dialog{ctx: context.Background(), user: user, hwnd: hwnd}
-	for _, id := range []uintptr{linkID, pathID, statusID, startID, stopID, readID, summaryID, assetID} {
+	for _, id := range []uintptr{linkID, pathID, statusID, startID, stopID, readID, summaryID, assetID, sourceID} {
 		if v.item(id) == 0 {
 			t.Fatal("missing control", id)
 		}
@@ -143,12 +143,43 @@ func TestRepositoryPreview(t *testing.T) {
 			t.Fatal("job did not finish")
 		}
 	}
-	v.text(linkID, " "+repo+" ")
-	if !enable(readID) || enable(startID) || enable(assetID) || v.job != nil {
-		t.Fatal("pasting a repository must only enable preview")
+	// No network or disk I/O should occur until an explicit selection.
+	var chosenName, chosenTitle string
+	v.choosePath = func(name, title string) (string, error) {
+		chosenName, chosenTitle = name, title
+		return "", nil
 	}
+	for _, s := range []string{"https://github.com/acme/demo/releases", "https://github.com/acme/demo/releases/latest", direct, "https://example.org"} {
+		v.text(linkID, s)
+		if enable(sourceID) {
+			t.Fatal("source should require repository or explicit tag", s)
+		}
+		command(sourceID, 0)
+		if chosenName != "" || v.job != nil {
+			t.Fatal("stale command opened archive picker")
+		}
+	}
+	for _, s := range []string{"https://github.com/acme/demo", repo} {
+		chosenName = ""
+		v.text(linkID, " "+s+" ")
+		if !enable(readID) || !enable(sourceID) || enable(startID) || enable(assetID) || v.job != nil || chosenName != "" {
+			t.Fatal("pasting a repository must only enable preview and archive actions")
+		}
+		command(sourceID, 0)
+		want, err := release.SourceName(s)
+		if err != nil || chosenName != want || !strings.Contains(chosenTitle, "源码") || !strings.HasSuffix(chosenName, ".tar.gz") || v.job != nil || v.choosing {
+			t.Fatal("archive picker cancellation", chosenName, chosenTitle, err)
+		}
+	}
+	picker := v.choosePath
+	v.choosePath = func(name, title string) (string, error) { return "project.exe", nil }
+	command(sourceID, 0)
+	if v.job != nil || !strings.Contains(v.last, ".tar.gz") {
+		t.Fatal("incorrect source extension accepted")
+	}
+	v.choosePath = picker
 	command(readID, 0)
-	if v.job == nil || enable(linkID) || enable(readID) || enable(startID) {
+	if v.job == nil || enable(linkID) || enable(readID) || enable(startID) || enable(sourceID) {
 		t.Fatal("input unlocked during preview")
 	}
 	wait()
@@ -167,9 +198,17 @@ func TestRepositoryPreview(t *testing.T) {
 	if !enable(startID) || v.selected(v.link()) != base+"demo.tar.gz" {
 		t.Fatal("wrong attachment selected")
 	}
+	command(startID, 0)
+	if chosenName != "demo.tar.gz" || !strings.Contains(chosenTitle, "Release") || v.job != nil {
+		t.Fatal("a Release attachment with tar.gz suffix must not use the source path")
+	}
 	v.text(linkID, direct)
 	if len(v.assets) != 0 || v.source != "" || enable(assetID) || enable(readID) || !enable(startID) || v.selected(v.link()) != direct {
 		t.Fatal("stale repository or broken direct link")
+	}
+	command(startID, 0)
+	if chosenName != "demo.zip" || !strings.Contains(chosenTitle, "Release") || v.job != nil {
+		t.Fatal("direct attachment picker cancellation")
 	}
 	v.text(linkID, repo)
 	if enable(startID) || v.selected(v.link()) != "" {
@@ -191,7 +230,19 @@ func TestRepositoryPreview(t *testing.T) {
 	}
 	command(readID, 0)
 	wait()
-	if enable(assetID) || enable(startID) || !strings.Contains(v.last, "没有") {
+	if enable(assetID) || enable(startID) || !enable(sourceID) || !strings.Contains(v.last, "没有") {
 		t.Fatal("README-only state", v.last)
+	}
+
+	ctx, job := v.begin("")
+	job.archive = true
+	command(stopID, 0)
+	if ctx.Err() == nil || !strings.Contains(v.last, "源码") || strings.Contains(v.last, "断点") {
+		t.Fatal("archive cancellation status", v.last)
+	}
+	job.done <- ctx.Err()
+	wait()
+	if !enable(sourceID) || v.last != "已取消下载" {
+		t.Fatal("archive cancellation did not restore controls")
 	}
 }

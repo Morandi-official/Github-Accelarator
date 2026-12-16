@@ -66,6 +66,7 @@ func newCampusFixture(t *testing.T) *campusFixture {
 	f.mode.Store(winproxy.State{Mode: "direct"})
 	cfg := defaults()
 	cfg.policy = "test"
+	cfg.partials, cfg.markPartial = nil, nil
 	cfg.alternatives = nil
 	cfg.recheck = nil
 	cfg.detect = func() winproxy.State { return f.mode.Load().(winproxy.State) }

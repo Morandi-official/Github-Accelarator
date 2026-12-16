@@ -39,14 +39,19 @@ type peer struct {
 	pulse, body                                         pinprobe.Sample
 	ok, bad, misses                                     int
 	tlsBusy, bodyBusy, official                         bool
-	longWeb, alternate                                  bool
+	longWeb, alternate, mainSite, partial               bool
+	lastAttempt                                         time.Time
 }
 
 func (p *peer) approved(now time.Time) bool {
 	return !p.lastTLS.IsZero() && now.Sub(p.lastTLS) < staleLimit && resolve.Public(p.ip)
 }
 func (p *peer) healthy(now time.Time) bool {
-	return p.approved(now) && p.blocked.IsZero() && now.Sub(p.lastTLS) < freshness
+	limit := freshness
+	if p.mainSite {
+		limit = 90 * time.Second
+	}
+	return p.approved(now) && p.blocked.IsZero() && now.Sub(p.lastTLS) < limit
 }
 func (p *peer) content(now time.Time) bool {
 	return p.healthy(now) && !p.lastBody.IsZero() && now.Sub(p.lastBody) < staleLimit && p.body.Status == "" && p.body.Bytes > 0
@@ -65,6 +70,9 @@ func (p *peer) score(now time.Time) float64 {
 		}
 	} else if p.body.Status != "" {
 		score -= 30
+	}
+	if p.partial {
+		score -= 16
 	}
 	if p.misses > 0 {
 		score -= 22
@@ -97,7 +105,7 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 		}
 		// A failed race excludes only this peer. Canceled losing sockets
 		// do not constitute failures. Never stop existing data transfers.
-		if hard || p.misses >= 2 || kind == "接力" || kind == "正文" && s.Status == "正文停滞" {
+		if hard || p.misses >= 2 || kind == "接力" || kind == "正文" && (s.Status == "正文停滞" || s.Status == pinprobe.NoWebHeaders) {
 			p.blocked = now.Add(cooldown)
 			p.nextTLS = p.blocked
 			p.lastBody = time.Time{}
@@ -141,14 +149,15 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 }
 
 type group struct {
-	host                           string
-	main                           bool
-	peers                          map[netip.Addr]*peer
-	nextDNS, nextPulse, nextRescue time.Time
-	rescue                         *peer
-	looking                        bool
-	status                         string
-	lastWinner, prior              netip.Addr
+	host                                                 string
+	main                                                 bool
+	peers                                                map[netip.Addr]*peer
+	nextDNS, nextPulse, nextRescue                       time.Time
+	rescue                                               *peer
+	looking                                              bool
+	status                                               string
+	lastWinner, prior                                    netip.Addr
+	lastHandshake, lastContent, lastNoRoute, nextExplore time.Time
 }
 
 func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
@@ -165,10 +174,16 @@ func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
 		}
 		p := g.peers[ip]
 		if p == nil {
-			if len(g.peers) >= 32 {
+			capacity := 32
+			if g.host == web {
+				// Up to 12 cached + 12 current + 10 supplemental addresses,
+				// and room for some subsequent DNS rotation.
+				capacity = 40
+			}
+			if len(g.peers) >= capacity {
 				continue
 			}
-			p = &peer{ip: ip}
+			p = &peer{ip: ip, mainSite: g.host == web}
 			g.peers[ip] = p
 		}
 		p.seen = now
@@ -179,17 +194,12 @@ func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
 		}
 	}
 }
-func (g *group) ranked(now time.Time, allowStale bool) []*peer {
-	var ready, old []*peer
+func (g *group) ranked(now time.Time) []*peer {
+	var ready []*peer
 	for _, p := range g.peers {
 		if p.healthy(now) {
 			ready = append(ready, p)
-		} else if allowStale && p.approved(now) {
-			old = append(old, p)
 		}
-	}
-	if len(ready) == 0 && allowStale {
-		ready = old
 	}
 	slices.SortFunc(ready, func(a, b *peer) int {
 		good := func(p *peer) bool { return p.content(now) && !p.body.Slow && p.misses == 0 }
@@ -217,7 +227,7 @@ func (g *group) ranked(now time.Time, allowStale bool) []*peer {
 func relayPicks(ranked []*peer, now time.Time) []netip.Addr {
 	var good, backups []netip.Addr
 	for _, p := range ranked {
-		if !p.blocked.IsZero() {
+		if !p.healthy(now) {
 			continue
 		}
 		if p.content(now) && !p.body.Slow && p.misses == 0 {
@@ -232,13 +242,24 @@ func relayPicks(ranked []*peer, now time.Time) []netip.Addr {
 	return append(good, backups[:min(len(backups), 3-len(good))]...)
 }
 
-type timeline struct{ lines []string }
+type journal interface {
+	Event(string)
+	Snapshot(string)
+}
+type timeline struct {
+	lines    []string
+	recorder journal
+}
 
 func (l *timeline) log(t time.Time, format string, args ...any) {
 	if len(l.lines) >= 320 {
 		l.lines = slices.Clone(l.lines[len(l.lines)-260:])
 	}
-	l.lines = append(l.lines, t.Format("15:04:05")+" "+fmt.Sprintf(format, args...))
+	line := t.Format("15:04:05") + " " + fmt.Sprintf(format, args...)
+	l.lines = append(l.lines, line)
+	if l.recorder != nil {
+		l.recorder.Event(line)
+	}
 }
 func sampleReport(s pinprobe.Sample) string {
 	status := s.Status

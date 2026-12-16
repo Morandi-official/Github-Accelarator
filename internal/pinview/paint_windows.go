@@ -60,7 +60,7 @@ func (v *window) createFonts() {
 // exact-domain-only row so all seven mappings and the stop action remain visible.
 type geometry struct {
 	width, height, pad, brand, hero, table, footer int
-	buttonHeight, gap                              int
+	buttonHeight, gap, routeEnd                    int
 	buttons                                        [buttonCount]rect
 }
 
@@ -81,6 +81,19 @@ func (v *window) layout(r rect) geometry {
 		bottom = p(8)
 	}
 	l.table = l.brand + l.hero + l.gap
+	l.routeEnd = w - l.pad
+	for _, i := range []int{buttonProxy, buttonDomains} {
+		if !v.enabled(i) {
+			continue
+		}
+		width := p(95)
+		if i == buttonProxy {
+			width = p(113)
+		}
+		y := (l.brand - p(32)) / 2
+		l.buttons[i] = bounds(l.routeEnd-width, y, l.routeEnd, y+p(32))
+		l.routeEnd -= width + l.gap
+	}
 	// The status line spans the full width above a single toolbar. Hidden
 	// actions take no room, even at the minimum usable client width.
 	count := 0
@@ -192,12 +205,12 @@ func (v *window) draw(dc uintptr, r rect) {
 		gdi.NewProc("Polygon").Call(dc, uintptr(unsafe.Pointer(&shape[0])), uintptr(len(shape)))
 	}
 	c.text("Github-Accelarator", fontBrand, ink, x+p(45), 0, x+p(197), l.brand, 0)
-	c.text("v"+strings.TrimPrefix(v.version, "v"), fontSmall, muted, x+p(201), 0, x+p(330), l.brand, 0)
+	c.text("v"+strings.TrimPrefix(v.version, "v"), fontSmall, muted, x+p(201), 0, x+p(274), l.brand, 0)
 	route := v.state.Route
 	if route == "" {
 		route = "系统 hosts"
 	}
-	c.text(route, fontNormal, muted, x+p(335), 0, end, l.brand, right)
+	c.text(route, fontNormal, muted, x+p(278), 0, l.routeEnd-p(4), l.brand, right)
 
 	y, b := l.brand, l.brand+l.hero
 	c.box(x, y, end, b, p(13), navy)
@@ -215,9 +228,20 @@ func (v *window) draw(dc uintptr, r rect) {
 		tag = "接力运行"
 	}
 	mid := y + l.hero/2
-	c.text(v.state.Title, fontTitle, white, x+p(20), y+p(7), end-p(133), mid+p(6), 0)
-	c.text(v.state.Detail, fontNormal, 0xcbe1eb, x+p(20), mid, end-p(16), b-p(6), 0)
+	if v.state.WebSummary != "" {
+		split := y + l.hero*2/5
+		detailEnd := split + l.hero*3/10
+		c.text(v.state.Title, fontTitle, white, x+p(20), y+p(4), end-p(133), split+p(2), 0)
+		c.text(v.state.Detail, fontNormal, 0xcbe1eb, x+p(20), split, end-p(16), detailEnd, 0)
+		c.text(v.state.WebSummary, fontSmall, mint, x+p(20), detailEnd, end-p(16), b-p(4), 0)
+	} else {
+		c.text(v.state.Title, fontTitle, white, x+p(20), y+p(7), end-p(133), mid+p(6), 0)
+		c.text(v.state.Detail, fontNormal, 0xcbe1eb, x+p(20), mid, end-p(16), b-p(6), 0)
+	}
 	badgeX, badgeY := end-p(118), mid-p(15)
+	if v.state.WebSummary != "" {
+		badgeY = y + l.hero/5 + p(2)
+	}
 	c.box(badgeX, badgeY-p(13), end-p(18), badgeY+p(13), p(13), 0x233e50)
 	c.box(badgeX+p(14), badgeY-p(4), badgeX+p(22), badgeY+p(4), p(4), accent)
 	c.text(tag, fontSmall, accent, badgeX+p(26), badgeY-p(13), end-p(26), badgeY+p(13), center)
@@ -226,6 +250,11 @@ func (v *window) draw(dc uintptr, r rect) {
 	y, b = l.table, l.height-l.footer
 	c.box(x, y, end, b, p(11), line)
 	c.box(x+1, y+1, end-1, b-1, p(11), white)
+	noticeEnd := int(l.button(buttonRefresh).top)
+	if v.snapshot != "" {
+		c.text("详情是打开时的快照。点击「返回列表」后重新打开可更新，复制诊断会复制这份快照。", fontSmall, muted, x, b, end, noticeEnd, 0)
+		return
+	}
 	left, last := x+p(16), end-p(16)
 	width := last - left
 	status := last - p(110)
@@ -298,7 +327,10 @@ func (v *window) draw(dc uintptr, r rect) {
 		c.box(status+p(14), mid-half, last, mid+half, half, bg)
 		c.text(value(row.Status), fontSmall, fg, status+p(14), y, last, z, center)
 	}
-	noticeEnd := int(l.button(buttonRefresh).top)
+	if !v.proxyUntil.IsZero() {
+		c.text("请在 FlClash 中开启系统代理或 TUN，优选将自动暂停并撤销映射。本次操作只切换窗口。", fontSmall, teal, x, b, end, noticeEnd, 0)
+		return
+	}
 	rightEnd := end
 	if v.state.Adaptive {
 		legend := "＋数字表示备用 IP 数量"
@@ -316,11 +348,12 @@ func statusColors(status string) (fg, bg int) {
 	case status == "Edge 通过", status == "接力通过", status == "已验证", status == "接力中", strings.HasPrefix(status, "已锁定"):
 		return teal, 0xddf7ed
 	case strings.Contains(status, "未通过"), strings.Contains(status, "失败"),
-		strings.HasSuffix(status, "超时"), strings.HasSuffix(status, "不符"):
+		strings.HasSuffix(status, "超时"), strings.HasSuffix(status, "不符"),
+		strings.Contains(status, "无路由"), strings.Contains(status, "停滞"):
 		return 0xa13a2a, 0xffeee8
 	case status == "Edge 检测", status == "待验证", status == "待测速", strings.HasSuffix(status, "中"):
 		return 0x1a619a, 0xe9f3ff
-	case status == "波动", status == "仅系统", status == "暂无备用", status == "等待重试", status == "传输慢", status == "仅握手", status == "暂保留", strings.HasPrefix(status, "待重试"):
+	case status == "波动", status == "仅系统", status == "暂无备用", status == "等待重试", status == "传输慢", status == "仅握手", status == "暂保留", status == "半通", strings.Contains(status, "未映射"), strings.HasPrefix(status, "待重试"):
 		return 0x865005, 0xfff4dc
 	}
 	return muted, 0xf0f4f7

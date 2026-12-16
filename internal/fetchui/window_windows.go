@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -20,7 +21,8 @@ var (
 )
 
 type transfer struct {
-	source   string          // Nonempty only for a repository lookup.
+	preview  string          // Nonempty only for a repository lookup.
+	archive  bool            // Source tarballs never leave a checkpoint.
 	listing  release.Listing // Read on the UI thread only after receiving done.
 	cancel   context.CancelFunc
 	done     chan error
@@ -29,6 +31,7 @@ type transfer struct {
 }
 
 type dialog struct {
+	choosePath        func(name, title string) (string, error)
 	lookup            func(context.Context, string) (release.Listing, error)
 	source            string
 	assets            []release.Attachment
@@ -56,6 +59,7 @@ func Show(ctx context.Context) error {
 		return err
 	}
 	v := &dialog{ctx: ctx, lookup: readRepository}
+	v.choosePath = v.selectPath
 	if !active.CompareAndSwap(nil, v) {
 		return errors.New("下载窗口已打开")
 	}
@@ -147,8 +151,34 @@ func (v *dialog) start() {
 		v.user.NewProc("SetFocus").Call(v.item(linkID))
 		return
 	}
+	v.save(link, name, false)
+}
+
+func (v *dialog) startSource() {
+	if v.choosing || v.job != nil || v.ctx.Err() != nil {
+		return
+	}
+	link := v.link()
+	name, err := release.SourceName(link)
+	if err != nil {
+		v.status("下载源码请使用公开仓库链接，或用 /releases/tag/版本号 指定版本。")
+		return
+	}
+	v.save(link, name, true)
+}
+
+// Only the local user picks the destination. A cancelled picker starts no
+// worker, sends no network request and does not affect the previous result.
+func (v *dialog) save(link, name string, archive bool) {
+	title, status := "保存 Release 附件", "正在优先通过 GitHub API 获取公开附件，检查本地断点…"
+	fetch := download
+	if archive {
+		title = "保存" + sourceLabel(link) + "源码压缩包 (.tar.gz)"
+		status = "正在通过 GitHub API 获取源码压缩包，使用单路连接且不保留断点…"
+		fetch = downloadSource
+	}
 	v.choosing = true
-	path, err := v.selectPath(name)
+	path, err := v.choosePath(name, title)
 	v.choosing = false
 	if err != nil {
 		v.status(err.Error())
@@ -157,20 +187,25 @@ func (v *dialog) start() {
 	if path == "" || v.ctx.Err() != nil {
 		return
 	}
+	if archive && !strings.HasSuffix(strings.ToLower(path), ".tar.gz") {
+		v.status("源码将保存为压缩包，请保留文件名末尾的 .tar.gz。")
+		return
+	}
 	v.text(pathID, path)
-	v.status("正在连接 GitHub，检查附件和本地断点…")
+	v.status(status)
 	ctx, job := v.begin("")
+	job.archive = archive
 	go func() {
-		job.done <- download(ctx, link, path, &job.report)
+		job.done <- fetch(ctx, link, path, &job.report)
 	}()
 }
 
-func (v *dialog) begin(source string) (context.Context, *transfer) {
+func (v *dialog) begin(preview string) (context.Context, *transfer) {
 	ctx, cancel := context.WithCancel(v.ctx)
-	job := &transfer{cancel: cancel, done: make(chan error, 1), source: source}
+	job := &transfer{cancel: cancel, done: make(chan error, 1), preview: preview}
 	v.job = job
 	v.controls()
-	if source != "" {
+	if preview != "" {
 		v.text(stopID, "取消读取")
 	} else {
 		v.text(stopID, "取消下载")
@@ -191,8 +226,10 @@ func (v *dialog) stop(closeWindow bool) {
 	v.job.stopping = true
 	v.job.cancel()
 	v.enable(stopID, false)
-	if v.job.source != "" {
+	if v.job.preview != "" {
 		v.status("正在取消读取…")
+	} else if v.job.archive {
+		v.status("正在取消源码下载…")
 	} else {
 		v.status("正在停止下载，等待保存可用的断点…")
 	}
@@ -214,7 +251,7 @@ func (v *dialog) tick() {
 			v.stop(true)
 			return
 		}
-		if job.source != "" {
+		if job.preview != "" {
 			v.showListing(job, err)
 		} else {
 			v.status(result(err, job.report.text()))
@@ -223,7 +260,7 @@ func (v *dialog) tick() {
 		v.enable(stopID, true)
 		v.text(stopID, "关闭")
 		focus := uintptr(linkID)
-		if job.source != "" && len(v.assets) > 0 {
+		if job.preview != "" && len(v.assets) > 0 {
 			focus = assetID
 		}
 		v.user.NewProc("SetFocus").Call(v.item(focus))
@@ -261,6 +298,8 @@ func dialogProc(hwnd, msg, wp, lp uintptr) uintptr {
 			v.read()
 		case startID:
 			v.start()
+		case sourceID:
+			v.startSource()
 		case stopID:
 			v.stop(false)
 		default:

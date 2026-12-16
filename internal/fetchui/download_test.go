@@ -55,3 +55,29 @@ func TestScopeBeforeIO(t *testing.T) {
 		t.Fatal("missing platform guard")
 	}
 }
+
+func TestSourceScopeBeforeIO(t *testing.T) {
+	// The UI accepts only a root repository or an explicit tag. An ambiguous
+	// /latest page must never silently return the default branch.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, link := range []string{
+		"https://github.com/acme/demo",
+		"https://github.com/acme/demo/releases/tag/v1/",
+	} {
+		if err := downloadSource(ctx, link, "", nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("source cancellation %q: %v", link, err)
+		}
+	}
+	for _, link := range []string{
+		"", "https://example.com/acme/demo",
+		"https://github.com/acme/demo/releases",
+		"https://github.com/acme/demo/releases/latest",
+		"https://github.com/acme/demo/releases/download/v1/demo.tar.gz",
+		"https://github.com/acme/demo/releases/tag/v1?access_token=hidden",
+	} {
+		if err := downloadSource(ctx, link, "", nil); err == nil || errors.Is(err, context.Canceled) {
+			t.Fatalf("bad source accepted: %q", link)
+		}
+	}
+}

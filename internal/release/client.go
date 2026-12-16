@@ -1,4 +1,4 @@
-// Package release confines accelerated transfers to GitHub release assets.
+// Package release confines transfers to public GitHub assets and source archives.
 // Authentication, browser cookies and signed download URLs are never
 // requested from the panel. Android can hand off an existing CDN ticket
 // privately via the child process's stdin.
@@ -88,7 +88,10 @@ func valid(link string) bool { return ValidLink(link) || validTicket(link) }
 
 // No token is ever sent to another origin, even via a Referer header. The
 // downloader sends GETs only, with no redirect back to a user-supplied URL.
-type restricted struct{ http.RoundTripper }
+type restricted struct {
+	http.RoundTripper
+	preferAPI bool
+}
 
 func (t restricted) CloseIdleConnections() {
 	if c, ok := t.RoundTripper.(interface{ CloseIdleConnections() }); ok {
@@ -116,6 +119,16 @@ func (t restricted) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func Client(router *route.Manager) *http.Client {
+	return downloadClient(router, false)
+}
+
+// APIClient is for the public repository dialog. It can resolve the download
+// without opening a connection to github.com, even for a pasted direct link.
+func APIClient(router *route.Manager) *http.Client {
+	return downloadClient(router, true)
+}
+
+func downloadClient(router *route.Manager, preferAPI bool) *http.Client {
 	// Distinct TCP connections let different workers learn different CDN
 	// paths. Reuse each established connection between chunks.
 	tr := &http.Transport{
@@ -131,7 +144,7 @@ func Client(router *route.Manager) *http.Client {
 			return route.DialHTTPS(route.WithBulk(ctx), host, router.Dial)
 		},
 	}
-	return &http.Client{Transport: restricted{tr}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	return &http.Client{Transport: restricted{tr, preferAPI}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) > 4 || !valid(req.URL.String()) {
 			return ErrLink
 		}

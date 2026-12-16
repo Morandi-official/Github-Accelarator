@@ -51,3 +51,15 @@ func TestRepositoryCancelledBeforeIO(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestArchiveLabels(t *testing.T) {
+	for link, want := range map[string]string{
+		"https://github.com/acme/demo":                  "默认分支",
+		"https://github.com/releases/tag/":              "默认分支",
+		"https://github.com/acme/demo/releases/tag/v1/": "指定版本",
+	} {
+		if got := sourceLabel(link); got != want {
+			t.Errorf("label %s got %q, want %q", link, got, want)
+		}
+	}
+}

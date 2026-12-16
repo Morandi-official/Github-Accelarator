@@ -12,8 +12,10 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/resolve"
@@ -33,6 +35,22 @@ const (
 	// used by the single-address selector. This covers the entire transfer.
 	sampleDigest = "8b5ab5802b0c96f20148616e6e65c9f66396f74a1fb69f075c5d67f23fb67828"
 )
+
+// NoWebHeaders means the fresh HTTPS connection reached the response
+// stage, but timed out without receiving even the first HTTP byte.
+const NoWebHeaders = "TLS 通但无响应头"
+
+func connectionStatus(ctx context.Context, p *pageProbe, err error) string {
+	status := p.status(safeError(ctx, err))
+	if status == pageInterruptions[stageConnect] {
+		var code syscall.Errno
+		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
+			runtime.GOOS == "windows" && errors.As(err, &code) && (code == 10051 || code == 10065) {
+			return "网络不可达"
+		}
+	}
+	return status
+}
 
 // Sample never contains a signed URL, response payload or transport error.
 // TCP and TLS are durations of individual stages. TTFB, First64 and Elapsed
@@ -69,7 +87,7 @@ func heartbeat(ctx context.Context, host string, ip netip.Addr, tcpLimit, tlsLim
 	s := Sample{TCP: time.Since(start)}
 	if err != nil {
 		s.Elapsed = s.TCP
-		s.Status = (&pageProbe{}).status(safeError(connect, err))
+		s.Status = connectionStatus(connect, &pageProbe{}, err)
 		stop()
 		return s
 	}
@@ -187,6 +205,7 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 	start := time.Now()
 	var p pageProbe
 	var tcp, tlsEnd, first atomic.Int64
+	var sawFirst atomic.Bool
 	defer func() {
 		s.Elapsed = time.Since(start)
 		s.TTFB = time.Duration(first.Load())
@@ -206,10 +225,13 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		TLSHandshakeStart:    func() { tcp.Store(time.Since(start).Nanoseconds()); p.stage.Store(stageTLS) },
-		TLSHandshakeDone:     func(tls.ConnectionState, error) { tlsEnd.Store(time.Since(start).Nanoseconds()) },
-		GotConn:              func(httptrace.GotConnInfo) { p.stage.Store(stageHeaders) },
-		GotFirstResponseByte: func() { first.CompareAndSwap(0, time.Since(start).Nanoseconds()) },
+		TLSHandshakeStart: func() { tcp.Store(time.Since(start).Nanoseconds()); p.stage.Store(stageTLS) },
+		TLSHandshakeDone:  func(tls.ConnectionState, error) { tlsEnd.Store(time.Since(start).Nanoseconds()) },
+		GotConn:           func(httptrace.GotConnInfo) { p.stage.Store(stageHeaders) },
+		GotFirstResponseByte: func() {
+			sawFirst.Store(true)
+			first.CompareAndSwap(0, time.Since(start).Nanoseconds())
+		},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil)
 	if err != nil {
@@ -224,7 +246,10 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 	}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		s.Status = p.status(safeError(ctx, err))
+		s.Status = connectionStatus(ctx, &p, err)
+		if host == web && ctx.Err() == nil && s.Status == pageTimeouts[stageHeaders] && !sawFirst.Load() {
+			s.Status = NoWebHeaders
+		}
 		return
 	}
 	defer resp.Body.Close()
