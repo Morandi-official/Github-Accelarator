@@ -35,17 +35,17 @@ func TestWindowsExclusiveLoopback(t *testing.T) {
 		}
 		return opt
 	}}
-	if other, err := reuse.Listen(ctx, "tcp4", "127.0.0.73:443"); err == nil {
+	if other, err := reuse.Listen(ctx, "tcp4", "127.0.73.1:443"); err == nil {
 		other.Close()
 		t.Fatal("SO_REUSEADDR overrode exclusive binding")
 	}
-	bad := connect(t, "127.0.0.73:443")
+	bad := connect(t, "127.0.73.1:443")
 	bad.Write(helloFor(t, "api.github.com"))
 	wantClosed(t, bad)
 	if len(out) != 0 {
 		t.Fatal("wrong SNI admitted")
 	}
-	c := connect(t, "127.0.0.73:443")
+	c := connect(t, "127.0.73.1:443")
 	h := helloFor(t, "github.com")
 	c.Write(h)
 	peer := out.receive(t, h)

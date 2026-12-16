@@ -106,7 +106,7 @@ func systemDirect(ctx context.Context, host string, ipv6 bool) []Candidate {
 	ips, _ := net.DefaultResolver.LookupNetIP(ctx, family, host+".")
 	var out []Candidate
 	for _, ip := range ips {
-		if resolve.Public(ip) && (ipv6 || ip.Unmap().Is4()) {
+		if resolve.PublicForHost(host, ip) && (ipv6 || ip.Unmap().Is4()) {
 			out = append(out, Candidate{ip.Unmap(), "系统 DNS"})
 			if len(out) == 12 {
 				break
@@ -135,7 +135,7 @@ func (d directSurvey) candidates(ctx context.Context, host string, ipv6 bool) []
 	var rows []DirectSample
 	for _, c := range seeds {
 		ip := c.IP.Unmap()
-		if !resolve.Public(c.IP) || seen[ip] || !ipv6 && !ip.Is4() {
+		if !resolve.PublicForHost(host, c.IP) || seen[ip] || !ipv6 && !ip.Is4() {
 			continue
 		}
 		seen[ip] = true

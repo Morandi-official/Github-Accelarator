@@ -271,3 +271,17 @@ func TestDirectExtendedWebRetry(t *testing.T) {
 		t.Fatal(err, string(encoded))
 	}
 }
+
+func TestDirectWebExcludesCDNAnswers(t *testing.T) {
+	good := netip.MustParseAddr("140.82.116.3")
+	d := directSurvey{
+		lookup: func(context.Context, string, bool) []Candidate {
+			return []Candidate{{netip.MustParseAddr("185.199.110.133"), "系统 DNS"}, {good, "DNSPod"}}
+		},
+		extra: []Candidate{{netip.MustParseAddr("2606:50c0:8000::154"), "自定义"}},
+	}
+	got := d.candidates(context.Background(), directWeb, true)
+	if len(got) != 1 || got[0].IP != good {
+		t.Fatal("asset backend leaked into web candidates", got)
+	}
+}

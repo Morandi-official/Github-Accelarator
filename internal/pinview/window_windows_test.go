@@ -28,7 +28,7 @@ func TestNativeWindow(t *testing.T) {
 		Gentle:     true,
 		Problem:    true,
 		Route:      "直连 · FlClash 未接管",
-		WebSummary: "主站候选 12 · 上游 3 · 最近 TLS 12:17:56 · 正文 12:17:59",
+		WebSummary: "主站候选 12 · 上游 3 · 首选 192.0.2.34 · 近 30 秒 820 KiB/s · 正文 12:17:59",
 		DomainReport: "主站    github.com    正文可达 · 候选 12\r\n" +
 			"头像    avatars.githubusercontent.com    未映射 · 连接超时 · 候选 4 · 下次重试 12:18:15\r\n" +
 			"gist.github.com    未映射 · 连接超时\r\n" +
@@ -52,7 +52,7 @@ func TestNativeWindow(t *testing.T) {
 	states <- fixture
 	copied := ""
 	focusRequests := 0
-	v := &window{ctx: ctx, version: "0.6.3", states: states, actions: actions,
+	v := &window{ctx: ctx, version: "0.6.4", states: states, actions: actions,
 		onProxy:    func() { focusRequests++ },
 		copyReport: func(hwnd uintptr, text string) bool { copied = text; return hwnd != 0 },
 	}

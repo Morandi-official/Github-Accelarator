@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 )
 
 func testFiles(t *testing.T) *files {
@@ -33,15 +33,16 @@ func TestSafeLines(t *testing.T) {
 		"Authorization: Basic never", "header BEARER never", "github_pat_never", "ghp_never", "api_key=never",
 		"user@example.com", "file?sig=never", "name=never\r\nother", "x\x00y", "dir=Z:\\Users\\never",
 		"S-1-5-21-1234", "SSID=Edu", "10.8.8.8:443", "192.168.1.10.", "[fe80::1]:443",
+		"127.0.73.0", "127.0.73.31:443", "127.0.0.1", "[::1]:443",
 		"00-11-22-33-44-55", "2026-10-01 \u202E", "ip 198.18.0.9", strings.Repeat("a", maxEvent+1),
 	} {
 		if safeLine(s) != redacted {
 			t.Errorf("sensitive line accepted: %q", s[:min(60, len(s))])
 		}
 	}
-	for _, host := range tunnel.Hosts() {
+	for _, host := range hostfile.AllHosts() {
 		for _, s := range []string{
-			host + "  hosts=127.0.0.73  候选=17  接力路由=140.82.113.4,20.205.243.166  最近TLS=12:01:00  最近正文=暂无",
+			host + "  hosts=" + hostfile.RelayAddr(host).String() + "  候选=17  接力路由=140.82.113.4,20.205.243.166  最近TLS=12:01:00  最近正文=暂无",
 			"来源 " + host + " 2606:50c0:8000::154 系统 DNS、Google、内置",
 			"12:01:00 正文 " + host + " 140.82.113.4 成功 TCP=21 TLS=40 TTFB=82 64KiB=62 总计=175 ms 字节=524288 速率=2859001 B/s",
 		} {
@@ -183,7 +184,7 @@ func TestAsyncCloseDrainsEventsAndInvalidatesSnapshot(t *testing.T) {
 		r.Close()
 		t.Fatal("stale snapshot still visible")
 	}
-	r.Event("hosts github.com → 127.0.0.73")
+	r.Event("hosts github.com → " + hostfile.RelayIP)
 	r.Event("https://example.test/private-token")
 	r.Event(strings.Repeat("0", maxEvent+1))
 	var wg sync.WaitGroup

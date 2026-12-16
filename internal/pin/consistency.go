@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 )
 
@@ -30,7 +31,7 @@ func (c *cycle) routeMiss(g *group, now time.Time) {
 		return
 	}
 	g.lastNoRoute = now
-	if c.applied[g.host] == localWeb {
+	if c.applied[g.host] == hostfile.RelayAddr(g.host) {
 		c.alertRoute(g.host, now)
 	} else {
 		c.log.log(now, "%s 本机收到连接但无路由，当前未映射，客户端可能缓存旧地址", g.host)
@@ -55,11 +56,11 @@ func (c *cycle) domainState(h string, now time.Time) string {
 		return "未映射 · 已有手动记录"
 	}
 	if ip := c.applied[h]; ip.IsValid() {
-		if ip != localWeb {
+		if ip != hostfile.RelayAddr(h) {
 			return "公网 IP · " + ip.String()
 		}
 		if n := len(c.routes()[h]); n > 0 {
-			return fmt.Sprintf("本机接力 · %d 条上游", n)
+			return fmt.Sprintf("接力 %s · %d 条上游", ip, n)
 		}
 		return "已映射但接力无路由"
 	}
@@ -84,6 +85,9 @@ func (c *cycle) nextCheck(h string, now time.Time) string {
 		return "手动记录"
 	}
 	g := c.groups[h]
+	if c.cdn.outage && slices.Contains(fileHosts[:], h) {
+		return "联合复测 " + lastTime(c.cdn.next)
+	}
 	if g.looking {
 		return "查询中"
 	}

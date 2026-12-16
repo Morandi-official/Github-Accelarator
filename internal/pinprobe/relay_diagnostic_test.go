@@ -10,6 +10,8 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"testing"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 )
 
 func TestRelayDiagnosticRestrictsAddressAndSNI(t *testing.T) {
@@ -23,7 +25,7 @@ func TestRelayDiagnosticRestrictsAddressAndSNI(t *testing.T) {
 	calls := 0
 	tr := relayTransport(canceled, web, func(ctx context.Context, n, a string) (net.Conn, error) {
 		calls++
-		if ctx.Err() == nil || n != "tcp4" || a != "127.0.0.73:443" {
+		if ctx.Err() == nil || n != "tcp4" || a != "127.0.73.1:443" {
 			t.Fatal("nonlocal target or detached cancellation")
 		}
 		return nil, ctx.Err()
@@ -80,5 +82,30 @@ func TestRelayDiagnosticHEADDoesNotFollowRedirects(t *testing.T) {
 	})
 	if s, code := relayRequest(context.Background(), api, tr); code != 0 || s.Status != "握手失败" {
 		t.Fatal(s, code)
+	}
+}
+
+func TestRelayDiagnosticDedicatedListeners(t *testing.T) {
+	targets := make(map[string]string)
+	for _, host := range hostfile.AllHosts() {
+		tr := relayTransport(context.Background(), host, func(_ context.Context, network, address string) (net.Conn, error) {
+			if network != "tcp4" || address != hostfile.RelayAddr(host).String()+":443" {
+				t.Fatalf("misrouted %s to %s", host, address)
+			}
+			if owner := targets[address]; owner != "" {
+				t.Fatalf("%s shares %s with %s", host, address, owner)
+			}
+			targets[address] = host
+			return nil, context.Canceled
+		})
+		if tr.TLSClientConfig.ServerName != host || tr.TLSClientConfig.InsecureSkipVerify {
+			t.Fatal("wrong SNI or verification")
+		}
+		if _, err := tr.DialContext(context.Background(), "tcp", host+":443"); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+	if len(targets) != len(hostfile.AllHosts()) {
+		t.Fatal("missing loopback target")
 	}
 }

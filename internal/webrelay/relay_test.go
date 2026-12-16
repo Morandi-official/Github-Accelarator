@@ -34,8 +34,8 @@ func local(t *testing.T, dial dialFunc) (*Server, context.CancelFunc, string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	var addr string
-	s, err := start(ctx, verified, func(context.Context) (net.Listener, error) {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
+	s, err := start(ctx, verified, func(_ context.Context, ip netip.Addr) (net.Listener, error) {
+		l, err := net.Listen("tcp4", ip.String()+":0")
 		if err == nil {
 			addr = l.Addr().String()
 		}
@@ -209,10 +209,11 @@ func TestRaceOnlyTheClientHello(t *testing.T) {
 	wantClosed(t, c)
 }
 
-func testRelay(t *testing.T, pool bool, dial dialFunc) (*Server, string) {
+func testRelay(t *testing.T, pool bool, host string, dial dialFunc) (*Server, string) {
 	t.Helper()
 	if pool {
-		return localPool(t, func(string) []netip.Addr { return verified }, make(reports, 8), dial)
+		s, addrs := localPool(t, func(string) []netip.Addr { return verified }, make(reports, 8), dial)
+		return s, addrs[host]
 	}
 	s, _, addr := local(t, dial)
 	return s, addr
@@ -238,7 +239,7 @@ func checkSingleAttempt(t *testing.T, pool bool) {
 	binary.BigEndian.PutUint16(fragmented[67:], uint16(len(h)-64))
 	for _, hello := range [][]byte{early, fragmented} {
 		out := make(attempts, 8)
-		s, addr := testRelay(t, pool, out.dial)
+		s, addr := testRelay(t, pool, "github.com", out.dial)
 		c := connect(t, addr)
 		c.Write(hello)
 		a := out.receive(t, hello)
@@ -318,7 +319,7 @@ func checkEndToEndTLS(t *testing.T, pool bool, host string) {
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 	cfg := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	s, addr := testRelay(t, pool, func(_ context.Context, _, target string) (net.Conn, error) {
+	s, addr := testRelay(t, pool, host, func(_ context.Context, _, target string) (net.Conn, error) {
 		if target != "20.247.166.64:443" {
 			return nil, errors.New("unavailable")
 		}

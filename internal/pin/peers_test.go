@@ -109,9 +109,9 @@ func TestRealTransferOutranksQuickHandshake(t *testing.T) {
 	c, p, now := peerCase(t)
 	g := c.groups[web]
 	p.sample(now, "正文", pinprobe.Sample{Bytes: 1 << 17, BPS: 128 << 10, TLS: time.Second})
-	fastTLS := &peer{ip: netip.MustParseAddr("20.205.243.166")}
+	fastTLS := &peer{mainSite: true, ip: netip.MustParseAddr("20.205.243.166")}
 	fastTLS.sample(now, "正文", pinprobe.Sample{Bytes: 1 << 17, BPS: 12 << 10, TLS: time.Millisecond, Slow: true})
-	better := &peer{ip: netip.MustParseAddr("140.82.113.3")}
+	better := &peer{mainSite: true, ip: netip.MustParseAddr("140.82.113.3")}
 	better.sample(now, "正文", pinprobe.Sample{Bytes: 1 << 17, BPS: 3 << 20, TLS: time.Second})
 	g.peers[fastTLS.ip] = fastTLS
 	g.peers[better.ip] = better

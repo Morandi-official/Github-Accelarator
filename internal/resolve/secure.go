@@ -72,7 +72,7 @@ collect:
 		select {
 		case b := <-results:
 			pending--
-			batches[b.order] = publicBatch(b.ips)
+			batches[b.order] = publicBatch(host, b.ips, now)
 		case <-ctx.Done():
 			break collect
 		}
@@ -89,6 +89,17 @@ collect:
 	return ips, nil
 }
 
+// These exact addresses also appear in the published web ranges. They
+// are observed resource backends, independent of the snapshot lifetime.
+var assetAddrs = []netip.Addr{
+	netip.MustParseAddr("185.199.108.215"), netip.MustParseAddr("185.199.109.215"), netip.MustParseAddr("185.199.110.215"), netip.MustParseAddr("185.199.111.215"),
+	netip.MustParseAddr("2606:50c0:8000::215"), netip.MustParseAddr("2606:50c0:8001::215"), netip.MustParseAddr("2606:50c0:8002::215"), netip.MustParseAddr("2606:50c0:8003::215"),
+}
+var avatarAddrs = []netip.Addr{
+	netip.MustParseAddr("185.199.108.133"), netip.MustParseAddr("185.199.109.133"), netip.MustParseAddr("185.199.110.133"), netip.MustParseAddr("185.199.111.133"),
+	netip.MustParseAddr("2606:50c0:8000::154"), netip.MustParseAddr("2606:50c0:8001::154"), netip.MustParseAddr("2606:50c0:8002::154"), netip.MustParseAddr("2606:50c0:8003::154"),
+}
+
 // Individual public A and AAAA answers, not subnet expansions. See
 // docs/pin-dns.md. The original four names have separate snapshots in route.
 func auxiliary(host string, now time.Time) []netip.Addr {
@@ -96,27 +107,17 @@ func auxiliary(host string, now time.Time) []netip.Addr {
 	if now.Before(observed.Add(-24*time.Hour)) || !now.Before(time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)) {
 		return nil
 	}
-	var answers []string
+	var ips []netip.Addr
 	switch host {
 	case "github.githubassets.com":
-		answers = []string{
-			"185.199.108.215", "185.199.109.215", "185.199.110.215", "185.199.111.215",
-			"2606:50c0:8000::215", "2606:50c0:8001::215", "2606:50c0:8002::215", "2606:50c0:8003::215",
-		}
+		ips = assetAddrs
 	case "avatars.githubusercontent.com":
-		answers = []string{
-			"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133",
-			"2606:50c0:8000::154", "2606:50c0:8001::154", "2606:50c0:8002::154", "2606:50c0:8003::154",
-		}
+		ips = avatarAddrs
 	case "codeload.github.com":
-		answers = []string{
-			"20.27.177.114", "20.200.245.246", "20.205.243.165", "20.247.166.65",
-			"140.82.112.10", "4.236.95.113", "20.172.24.161", "140.82.112.9",
+		ips = []netip.Addr{
+			netip.MustParseAddr("20.27.177.114"), netip.MustParseAddr("20.200.245.246"), netip.MustParseAddr("20.205.243.165"), netip.MustParseAddr("20.247.166.65"),
+			netip.MustParseAddr("140.82.112.10"), netip.MustParseAddr("4.236.95.113"), netip.MustParseAddr("20.172.24.161"), netip.MustParseAddr("140.82.112.9"),
 		}
 	}
-	var ips []netip.Addr
-	for _, s := range answers {
-		ips = append(ips, netip.MustParseAddr(s))
-	}
-	return publicBatch(ips)
+	return publicBatch(host, ips, now)
 }

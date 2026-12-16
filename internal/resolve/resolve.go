@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,10 +30,22 @@ var special = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"), // 6to4
 	netip.MustParsePrefix("3fff::/20"),
-	// Known bogus GitHub answers. Exclude only the observed addresses,
-	// even when they arrive through DoH or a previously cached candidate.
-	netip.MustParsePrefix("46.82.174.68/32"),
-	netip.MustParsePrefix("159.106.121.75/32"),
+}
+
+// Keep exact observed addresses separate from special-use networks. A clean
+// upgrade may need to remove, but never reuse, an old entry from this set.
+var bogusAnswers = []netip.Addr{
+	netip.MustParseAddr("46.82.174.68"),
+	netip.MustParseAddr("159.106.121.75"),
+	netip.MustParseAddr("37.61.54.158"),
+	netip.MustParseAddr("59.24.3.173"),
+	netip.MustParseAddr("203.98.7.65"),
+	netip.MustParseAddr("159.24.3.173"),
+}
+
+// IsBogusAnswer only identifies individual known incorrect DNS answers.
+func IsBogusAnswer(ip netip.Addr) bool {
+	return slices.Contains(bogusAnswers, ip.Unmap())
 }
 
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
@@ -43,7 +56,7 @@ func Public(ip netip.Addr) bool {
 		return false
 	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.Is6() && !globalIPv6.Contains(ip)) {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.Is6() && !globalIPv6.Contains(ip)) || IsBogusAnswer(ip) {
 		return false
 	}
 	for _, block := range special {
@@ -52,6 +65,22 @@ func Public(ip netip.Addr) bool {
 		}
 	}
 	return true
+}
+
+// PublicForHost also rejects known asset-only backends for the repository
+// and web aliases. A TLS SAN can include github.com even when the HTTP
+// backend cannot serve it. Do not exclude entire shared CDN ranges.
+func PublicForHost(host string, ip netip.Addr) bool {
+	if !Public(ip) {
+		return false
+	}
+	switch normalize(host) {
+	case "github.com", "www.github.com", "gist.github.com":
+		ip = ip.Unmap()
+		return !slices.Contains(avatarAddrs, ip) && !slices.Contains(assetAddrs, ip)
+	default:
+		return true
+	}
 }
 
 // Direct HTTPS with default certificate checks. Never follow a resolver's
@@ -94,7 +123,8 @@ func dialDNS(ctx context.Context, network, address string) (net.Conn, error) {
 	return conn, err
 }
 
-// Lookup always uses the OS resolver. With doh enabled, it also asks AliDNS
+// Lookup uses the OS resolver except for Gist, which requires encrypted DNS.
+// With doh enabled, it also asks AliDNS
 // and Google Public DNS for both A and AAAA. A stalled resolver must not
 // hold up the usable results from another resolver.
 func Lookup(ctx context.Context, host string, doh bool) ([]netip.Addr, error) {
@@ -141,11 +171,16 @@ func collect(parent context.Context, host string, doh, retry bool, system system
 		encrypted bool
 	}
 	results := make(chan response, 1+2*len(providers))
-	pending := 1
-	go func() {
-		ips, _ := system(ctx, "ip", host+".")
-		results <- response{ips: ips}
-	}()
+	pending := 0
+	if host != "gist.github.com" {
+		pending++
+		go func() {
+			ips, _ := system(ctx, "ip", host+".")
+			results <- response{ips: ips}
+		}()
+	} else if !doh {
+		return nil, fmt.Errorf("gist.github.com 需要加密 DNS，已跳过系统解析")
+	}
 	if doh {
 		for provider := range providers {
 			if provider == retryOnlyProvider && !retry {
@@ -165,16 +200,21 @@ func collect(parent context.Context, host string, doh, retry bool, system system
 	var fastDeadline time.Time
 	var haveDoH bool
 	var batches [][]netip.Addr
+	var wwwSystem []netip.Addr
 collect:
 	for pending > 0 {
 		select {
 		case result := <-results:
 			pending--
-			batch := publicBatch(result.ips)
+			batch := publicBatch(host, result.ips, time.Now())
 			if len(batch) == 0 {
 				continue
 			}
-			batches = append(batches, batch)
+			if host == "www.github.com" && !result.encrypted {
+				wwwSystem = batch
+			} else {
+				batches = append(batches, batch)
+			}
 			if retry {
 				continue
 			}
@@ -198,17 +238,20 @@ collect:
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
+	if len(wwwSystem) > 0 {
+		batches = append(batches, wwwSystem)
+	}
 	if len(batches) == 0 {
 		return nil, fmt.Errorf("%s 未解析到可用的公网地址", host)
 	}
 	return interleave(batches), nil
 }
 
-func publicBatch(ips []netip.Addr) []netip.Addr {
+func publicBatch(host string, ips []netip.Addr, now time.Time) []netip.Addr {
 	var batch []netip.Addr
 	seen := make(map[netip.Addr]bool)
 	for _, ip := range ips {
-		if !Public(ip) || seen[ip.Unmap()] {
+		if !PublicForHost(host, ip) || seen[ip.Unmap()] || host == "gist.github.com" && !InWebSnapshot(ip, now) {
 			continue
 		}
 		ip = ip.Unmap()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package webrelay forwards end-to-end GitHub TLS sessions from a fixed
-// Windows loopback address to previously verified GitHub HTTPS endpoints.
+// Package webrelay forwards end-to-end GitHub TLS sessions from per-host
+// Windows loopback addresses to previously verified GitHub HTTPS endpoints.
 package webrelay
 
 import (
@@ -22,21 +22,24 @@ import (
 )
 
 const (
-	address     = hostfile.RelayIP + ":443"
 	maxPeers    = 3
 	maxSessions = 64
+	webLead     = 200 * time.Millisecond
 	thirdDelay  = 350 * time.Millisecond
 )
+
+type bindFunc func(context.Context, netip.Addr) (net.Listener, error)
 
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 
 type Server struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	count  atomic.Uint64
-	hits   map[string]*atomic.Uint64 // immutable keys, populated before serving
-	pick   func(string) []netip.Addr
-	report func(string, netip.Addr, time.Duration, bool)
+	cancel  context.CancelFunc
+	done    chan struct{}
+	count   atomic.Uint64
+	observe atomic.Pointer[trafficObserver]
+	hits    map[string]*atomic.Uint64 // immutable keys, populated before serving
+	pick    func(string) []netip.Addr
+	report  func(string, netip.Addr, time.Duration, bool)
 }
 
 // Start accepts only the caller's fresh, HTTPS-verified github.com addresses
@@ -46,7 +49,10 @@ func Start(ctx context.Context, ips []netip.Addr) (*Server, error) {
 	return start(ctx, ips, listen, d.DialContext)
 }
 
-// StartPool obtains a fresh selection per local TLS session. pick must
+// StartPool binds a distinct loopback IP per allowed hostname. Sharing
+// one IP can allow browsers to coalesce requests on an HTTP/2 session
+// whose certificate spans several domains but whose upstream serves just
+// one. We cannot read or change encrypted request authorities. pick must
 // return a snapshot of addresses authenticated on the active route for the
 // exact SNI supplied. An empty selection closes the connection. Both
 // callbacks run concurrently across sessions and must return promptly.
@@ -59,7 +65,7 @@ func StartPool(ctx context.Context, pick func(string) []netip.Addr, report func(
 	return startPool(ctx, pick, report, listen, d.DialContext)
 }
 
-func startPool(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool), bind func(context.Context) (net.Listener, error), dial dialFunc) (*Server, error) {
+func startPool(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool), bind bindFunc, dial dialFunc) (*Server, error) {
 	if pick == nil {
 		return nil, errors.New("缺少 GitHub 候选地址来源")
 	}
@@ -82,7 +88,7 @@ func candidates(ips []netip.Addr) []netip.Addr {
 	return peers
 }
 
-func start(parent context.Context, ips []netip.Addr, bind func(context.Context) (net.Listener, error), dial dialFunc) (*Server, error) {
+func start(parent context.Context, ips []netip.Addr, bind bindFunc, dial dialFunc) (*Server, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -93,21 +99,52 @@ func start(parent context.Context, ips []netip.Addr, bind func(context.Context) 
 	return (&Server{}).open(parent, peers, bind, dial)
 }
 
-func (s *Server) open(parent context.Context, peers []netip.Addr, bind func(context.Context) (net.Listener, error), dial dialFunc) (*Server, error) {
-	if err := parent.Err(); err != nil {
+func (s *Server) open(parent context.Context, peers []netip.Addr, bind bindFunc, dial dialFunc) (*Server, error) {
+	names := []string{"github.com"}
+	if s.pick != nil {
+		names = tunnel.Hosts()
+	}
+	// Acquire the entire set before accepting any traffic. On one failed
+	// bind, leave no listeners behind when the caller falls back to direct.
+	listeners := make(map[string]net.Listener, len(names))
+	s.hits = make(map[string]*atomic.Uint64, len(names))
+	failure := func(err error) (*Server, error) {
+		for _, l := range listeners {
+			l.Close()
+		}
 		return nil, err
 	}
-	l, err := bind(parent)
-	if err != nil {
-		return nil, err
+	for _, name := range names {
+		if err := parent.Err(); err != nil {
+			return failure(err)
+		}
+		addr := hostfile.RelayAddr(name)
+		if !addr.Is4() || !addr.IsLoopback() {
+			return failure(errors.New("无效的本机接力地址"))
+		}
+		l, err := bind(parent, addr)
+		if err != nil {
+			return failure(err)
+		}
+		listeners[name] = l
+		s.hits[name] = new(atomic.Uint64)
+	}
+	if err := parent.Err(); err != nil {
+		return failure(err)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s.cancel, s.done = cancel, make(chan struct{})
-	s.hits = make(map[string]*atomic.Uint64)
-	for _, host := range tunnel.Hosts() {
-		s.hits[host] = new(atomic.Uint64)
+	// All domains share the session budget, not 64 sessions per listener.
+	slots := make(chan struct{}, maxSessions)
+	var wg sync.WaitGroup
+	wg.Add(len(listeners))
+	for name, l := range listeners {
+		go func() {
+			defer wg.Done()
+			s.serve(ctx, l, name, slots, peers, dial)
+		}()
 	}
-	go s.serve(ctx, l, peers, dial)
+	go func() { wg.Wait(); close(s.done) }()
 	return s, nil
 }
 
@@ -130,15 +167,14 @@ func (s *Server) CountHost(host string) uint64 {
 	return 0
 }
 
-func (s *Server) serve(ctx context.Context, l net.Listener, peers []netip.Addr, dial dialFunc) {
+func (s *Server) serve(ctx context.Context, l net.Listener, expected string, slots chan struct{}, peers []netip.Addr, dial dialFunc) {
 	var wg sync.WaitGroup
-	defer close(s.done)
 	defer wg.Wait()
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
 	defer l.Close()
 	defer s.cancel()
-	slots := make(chan struct{}, maxSessions)
+	local := hostfile.RelayAddr(expected)
 	for ctx.Err() == nil {
 		c, err := l.Accept()
 		if err != nil {
@@ -154,7 +190,8 @@ func (s *Server) serve(ctx context.Context, l net.Listener, peers []netip.Addr, 
 			}
 		}
 		peer, ok := c.RemoteAddr().(*net.TCPAddr)
-		if !ok || !peer.IP.IsLoopback() {
+		dst, tcp := c.LocalAddr().(*net.TCPAddr)
+		if !ok || !peer.IP.IsLoopback() || !tcp || dst.AddrPort().Addr().Unmap() != local {
 			c.Close()
 			continue
 		}
@@ -164,7 +201,7 @@ func (s *Server) serve(ctx context.Context, l net.Listener, peers []netip.Addr, 
 			go func() {
 				defer wg.Done()
 				defer func() { <-slots }()
-				s.session(ctx, c, peers, dial)
+				s.session(ctx, c, expected, peers, dial)
 			}()
 		default:
 			c.Close()
@@ -172,7 +209,7 @@ func (s *Server) serve(ctx context.Context, l net.Listener, peers []netip.Addr, 
 	}
 }
 
-func (s *Server) session(ctx context.Context, client net.Conn, peers []netip.Addr, dial dialFunc) {
+func (s *Server) session(ctx context.Context, client net.Conn, expected string, peers []netip.Addr, dial dialFunc) {
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
@@ -181,7 +218,7 @@ func (s *Server) session(ctx context.Context, client net.Conn, peers []netip.Add
 	}
 	host, hello, repeatable := tunnel.ReadGitHubHello(client)
 	hits := s.hits[host]
-	if hits == nil || len(hello) == 0 || ctx.Err() != nil {
+	if host != expected || hits == nil || len(hello) == 0 || ctx.Err() != nil {
 		return
 	}
 	if s.pick != nil {
@@ -189,8 +226,6 @@ func (s *Server) session(ctx context.Context, client net.Conn, peers []netip.Add
 		if len(peers) == 0 || ctx.Err() != nil {
 			return
 		}
-	} else if host != "github.com" {
-		return
 	}
 	if !repeatable {
 		peers = peers[:1]
@@ -216,7 +251,7 @@ func (s *Server) session(ctx context.Context, client net.Conn, peers []netip.Add
 		forward(winner.conn, client)
 		close(done)
 	}()
-	forward(client, winner.conn)
+	s.download(host, winner.peerIP, client, winner.conn)
 	<-done
 }
 
@@ -236,6 +271,7 @@ func forward(dst, src net.Conn) {
 }
 
 type response struct {
+	peerIP netip.Addr
 	conn   net.Conn
 	prefix [6]byte // TLS record header and first handshake type
 }
@@ -278,28 +314,52 @@ func (s *Server) race(parent context.Context, host string, peers []netip.Addr, h
 			done <- outcome{v, ip, time.Since(start)}
 		}()
 	}
-	// A third handshake costs a full upstream TCP session. Only spend
-	// that budget when the first pair is slow or one of them has failed.
-	var delayed <-chan time.Time
-	if s.pick != nil && len(peers) == maxPeers {
-		launch(peers[0])
-		launch(peers[1])
-		timer := time.NewTimer(thirdDelay)
-		defer timer.Stop()
-		delayed = timer.C
-	} else {
-		for _, ip := range peers {
-			launch(ip)
+	// Prefer the ranked web endpoint over a faster handshake on a
+	// slower transfer path. Keep the existing upper bound on when the
+	// third attempt starts. An early failure advances the next dial.
+	var second, third <-chan time.Time
+	launch(peers[0])
+	if len(peers) > 1 {
+		if s.pick != nil && host == "github.com" {
+			timer := time.NewTimer(webLead)
+			defer timer.Stop()
+			second = timer.C
+		} else {
+			launch(peers[1])
+		}
+	}
+	if len(peers) == maxPeers {
+		if s.pick != nil {
+			timer := time.NewTimer(thirdDelay)
+			defer timer.Stop()
+			third = timer.C
+		} else {
+			launch(peers[2])
+		}
+	}
+	advance := func() {
+		if ctx.Err() != nil {
+			second, third = nil, nil
+			return
+		}
+		if second != nil {
+			second = nil
+			launch(peers[1])
+		} else if third != nil {
+			third = nil
+			launch(peers[2])
 		}
 	}
 	var winner response
 	for active > 0 {
 		select {
-		case <-delayed:
-			delayed = nil
-			if ctx.Err() == nil {
-				launch(peers[2])
+		case <-second:
+			advance()
+		case <-third:
+			if second != nil {
+				advance()
 			}
+			advance()
 		case v := <-done:
 			active--
 			if ctx.Err() != nil {
@@ -310,11 +370,11 @@ func (s *Server) race(parent context.Context, host string, peers []netip.Addr, h
 			}
 			if v.conn != nil {
 				winner = v.response
+				winner.peerIP = v.ip
 				cancel() // The winner has already detached its cancellation hook.
-				delayed = nil
-			} else if delayed != nil {
-				delayed = nil
-				launch(peers[2])
+				second, third = nil, nil
+			} else {
+				advance()
 			}
 			if s.report != nil && parent.Err() == nil {
 				s.report(host, v.ip, v.elapsed, v.conn != nil)

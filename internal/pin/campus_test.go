@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinview"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
@@ -227,7 +228,7 @@ func TestCampusRouteChangesIgnoreOldProbesAndReports(t *testing.T) {
 			t.Fatal("TUN started the relay")
 		}
 		f.mode.Store(winproxy.State{Mode: "direct"})
-		f.until(func() bool { return f.pins()[web] == localWeb && f.pins()[raw] == localWeb })
+		f.until(func() bool { return f.pins()[web] == localWeb && f.pins()[raw] == hostfile.RelayAddr(raw) })
 		if len(f.relays) != 2 {
 			t.Fatal("did not start a fresh relay")
 		}
@@ -332,7 +333,7 @@ func TestCampusKeepRequiresVerifiedPublicBody(t *testing.T) {
 				}
 				f.start(false)
 				f.until(func() bool {
-					return measured.Load() && f.pins()[web] == localWeb && f.pins()[release] == localWeb &&
+					return measured.Load() && f.pins()[web] == localWeb && f.pins()[release] == hostfile.RelayAddr(release) &&
 						(mode == "TLS only" || f.panel.CanKeep)
 				})
 				if mode == "TLS only" && f.panel.CanKeep {

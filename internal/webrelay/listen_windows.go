@@ -4,10 +4,11 @@ package webrelay
 import (
 	"context"
 	"net"
+	"net/netip"
 	"syscall"
 )
 
-func listen(ctx context.Context) (net.Listener, error) {
+func listen(ctx context.Context, ip netip.Addr) (net.Listener, error) {
 	// Winsock2.h defines SO_EXCLUSIVEADDRUSE as ~SO_REUSEADDR. Set it
 	// before binding so a second process cannot steal the listener.
 	const exclusive = ^syscall.SO_REUSEADDR
@@ -20,5 +21,5 @@ func listen(ctx context.Context) (net.Listener, error) {
 		}
 		return sockErr
 	}}
-	return cfg.Listen(ctx, "tcp4", address)
+	return cfg.Listen(ctx, "tcp4", netip.AddrPortFrom(ip, 443).String())
 }

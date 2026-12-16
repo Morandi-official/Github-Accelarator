@@ -117,7 +117,7 @@ func TestWindowsRelayCleanupAfterEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinned := readTestFile(t, path)
-	if !bytes.Contains(pinned, []byte("127.0.0.73\tgithub.com\r\n")) {
+	if !bytes.Contains(pinned, []byte(RelayIP+"\tgithub.com\r\n")) {
 		t.Fatal("missing relay entry")
 	}
 	edit := "127.0.0.73\tlocal.example\r\n"
@@ -132,6 +132,33 @@ func TestWindowsRelayCleanupAfterEdit(t *testing.T) {
 	}
 }
 
+func TestWindowsLegacyRelayMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	original := "127.0.0.73\tlocal.example\r\n"
+	legacy := original + block("plain", []string{"127.0.0.73\tgithub.com", "127.0.0.73\traw.githubusercontent.com"})
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if verifyPublicAt(path) == nil {
+		t.Fatal("retained legacy relay")
+	}
+	pins := map[string]netip.Addr{"github.com": RelayAddr("github.com"), "raw.githubusercontent.com": RelayAddr("github.com")}
+	if _, err := applyAt(path, pins); err == nil || string(readTestFile(t, path)) != legacy {
+		t.Fatal("cross-domain loopback modified hosts")
+	}
+	pins["raw.githubusercontent.com"] = RelayAddr("raw.githubusercontent.com")
+	if skipped, err := applyAt(path, pins); err != nil || len(skipped) > 0 {
+		t.Fatal(skipped, err)
+	}
+	want := original + block("plain", []string{"127.0.73.1\tgithub.com", "127.0.73.13\traw.githubusercontent.com"})
+	if string(readTestFile(t, path)) != want || verifyPublicAt(path) == nil {
+		t.Fatal("migration did not isolate relay rows")
+	}
+	if _, err := applyAt(path, nil); err != nil || string(readTestFile(t, path)) != original {
+		t.Fatal("cleanup changed original contents", err)
+	}
+}
+
 func TestWindowsExpandedRelaySwaps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts")
 	original := "127.0.0.1 localhost\r\n10.0.0.3 lab gist.github.com\r\n"
@@ -140,7 +167,7 @@ func TestWindowsExpandedRelaySwaps(t *testing.T) {
 	}
 	pins := make(map[string]netip.Addr)
 	for _, name := range AllHosts() {
-		pins[name] = netip.MustParseAddr(RelayIP)
+		pins[name] = RelayAddr(name)
 	}
 	skipped, err := applyAt(path, pins)
 	if err != nil || !slices.Equal(skipped, []string{"gist.github.com"}) {
@@ -150,7 +177,7 @@ func TestWindowsExpandedRelaySwaps(t *testing.T) {
 	if verifyPublicAt(path) == nil {
 		t.Fatal("relay left on disk at exit")
 	}
-	if bytes.Count(local, []byte(RelayIP+"\t")) != len(pins)-1 {
+	if bytes.Count(local, []byte("\n127.0.73.")) != len(pins)-1 {
 		t.Fatal("missing relay mappings")
 	}
 	// A new user alias must take precedence immediately, including when
@@ -160,7 +187,7 @@ func TestWindowsExpandedRelaySwaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name := range pins {
-		pins[name] = raw
+		pins[name] = web
 	}
 	skipped, err = applyAt(path, pins)
 	if err != nil || !slices.Equal(skipped, []string{"gist.github.com", "media.githubusercontent.com"}) {
@@ -170,7 +197,7 @@ func TestWindowsExpandedRelaySwaps(t *testing.T) {
 	if err := verifyPublicAt(path); err != nil {
 		t.Fatalf("rejected public selection: %v", err)
 	}
-	if bytes.Contains(direct, []byte(RelayIP)) || bytes.Count(direct, []byte(raw.String()+"\t")) != len(pins)-2 {
+	if bytes.Contains(direct, []byte("127.0.73.")) || bytes.Count(direct, []byte(web.String()+"\t")) != len(pins)-2 {
 		t.Fatal("stale loopback or incomplete direct mappings")
 	}
 	if _, err := applyAt(path, nil); err != nil {

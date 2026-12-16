@@ -32,7 +32,7 @@ func TestCampusSourcesAndAddressFamilies(t *testing.T) {
 			}
 			record("system " + family)
 			if family == "ip6" {
-				return []netip.Addr{netip.MustParseAddr("2606:50c0:8000::154")}, nil
+				return []netip.Addr{netip.MustParseAddr("2606:50c0:8000::155")}, nil
 			}
 			return []netip.Addr{
 				netip.MustParseAddr("127.0.0.73"), netip.MustParseAddr("198.18.0.1"),
@@ -85,6 +85,9 @@ func TestCampusOnlyExactNamesAndLimitedExtensionTraffic(t *testing.T) {
 	for _, host := range tunnel.Hosts() {
 		got := campus(context.Background(), host, false, empty, client, campusDate, time.Second)
 		want := int32(2)
+		if host == "gist.github.com" {
+			want = 1
+		}
 		if primaryName(host) {
 			want = 5
 			primary++
@@ -120,35 +123,68 @@ func TestCampusExtensionRetriesEmptyEncryptedAnswer(t *testing.T) {
 	}
 }
 
-func TestCampusGistFallbackAndRejectedAnswers(t *testing.T) {
+func TestCampusGistOnlyCurrentEncryptedWebAnswers(t *testing.T) {
 	const host = "gist.github.com"
-	os4 := netip.MustParseAddr("20.205.243.166")
-	v6 := netip.MustParseAddr("2606:50c0:8000::154")
-	os := func(_ context.Context, family, _ string) ([]netip.Addr, error) {
-		if family == "ip6" {
-			return []netip.Addr{v6}, nil
-		}
-		return []netip.Addr{netip.MustParseAddr("46.82.174.68"), os4}, nil
+	var queries atomic.Int32
+	os := func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("unexpected OS lookup for Gist")
+		return []netip.Addr{netip.MustParseAddr("20.205.243.166")}, nil
 	}
-	for _, blocked := range []bool{false, true} {
+	for _, addr := range []string{"140.82.113.4", "159.106.121.75", "8.7.198.45", "185.199.110.133"} {
 		client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+			queries.Add(1)
 			if req.URL.Query().Get("type") == "AAAA" {
 				return dnsPayload("{}"), nil
 			}
 			reply := strings.ReplaceAll(aReply, "GitHub.com", host)
-			if blocked {
-				reply = strings.Replace(reply, "140.82.113.4", "159.106.121.75", 1)
-			}
-			return dnsPayload(reply), nil
+			return dnsPayload(strings.Replace(reply, "140.82.113.4", addr, 1)), nil
 		})}
 		got := campus(context.Background(), host, true, os, client, campusDate, time.Second)
-		want := netip.MustParseAddr("140.82.113.4")
-		if blocked {
-			want = os4
+		if addr == "140.82.113.4" {
+			if len(got) != 1 || !got[0].Encrypted() || !slices.Equal(got[0].IPs, []netip.Addr{netip.MustParseAddr(addr)}) {
+				t.Fatalf("unexpected answers: %v", got)
+			}
+		} else if len(got) != 0 {
+			t.Fatalf("accepted unsuitable Gist address: %v", got)
 		}
-		if len(got) != 2 || !slices.Equal(got[0].IPs, []netip.Addr{want}) || !slices.Equal(got[1].IPs, []netip.Addr{v6}) {
-			t.Fatalf("blocked=%t, unexpected answers: %v", blocked, got)
+		queries.Store(0)
+		if got := campus(context.Background(), host, true, os, client, campusDate.AddDate(1, 0, 0), time.Second); len(got) > 0 || queries.Load() != 0 {
+			t.Fatal("Gist should stop after snapshot expiry")
 		}
+	}
+}
+
+func TestCampusWWWEncryptedFirstWithUsableFallback(t *testing.T) {
+	const host = "www.github.com"
+	os := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("20.205.243.166"), netip.MustParseAddr("185.199.110.133")}, nil
+	}
+	for _, reply := range []string{strings.ReplaceAll(aReply, "GitHub.com", host), "{}"} {
+		client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+			return dnsPayload(reply), nil
+		})}
+		got := campus(context.Background(), host, false, os, client, campusDate, time.Second)
+		if len(got) == 0 || got[len(got)-1].Source != "系统 DNS" || len(got[len(got)-1].IPs) != 1 || got[len(got)-1].IPs[0].String() != "20.205.243.166" {
+			t.Fatalf("missing www system fallback %v", got)
+		}
+		if reply != "{}" && (len(got) != 2 || !got[0].Encrypted()) {
+			t.Fatalf("expected DoH first: %v", got)
+		}
+	}
+}
+
+func TestWebSnapshotValid(t *testing.T) {
+	if len(webSnapshot) != 115 {
+		t.Fatalf("incomplete web snapshot: %d", len(webSnapshot))
+	}
+	for i, p := range webSnapshot {
+		if p != p.Masked() || !PublicPrefix(p) || p.Bits() < 16 || p.Addr().Is6() && p.Bits() < 24 || slices.Contains(webSnapshot[:i], p) {
+			t.Fatal("invalid prefix", p)
+		}
+	}
+	a := netip.MustParseAddr("140.82.116.3")
+	if !InWebSnapshot(a, campusDate) || InWebSnapshot(a, campusDate.Add(-time.Second)) || InWebSnapshot(a, time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)) || InWebSnapshot(netip.MustParseAddr("8.7.198.45"), campusDate) {
+		t.Fatal("web snapshot membership or expiration")
 	}
 }
 

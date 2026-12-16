@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
@@ -76,7 +77,7 @@ func TestWebColdStartOnSlowerTCP(t *testing.T) {
 		}
 		f.start(false)
 		f.until(func() bool { return running.Load() > 0 })
-		if f.pins()[web].IsValid() || f.pins()[release] != localWeb || f.pins()[api] != localWeb {
+		if f.pins()[web].IsValid() || f.pins()[release] != hostfile.RelayAddr(release) || f.pins()[api] != hostfile.RelayAddr(api) {
 			t.Fatal("web must wait for fresh certificate without taking other hosts down")
 		}
 		f.until(func() bool { return f.pins()[web] == localWeb && f.panel.Rows[0].Status == "接力中" })
