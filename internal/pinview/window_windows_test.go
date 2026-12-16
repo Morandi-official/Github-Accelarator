@@ -22,12 +22,15 @@ func TestNativeWindow(t *testing.T) {
 	states := make(chan State, 1)
 	actions := make(chan string, 16)
 	fixture := State{
-		Title:      "网页和附件可达 · 部分传输偏慢",
-		Detail:     "界面示例 · 以下均为模拟数据。已为 30 个 GitHub 域名按连接优选，头像传输较慢。",
+		Title:      "仓库正文可达 · 部分资源不可用",
+		Detail:     "界面示例 · 以下均为模拟数据。头像连接超时，仍可浏览仓库和下载附件。",
 		Adaptive:   true,
+		Gentle:     true,
+		Problem:    true,
 		Route:      "直连 · FlClash 未接管",
 		WebSummary: "主站候选 12 · 上游 3 · 最近 TLS 12:17:56 · 正文 12:17:59",
-		DomainReport: "www.github.com    未映射 · 等待 DNS\r\n" +
+		DomainReport: "主站    github.com    正文可达 · 候选 12\r\n" +
+			"头像    avatars.githubusercontent.com    未映射 · 连接超时 · 候选 4 · 下次重试 12:18:15\r\n" +
 			"gist.github.com    未映射 · 连接超时\r\n" +
 			"objects.github.com    未映射 · 无可用 DNS 地址\r\n",
 		Diagnostic: "模拟诊断\ngithub.com 192.0.2.34",
@@ -43,13 +46,13 @@ func TestNativeWindow(t *testing.T) {
 			{"release-assets.githubusercontent.com", "198.51.100.42 +2", "接力中", "256 ms", "1.2 MiB/s"},
 			{"github.githubassets.com", "203.0.113.26 +2", "接力中", "271 ms", "719 KiB/s"},
 			{"codeload.github.com", "192.0.2.203 +1", "接力中", "619 ms", "525 KiB/s"},
-			{"avatars.githubusercontent.com", "2001:db8:100::133", "传输慢", "308 ms", "25 KiB/s"},
+			{"avatars.githubusercontent.com", "—", "未映射", "—", "连接超时"},
 		},
 	}
 	states <- fixture
 	copied := ""
 	focusRequests := 0
-	v := &window{ctx: ctx, version: "0.6.2", states: states, actions: actions,
+	v := &window{ctx: ctx, version: "0.6.3", states: states, actions: actions,
 		onProxy:    func() { focusRequests++ },
 		copyReport: func(hwnd uintptr, text string) bool { copied = text; return hwnd != 0 },
 	}
@@ -63,7 +66,7 @@ func TestNativeWindow(t *testing.T) {
 			ok, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[i])
 			return ok != 0
 		}
-		for n, want := range []string{"重新优选", "复测 Edge", "退回直连", "暂停并恢复", "退出选项", "复制诊断", "仓库与下载", "域名详情", "切到 FlClash"} {
+		for n, want := range []string{"重新优选", "复测 Edge", "退回直连", "暂停并恢复", "退出选项", "复制诊断", "仓库与下载", "域名详情", "切到 FlClash", "温和模式 ⇄"} {
 			b := v.buttons[n]
 			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
 				return errors.New("missing control")
@@ -81,6 +84,23 @@ func TestNativeWindow(t *testing.T) {
 		if focusRequests != 1 || len(actions) != 0 || v.proxyUntil.IsZero() {
 			return errors.New("focus request affected controller state")
 		}
+		click(buttonMode)
+		if len(actions) != 1 || <-actions != "fast" || label(buttonMode) != "温和模式 ⇄" {
+			return errors.New("mode changed before controller confirmation")
+		}
+		fast := fixture
+		fast.Gentle = false
+		states <- fast
+		wake()
+		if label(buttonMode) != "快速模式 ⇄" {
+			return errors.New("mode did not update")
+		}
+		click(buttonMode)
+		if len(actions) != 1 || <-actions != "gentle" {
+			return errors.New("cannot switch back to gentle mode")
+		}
+		states <- fixture
+		wake()
 		click(buttonDomains)
 		if label(buttonDomains) != "返回列表" || v.snapshot == "" {
 			return errors.New("domain details did not open")
@@ -88,13 +108,17 @@ func TestNativeWindow(t *testing.T) {
 		var report [1024]uint16
 		user.NewProc("GetWindowTextW").Call(v.reportBox, uintptr(unsafe.Pointer(&report[0])), uintptr(len(report)))
 		text := syscall.UTF16ToString(report[:])
-		if !strings.Contains(text, fixture.WebSummary) || !strings.Contains(text, fixture.DomainReport) ||
+		if !strings.Contains(text, "温和模式") || !strings.Contains(text, fixture.WebSummary) || !strings.Contains(text, fixture.DomainReport) ||
 			!strings.Contains(text, "模拟诊断\r\ngithub.com") {
 			return errors.New("missing domain status or measurements")
 		}
 		snapshot := v.snapshot
 		states <- State{Route: "已暂停"}
 		wake()
+		click(buttonMode)
+		if enabled(buttonMode) || len(actions) != 0 {
+			return errors.New("inactive mode command reached controller")
+		}
 		click(buttonDiagnostic)
 		if copied != snapshot || v.state.Route != "已暂停" {
 			return errors.New("live refresh changed report under reader")
@@ -211,6 +235,7 @@ func TestNativeWindow(t *testing.T) {
 func TestVerificationStatus(t *testing.T) {
 	for status, want := range map[string]int{
 		"已验证": teal, "已锁定": teal, "Edge 通过": teal, "接力通过": teal,
+		"正文已开始": 0x1a619a, "页面资源部分缺失": 0x865005,
 		"Edge 检测": 0x1a619a, "仅系统": 0x865005,
 		"Edge 失败": 0xa13a2a, "Edge 超时": 0xa13a2a,
 		"复核中": 0x1a619a, "待验证": 0x1a619a, "复测中": 0x1a619a, "换址中": 0x1a619a,
@@ -231,20 +256,20 @@ func TestVerificationStatus(t *testing.T) {
 func TestHeaderLayout(t *testing.T) {
 	for _, dpi := range []int{96, 120, 144, 192} {
 		for _, width := range []int{minWidth - 18, 800, 928} {
-			v := window{dpi: dpi, state: State{DomainReport: "diagnostic"}, onProxy: func() {}}
+			v := window{dpi: dpi, state: State{DomainReport: "diagnostic", Adaptive: true}, onProxy: func() {}}
 			for _, h := range []int{minHeight - 40, 632} {
 				g := v.layout(bounds(0, 0, v.px(width), v.px(h)))
-				d, f := g.button(buttonDomains), g.button(buttonProxy)
-				if int(d.left) <= g.routeEnd || d.right >= f.left || int(f.right) != g.width-g.pad ||
-					int(d.top) <= 0 || d.bottom != f.bottom || int(f.bottom) >= g.brand ||
-					g.routeEnd-g.pad-v.px(278) < v.px(172) {
+				m, d, f := g.button(buttonMode), g.button(buttonDomains), g.button(buttonProxy)
+				if int(m.left) <= g.routeEnd || m.right >= d.left || d.right >= f.left || int(f.right) != g.width-g.pad ||
+					int(m.top) <= 0 || m.bottom != d.bottom || d.bottom != f.bottom || int(f.bottom) >= g.brand ||
+					g.routeEnd-g.pad < v.px(274) {
 					t.Fatalf("header controls overlap at %d dpi, width %d", dpi, width)
 				}
 			}
 			v.onProxy = nil
 			v.state = State{}
 			g := v.layout(bounds(0, 0, v.px(width), v.px(632)))
-			if v.enabled(buttonProxy) || g.button(buttonDomains) != (rect{}) || g.button(buttonProxy) != (rect{}) {
+			if v.enabled(buttonProxy) || g.button(buttonMode) != (rect{}) || g.button(buttonDomains) != (rect{}) || g.button(buttonProxy) != (rect{}) {
 				t.Fatal("header should not show unavailable actions")
 			}
 		}

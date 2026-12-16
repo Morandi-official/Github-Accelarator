@@ -20,9 +20,17 @@ var (
 	active atomic.Pointer[dialog]
 )
 
+type downloadKind uint8
+
+const (
+	attachment downloadKind = iota // Only Release attachments can leave checkpoints.
+	sourceArchive
+	apiFile
+)
+
 type transfer struct {
-	preview  string          // Nonempty only for a repository lookup.
-	archive  bool            // Source tarballs never leave a checkpoint.
+	preview  string // Nonempty only for a repository lookup.
+	kind     downloadKind
 	listing  release.Listing // Read on the UI thread only after receiving done.
 	cancel   context.CancelFunc
 	done     chan error
@@ -140,6 +148,10 @@ func (v *dialog) start() {
 		return
 	}
 	input := v.link()
+	if name, err := release.FileName(input); err == nil {
+		v.save(input, name, apiFile)
+		return
+	}
 	link := v.selected(input)
 	if link == "" && release.ValidRepository(input) {
 		v.status("请先读取仓库并选择一个公开的 Release 附件。")
@@ -151,7 +163,7 @@ func (v *dialog) start() {
 		v.user.NewProc("SetFocus").Call(v.item(linkID))
 		return
 	}
-	v.save(link, name, false)
+	v.save(link, name, attachment)
 }
 
 func (v *dialog) startSource() {
@@ -164,15 +176,20 @@ func (v *dialog) startSource() {
 		v.status("下载源码请使用公开仓库链接，或用 /releases/tag/版本号 指定版本。")
 		return
 	}
-	v.save(link, name, true)
+	v.save(link, name, sourceArchive)
 }
 
 // Only the local user picks the destination. A cancelled picker starts no
 // worker, sends no network request and does not affect the previous result.
-func (v *dialog) save(link, name string, archive bool) {
+func (v *dialog) save(link, name string, kind downloadKind) {
 	title, status := "保存 Release 附件", "正在优先通过 GitHub API 获取公开附件，检查本地断点…"
 	fetch := download
-	if archive {
+	switch kind {
+	case apiFile:
+		title = "通过 GitHub API 保存公开文件"
+		status = "正在通过 GitHub API 读取公开文件…"
+		fetch = downloadFile
+	case sourceArchive:
 		title = "保存" + sourceLabel(link) + "源码压缩包 (.tar.gz)"
 		status = "正在通过 GitHub API 获取源码压缩包，使用单路连接且不保留断点…"
 		fetch = downloadSource
@@ -187,14 +204,14 @@ func (v *dialog) save(link, name string, archive bool) {
 	if path == "" || v.ctx.Err() != nil {
 		return
 	}
-	if archive && !strings.HasSuffix(strings.ToLower(path), ".tar.gz") {
+	if kind == sourceArchive && !strings.HasSuffix(strings.ToLower(path), ".tar.gz") {
 		v.status("源码将保存为压缩包，请保留文件名末尾的 .tar.gz。")
 		return
 	}
 	v.text(pathID, path)
 	v.status(status)
 	ctx, job := v.begin("")
-	job.archive = archive
+	job.kind = kind
 	go func() {
 		job.done <- fetch(ctx, link, path, &job.report)
 	}()
@@ -228,7 +245,9 @@ func (v *dialog) stop(closeWindow bool) {
 	v.enable(stopID, false)
 	if v.job.preview != "" {
 		v.status("正在取消读取…")
-	} else if v.job.archive {
+	} else if v.job.kind == apiFile {
+		v.status("正在取消文件下载…")
+	} else if v.job.kind == sourceArchive {
 		v.status("正在取消源码下载…")
 	} else {
 		v.status("正在停止下载，等待保存可用的断点…")

@@ -41,7 +41,7 @@ func TestDirectSeparateConnectionsAndAllWebAlternatives(t *testing.T) {
 		extra: extra,
 		probe: func(_ context.Context, h string, a netip.Addr) pinprobe.Sample {
 			if a == dead {
-				return pinprobe.Sample{TCP: 8 * time.Second, Status: "连接超时"}
+				return pinprobe.Sample{TCP: 2 * time.Second, Status: "连接超时"}
 			}
 			return pinprobe.Sample{TCP: 220 * time.Millisecond, TLS: 300 * time.Millisecond, Elapsed: 520 * time.Millisecond}
 		},
@@ -50,7 +50,7 @@ func TestDirectSeparateConnectionsAndAllWebAlternatives(t *testing.T) {
 			case dead:
 				t.Error("probed a peer that never passed TLS")
 			case ip:
-				return pinprobe.Sample{TCP: 8 * time.Second, Status: "连接超时"}
+				return pinprobe.Sample{TCP: 4 * time.Second, Status: "连接超时"}
 			case other:
 				return pinprobe.Sample{TCP: 200 * time.Millisecond, TLS: 350 * time.Millisecond, Status: pinprobe.NoWebHeaders}
 			}
@@ -61,7 +61,7 @@ func TestDirectSeparateConnectionsAndAllWebAlternatives(t *testing.T) {
 		},
 	}
 	rows := d.collect(context.Background(), []string{directWeb, directAssets, directWeb, "example.org"})
-	if len(rows) != len(extra)+4 || rows[0].ProbeStatus != "" || rows[0].ProbeTCPMS != 220 || rows[0].ProbeTLSMS != 300 || rows[0].ProbeElapsedMS != 520 || rows[0].TCPMS != 8000 || rows[0].Status != "连接超时" {
+	if len(rows) != len(extra)+4 || rows[0].ProbeStatus != "" || rows[0].ProbeTCPMS != 220 || rows[0].ProbeTLSMS != 300 || rows[0].ProbeElapsedMS != 520 || rows[0].TCPMS != 4000 || rows[0].Status != "连接超时" {
 		t.Fatal(rows)
 	}
 	if rows[1].First64MS != 2000 || rows[1].BPS != 64<<10 || rows[1].Status != "" || rows[2].Status != pinprobe.NoWebHeaders ||
@@ -76,7 +76,7 @@ func TestDirectSeparateConnectionsAndAllWebAlternatives(t *testing.T) {
 	if printDirect(&out, rows, false) == nil {
 		t.Error("missing core hosts counted as success")
 	}
-	for _, token := range []string{"首测 通过 TCP=220 TLS=300 · 正文 TCP 超时", pinprobe.NoWebHeaders, "首64KiB=2000", "速率=65536 B/s", "未测正文"} {
+	for _, token := range []string{"快测 通过 TCP=220 TLS=300 · 正文 TCP 超时", pinprobe.NoWebHeaders, "首64KiB=2000", "速率=65536 B/s", "未测正文"} {
 		if !strings.Contains(out.String(), token) {
 			t.Fatal(token, out.String())
 		}
@@ -202,5 +202,72 @@ func TestDirectCancellationPreservesQueuedRows(t *testing.T) {
 		if row.ProbeStatus == "" || row.Status != "未测正文" {
 			t.Fatal(row)
 		}
+	}
+}
+
+func TestDirectExtendedWebRetry(t *testing.T) {
+	first := netip.MustParseAddr("140.82.114.3")
+	second := netip.MustParseAddr("140.82.114.4")
+	badCert := netip.MustParseAddr("140.82.113.3")
+	healthy := netip.MustParseAddr("140.82.113.4")
+	api := netip.MustParseAddr("140.82.114.5")
+	var attempts, bodies atomic.Int32
+	d := directSurvey{
+		ipv6: func() bool { return false },
+		lookup: func(_ context.Context, host string, _ bool) []Candidate {
+			if host == directAPI {
+				return []Candidate{{api, "DNS"}}
+			}
+			return []Candidate{{first, "DNS"}, {second, "DNS"}, {badCert, "DNS"}, {healthy, "DNS"}}
+		},
+		probe: func(_ context.Context, _ string, ip netip.Addr) pinprobe.Sample {
+			switch ip {
+			case healthy:
+				return pinprobe.Sample{}
+			case badCert:
+				return pinprobe.Sample{Status: "证书失败"}
+			case second:
+				return pinprobe.Sample{TCP: time.Second, TLS: 3 * time.Second, Status: "握手超时"}
+			default:
+				return pinprobe.Sample{TCP: 2 * time.Second, Status: "连接超时"}
+			}
+		},
+		recheck: func(_ context.Context, ip netip.Addr) pinprobe.Sample {
+			attempts.Add(1)
+			switch ip {
+			case first:
+				return pinprobe.Sample{TCP: 3 * time.Second, TLS: time.Second, Elapsed: 4 * time.Second}
+			case second:
+				return pinprobe.Sample{TCP: 4 * time.Second, Elapsed: 4 * time.Second, Status: "连接超时"}
+			default:
+				t.Error("ineligible retry", ip)
+				return pinprobe.Sample{Status: "已取消"}
+			}
+		},
+		measure: func(_ context.Context, _ string, ip netip.Addr, _ pinprobe.Asset, _ string) pinprobe.Sample {
+			bodies.Add(1)
+			if ip != first && ip != healthy {
+				t.Error("unverified peer", ip)
+			}
+			return pinprobe.Sample{Bytes: 72 << 10}
+		},
+	}
+	rows := d.collect(context.Background(), []string{directWeb, directAPI})
+	if attempts.Load() != 2 || bodies.Load() != 2 || len(rows) != 5 {
+		t.Fatal(attempts.Load(), bodies.Load(), rows)
+	}
+	if rows[0].ProbeStatus != "连接超时" || rows[0].ProbeTCPMS != 2000 || !rows[0].TLSVerified() || rows[0].Recheck.ElapsedMS != 4000 || rows[0].Status != "" {
+		t.Fatal(rows[0])
+	}
+	if rows[1].TLSVerified() || rows[1].Recheck == nil || rows[1].Recheck.Status != "连接超时" || rows[1].Status != "未测正文" {
+		t.Fatal(rows[1])
+	}
+	var out bytes.Buffer
+	if printDirect(&out, rows, true) == nil || !strings.Contains(out.String(), "快测 TCP 超时 TCP=2000 TLS=0 · 延时复测 通过 TCP=3000 TLS=1000 · 正文 通过") {
+		t.Fatal(out.String())
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil || bytes.Count(encoded, []byte(`"recheck":`)) != 2 {
+		t.Fatal(err, string(encoded))
 	}
 }

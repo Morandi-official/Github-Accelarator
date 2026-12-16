@@ -70,7 +70,7 @@ func TestAdaptiveTransportBudgets(t *testing.T) {
 		defer tr.CloseIdleConnections()
 		tlsLimit, headerLimit := 3*time.Second, 5*time.Second
 		if host == web {
-			tlsLimit, headerLimit = 5*time.Second, 8*time.Second
+			tlsLimit = 4 * time.Second
 		}
 		if tr.TLSHandshakeTimeout != tlsLimit || tr.ResponseHeaderTimeout != headerLimit ||
 			tr.Proxy != nil || tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.ServerName != host {

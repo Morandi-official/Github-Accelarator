@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
 )
@@ -48,4 +49,24 @@ func TestDiagBoundedWorkersAndNetworkChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiagSummaryDeadlineKeepsCompletedRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := fakeDiag(t)
+		c.direct = nil
+		c.summary = true
+		relay := c.relay
+		c.relay = func(ctx context.Context, host string) (pinprobe.Sample, int) {
+			if host == "github.com" {
+				<-ctx.Done()
+				return pinprobe.Sample{Status: "请求超时"}, 0
+			}
+			return relay(ctx, host)
+		}
+		r := c.collect(context.Background())
+		if !r.TimedOut || r.Elapsed != 10000 || r.Paths[0].Status != "采样中断" || r.Paths[1].Status != "已采样" || r.Paths[2].Relay == nil {
+			t.Fatal(r)
+		}
+	})
 }

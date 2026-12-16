@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/segments"
 )
 
-var errTicket = errors.New("未能从 GitHub API 获取公开附件的下载链接")
+var errTicket = segments.ErrTicket
 
 type directBody struct {
 	io.ReadCloser

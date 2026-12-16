@@ -25,6 +25,9 @@ type poolServer interface {
 	CountHost(string) uint64
 }
 type campusConfig struct {
+	fast         bool
+	demand       func([]netip.Addr) bool
+	progress     func(context.Context, string, netip.Addr, pinprobe.Asset, string, func(pinprobe.Sample)) pinprobe.Sample
 	partials     func(string) []netip.Addr
 	markPartial  func(string, netip.Addr, bool)
 	detect       func() winproxy.State
@@ -52,7 +55,7 @@ func defaults() campusConfig {
 		partials: winproxy.WebPartials, markPartial: winproxy.MarkWebPartial,
 		detect: winproxy.DetectForPins, network: winproxy.CampusNetwork, load: winproxy.LoadPeers, save: winproxy.SavePeers, apply: hostfile.Apply,
 		lookup: route.CampusCandidates, beat: pinprobe.Heartbeat,
-		recheck: pinprobe.RecheckWeb, alternatives: route.WebAlternatives, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
+		recheck: pinprobe.RecheckWeb, alternatives: route.WebSeeds, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
 		policy: edgeprobe.Policy(), interval: 500 * time.Millisecond,
 		listen: func(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool)) (poolServer, error) {
 			return webrelay.StartPool(ctx, pick, report)
@@ -63,36 +66,37 @@ func defaults() campusConfig {
 // Each network generation owns its own channel and relay. A canceled probe
 // cannot publish results to a subsequent network, even after a fast reconnect.
 type cycle struct {
-	ctx                            context.Context
-	cancel                         context.CancelFunc
-	cfg                            campusConfig
-	current                        winproxy.State
-	key                            string
-	v6                             bool
-	started                        time.Time
-	events                         chan event
-	log                            *timeline
-	groups                         map[string]*group
-	names                          []string
-	relay                          poolServer
-	unavailable                    bool
-	offered                        atomic.Value // map[string][]netip.Addr, immutable
-	applied, desired               map[string]netip.Addr
-	skipped                        []string
-	review, saveAt                 time.Time
-	pending                        map[string][]netip.Addr
-	dnsJobs, tlsJobs, bodyJobs     int
-	asset                          pinprobe.Asset
-	css                            string
-	webRanges, apiRanges           []netip.Prefix
-	nextMeta, nextTicket, nextEdge time.Time
-	metaBusy, ticketBusy, edgeBusy bool
-	edgeStatus                     string
-	edgeCancel                     context.CancelFunc
-	edgeSeq                        int
-	webStats                       webAttempts
-	repairUntil                    time.Time
-	repairHost                     string
+	ctx                               context.Context
+	cancel                            context.CancelFunc
+	cfg                               campusConfig
+	current                           winproxy.State
+	key                               string
+	v6                                bool
+	started                           time.Time
+	events                            chan event
+	log                               *timeline
+	groups                            map[string]*group
+	names                             []string
+	relay                             poolServer
+	unavailable                       bool
+	offered                           atomic.Value // map[string][]netip.Addr, immutable
+	applied, desired                  map[string]netip.Addr
+	skipped                           []string
+	review, saveAt                    time.Time
+	pending                           map[string][]netip.Addr
+	dnsJobs, tlsJobs, bodyJobs        int
+	asset                             pinprobe.Asset
+	css                               string
+	webRanges, apiRanges              []netip.Prefix
+	nextMeta, nextTicket, nextEdge    time.Time
+	metaBusy, ticketBusy, edgeBusy    bool
+	edgeStatus                        string
+	edgeCancel                        context.CancelFunc
+	edgeSeq                           int
+	webStats                          webAttempts
+	nextPoll, nextDemand, demandUntil time.Time
+	repairUntil                       time.Time
+	repairHost                        string
 }
 
 func (cfg campusConfig) begin(parent context.Context, state winproxy.State, direct bool, log *timeline, now time.Time) *cycle {
@@ -326,6 +330,7 @@ func RunDesktop(ctx context.Context, states chan pinview.State, actions <-chan s
 func RunWindow(ctx context.Context, states chan pinview.State, actions <-chan string, check func(context.Context) string, download func(), directOnly bool) (bool, error) {
 	cfg := defaults()
 	cfg.edge, cfg.download = check, download
+	cfg.demand, cfg.progress = winproxy.WebDemand, pinprobe.MeasureProgress
 	if recorder, err := diaglog.Open(); err == nil && recorder != nil {
 		cfg.recorder = recorder
 		defer recorder.Close()
@@ -426,6 +431,12 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 				}
 				now = time.Now()
 				switch action {
+				case "fast", "gentle":
+					cfg.fast = action == "fast"
+					if c != nil {
+						c.cfg.fast = cfg.fast
+					}
+					l.log(now, "切换为%s", cfg.modeName())
 				case "pause":
 					paused = true
 				case "resume":
@@ -465,7 +476,7 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 						c.offered.Store(map[string][]netip.Addr{})
 						l.log(now, "手动退回公网 IP")
 					} else if p := c.groups[web].peers[c.applied[web]]; p != nil && len(c.groups[web].ranked(now)) > 1 {
-						p.blocked = now.Add(cooldown)
+						p.quarantine(now, cooldown, false)
 						p.nextTLS = p.blocked
 					}
 				case "keep":

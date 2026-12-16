@@ -77,7 +77,7 @@ func TestArgumentsUseOnlyPrivateProfileAndFixedTarget(t *testing.T) {
 	if args[len(args)-1] != "https://github.com/Morandi-official/Github-Accelarator" {
 		t.Fatal("unexpected target")
 	}
-	for _, required := range []string{"--user-data-dir=" + dir, "--headless=new", "--dump-dom", "--inprivate", "--disable-quic"} {
+	for _, required := range []string{"--user-data-dir=" + dir, "--headless=new", "--dump-dom", "--inprivate", "--disable-quic", "--blink-settings=imagesEnabled=false"} {
 		if !slices.Contains(args, required) {
 			t.Fatal(required)
 		}

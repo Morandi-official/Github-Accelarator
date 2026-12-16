@@ -26,7 +26,7 @@ func (c *cycle) expandWeb(g *group, now time.Time) {
 	first := !c.webStats.expanded
 	added := 0
 	c.webStats.expanded = true
-	for _, seed := range c.cfg.alternatives(now) {
+	for i, seed := range c.cfg.alternatives(now) {
 		ip := seed.IP.Unmap()
 		if existing := g.peers[ip]; existing != nil {
 			existing.seen = now
@@ -35,6 +35,7 @@ func (c *cycle) expandWeb(g *group, now time.Time) {
 		g.seed([]route.Candidate{seed}, c.v6, now)
 		if p := g.peers[ip]; p != nil {
 			p.alternate = true
+			p.seedOrder = i + 1
 			c.webStats.extra++
 			added++
 			c.log.log(now, "主站补充 %s %s", ip, p.source)
@@ -42,12 +43,15 @@ func (c *cycle) expandWeb(g *group, now time.Time) {
 	}
 	c.official(g)
 	if first || added > 0 {
-		c.log.log(now, "主站优选新增 %d 个不同的 DNS 地址，均待独立验证", added)
+		c.log.log(now, "主站优选新增 %d 个不同的地址，均待独立验证", added)
 	}
 }
 
 func (c *cycle) recordWeb(g *group, p *peer, e event, now time.Time) {
 	w := &c.webStats
+	if e.extended || e.s.Status == "" {
+		p.longWeb = false
+	}
 	timeout := e.s.Status == "连接超时"
 	if e.extended {
 		w.long++
@@ -84,9 +88,10 @@ func (c *cycle) recordWeb(g *group, p *peer, e event, now time.Time) {
 
 // Reserve capacity for BOTH an extended retry of an existing address and
 // short checks of newly discovered addresses. Never turn the whole DNS list
-// into a wave of simultaneous long TCP connects. The 12-slot global limit
+// into a wave of simultaneous long TCP connects. The global limit
 // leaves bandwidth for the separately reachable API and attachment hosts.
 func (c *cycle) retryWeb(g *group, order []*peer, active, longActive int, now time.Time) {
+	all, webMax, longMax := c.limits(now)
 	var fast, extra, long []*peer
 	for _, p := range order {
 		switch {
@@ -100,7 +105,7 @@ func (c *cycle) retryWeb(g *group, order []*peer, active, longActive int, now ti
 	}
 	// Keep one short slot for each source while they both have candidates.
 	take := func(list *[]*peer) bool {
-		if len(*list) == 0 || c.tlsJobs >= 12 || active >= 4 {
+		if len(*list) == 0 || c.tlsJobs >= all || active >= webMax {
 			return false
 		}
 		p := (*list)[0]
@@ -112,22 +117,21 @@ func (c *cycle) retryWeb(g *group, order []*peer, active, longActive int, now ti
 	if longActive == 0 && take(&long) {
 		longActive++
 	}
-	if active-longActive < 2 {
+	quickMax := webMax - longMax
+	if active-longActive < quickMax {
 		take(&extra)
 	}
-	if active-longActive < 2 {
+	if active-longActive < quickMax {
 		take(&fast)
 	}
-	for active-longActive < 2 && (take(&extra) || take(&fast)) {
+	for active-longActive < quickMax && (take(&extra) || take(&fast)) {
 	}
-	for longActive < 2 && take(&long) {
+	for longActive < longMax && take(&long) {
 		longActive++
 	}
-	if len(long) == 0 && longActive == 0 && active < 3 {
-		if !take(&fast) {
-			take(&extra)
-		}
+	for active < webMax && (take(&fast) || take(&extra)) {
 	}
+
 }
 
 func (c *cycle) webNotice(now time.Time) (title, detail string) {
@@ -155,7 +159,7 @@ func (c *cycle) webNotice(now time.Time) (title, detail string) {
 		return "", ""
 	}
 	if busy > 0 {
-		detail = "主站建连延长到 8 秒。"
+		detail = "主站复测建连最多 4 秒。"
 	} else {
 		detail = "正在自动重试。"
 	}

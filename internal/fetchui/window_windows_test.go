@@ -210,8 +210,33 @@ func TestRepositoryPreview(t *testing.T) {
 	if chosenName != "demo.zip" || !strings.Contains(chosenTitle, "Release") || v.job != nil {
 		t.Fatal("direct attachment picker cancellation")
 	}
+	primary := func() string {
+		user.NewProc("GetDlgItemTextW").Call(hwnd, startID, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		return syscall.UTF16ToString(buf)
+	}
+	for _, s := range []string{
+		"https://raw.githubusercontent.com/acme/demo/main/docs/example.md",
+		"https://github.com/acme/demo/blob/main/docs/example.md",
+	} {
+		chosenName, chosenTitle = "", ""
+		v.text(linkID, s)
+		if primary() != "通过 API 下载文件" || !enable(startID) || enable(readID) || enable(assetID) || enable(sourceID) ||
+			v.job != nil || chosenName != "" || !strings.Contains(v.last, "只读") || !strings.Contains(v.last, "执行") {
+			t.Fatal("pasting a file must only offer the API action", primary(), v.last)
+		}
+		command(startID, 0)
+		if chosenName != "example.md" || !strings.Contains(chosenTitle, "API") || v.job != nil || v.choosing {
+			t.Fatal("file picker cancellation", chosenName, chosenTitle)
+		}
+		chosenName = ""
+		v.text(linkID, s+"?token=secret")
+		command(startID, 0)
+		if enable(startID) || v.job != nil || chosenName != "" {
+			t.Fatal("invalid file link reached picker")
+		}
+	}
 	v.text(linkID, repo)
-	if enable(startID) || v.selected(v.link()) != "" {
+	if primary() != "下载附件…" || enable(startID) || v.selected(v.link()) != "" {
 		t.Fatal("stale selection survived link change")
 	}
 
@@ -235,7 +260,15 @@ func TestRepositoryPreview(t *testing.T) {
 	}
 
 	ctx, job := v.begin("")
-	job.archive = true
+	job.kind = apiFile
+	command(stopID, 0)
+	if ctx.Err() == nil || !strings.Contains(v.last, "文件") || strings.Contains(v.last, "断点") {
+		t.Fatal("file cancellation status", v.last)
+	}
+	job.done <- ctx.Err()
+	wait()
+	ctx, job = v.begin("")
+	job.kind = sourceArchive
 	command(stopID, 0)
 	if ctx.Err() == nil || !strings.Contains(v.last, "源码") || strings.Contains(v.last, "断点") {
 		t.Fatal("archive cancellation status", v.last)

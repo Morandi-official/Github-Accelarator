@@ -26,9 +26,8 @@ const (
 	tcpWait     = 2 * time.Second
 	tlsWait     = 3 * time.Second
 	headerWait  = 5 * time.Second
-	webTCPWait  = 8 * time.Second
-	webTLSWait  = 5 * time.Second
-	webHeadWait = 8 * time.Second
+	webTCPWait  = 4 * time.Second
+	webTLSWait  = 4 * time.Second
 	bodyIdle    = 8 * time.Second
 	sampleLimit = 512 << 10
 	// SHA-256 of bytes [0, 524288) of the same immutable v0.3.1 Windows ZIP
@@ -162,6 +161,14 @@ func samplePath(host string, asset Asset, css string) (path, status string) {
 // Measure requests one anonymous fixed resource. Allow a useful but slow
 // body to complete, while also limiting consecutive idle time between reads.
 func Measure(ctx context.Context, host string, ip netip.Addr, asset Asset, css string) Sample {
+	return MeasureProgress(ctx, host, ip, asset, css, nil)
+}
+
+// MeasureProgress also notifies the caller once if the first 64 KiB of the
+// repository page contain the expected title and HTML structure. This runs
+// on the probe worker, before the next read. Only the returned sample can
+// establish validity; a partial page can still stall or be truncated.
+func MeasureProgress(ctx context.Context, host string, ip netip.Addr, asset Asset, css string, notify func(Sample)) Sample {
 	ctx, cancel := context.WithTimeout(ctx, 32*time.Second)
 	defer cancel()
 	tr, err := adaptiveTransport(ctx, host, ip)
@@ -169,7 +176,7 @@ func Measure(ctx context.Context, host string, ip netip.Addr, asset Asset, css s
 		return Sample{Status: "目标无效"}
 	}
 	defer tr.CloseIdleConnections()
-	return measure(ctx, tr, host, asset, css)
+	return measureProgress(ctx, tr, host, asset, css, notify)
 }
 
 // A slow github.com candidate may pass RecheckWeb after the first 2 s.
@@ -184,7 +191,6 @@ func adaptiveTransport(ctx context.Context, host string, ip netip.Addr) (*http.T
 	tr.TLSHandshakeTimeout = tlsWait
 	if host == web {
 		tcpLimit = webTCPWait
-		tr.ResponseHeaderTimeout = webHeadWait
 		tr.TLSHandshakeTimeout = webTLSWait
 	}
 	tr.DialContext = func(_ context.Context, network, address string) (net.Conn, error) {
@@ -197,7 +203,11 @@ func adaptiveTransport(ctx context.Context, host string, ip netip.Addr) (*http.T
 	return tr, nil
 }
 
-func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset, css string) (s Sample) {
+func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset, css string) Sample {
+	return measureProgress(ctx, tr, host, asset, css, nil)
+}
+
+func measureProgress(ctx context.Context, tr http.RoundTripper, host string, asset Asset, css string, notify func(Sample)) (s Sample) {
 	path, status := samplePath(host, asset, css)
 	if status != "" {
 		return Sample{Status: status}
@@ -206,7 +216,7 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 	var p pageProbe
 	var tcp, tlsEnd, first atomic.Int64
 	var sawFirst atomic.Bool
-	defer func() {
+	snapshot := func(s Sample) Sample {
 		s.Elapsed = time.Since(start)
 		s.TTFB = time.Duration(first.Load())
 		s.TCP = time.Duration(tcp.Load())
@@ -221,7 +231,9 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 			s.TLS = s.Elapsed - s.TCP
 		}
 		s.rate()
-	}()
+		return s
+	}
+	defer func() { s = snapshot(s) }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
@@ -258,8 +270,20 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 	if s.Status = sampleHeaders(host, resp); s.Status != "" {
 		return
 	}
+	ct, _, _ := strings.Cut(strings.ToLower(resp.Header.Get("Content-Type")), ";")
+	ct = strings.TrimSpace(ct)
+	var onFirst64 func([]byte)
+	if host == web && notify != nil && ct == "text/html" {
+		onFirst64 = func(b []byte) {
+			head, rest, closed := bytes.Cut(b, []byte("</head>"))
+			if ctx.Err() == nil && closed && bytes.Contains(head, []byte("<head")) &&
+				validBody(web, path, ct, head) && bytes.Contains(rest, []byte("<body")) {
+				notify(snapshot(s))
+			}
+		}
+	}
 	var body []byte
-	body, s.Status = s.consume(ctx, cancel, resp.Body, start, bodyIdle)
+	body, s.Status = s.consume(ctx, cancel, resp.Body, start, bodyIdle, onFirst64)
 	if s.Status != "" {
 		return
 	}
@@ -267,9 +291,8 @@ func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset
 		s.Status = p.status(ctx.Err())
 		return
 	}
-	ct, _, _ := strings.Cut(strings.ToLower(resp.Header.Get("Content-Type")), ";")
 	if (len(body) < sampleLimit && resp.ContentLength >= 0 && int64(len(body)) != resp.ContentLength) ||
-		!sampleBody(host, path, strings.TrimSpace(ct), body) {
+		!sampleBody(host, path, ct, body) {
 		s.Status = "内容不符"
 		return
 	}
@@ -337,7 +360,7 @@ func sampleBody(host, path, ct string, b []byte) bool {
 
 // Reading in 16 KiB chunks bounds memory. The timer cancels the request,
 // including a blocked HTTP/2 read. Never accept a title or HTTP 200 alone.
-func (s *Sample) consume(ctx context.Context, cancel context.CancelFunc, body io.Reader, start time.Time, idle time.Duration) ([]byte, string) {
+func (s *Sample) consume(ctx context.Context, cancel context.CancelFunc, body io.Reader, start time.Time, idle time.Duration, onFirst64 func([]byte)) ([]byte, string) {
 	var buf bytes.Buffer
 	chunk := make([]byte, 16<<10)
 	for s.Bytes < sampleLimit {
@@ -350,11 +373,14 @@ func (s *Sample) consume(ctx context.Context, cancel context.CancelFunc, body io
 		stopped := timer.Stop()
 		buf.Write(chunk[:n])
 		s.Bytes += n
-		if s.Bytes == releaseSize && s.First64 == 0 {
-			s.First64 = time.Since(start)
-		}
 		if !stopped {
 			return nil, "正文停滞"
+		}
+		if s.Bytes == releaseSize && n > 0 {
+			s.First64 = time.Since(start)
+			if onFirst64 != nil && err == nil {
+				onFirst64(buf.Bytes())
+			}
 		}
 		if err == io.EOF {
 			break

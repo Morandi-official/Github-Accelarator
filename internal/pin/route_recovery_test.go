@@ -22,9 +22,11 @@ func TestOnlyOneTLSWindowThenOutage(t *testing.T) {
 		extra := netip.MustParseAddr("140.82.121.4")
 		f.cfg.alternatives = func(time.Time) []route.Candidate { return []route.Candidate{{IP: extra, Source: "test"}} }
 		beat := f.cfg.beat
-		var recovered atomic.Bool
+		// Demand can now schedule a fresh short check as well as a long one.
+		// Simulate a real outage on both paths after the first handshake.
+		var recovered,initial atomic.Bool
 		f.cfg.beat = func(ctx context.Context, h string, ip netip.Addr) pinprobe.Sample {
-			if h == web && ip == extra {
+			if h == web && ip == extra && (!initial.Swap(true) || recovered.Load()) {
 				return pinprobe.Sample{TLS: time.Millisecond}
 			}
 			return beat(ctx, h, ip)

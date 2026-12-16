@@ -33,6 +33,7 @@ func runDirect(parent context.Context, w io.Writer, doh, scan bool) error {
 		hosts = directNames[:]
 	}
 	fmt.Fprintln(w, "只读直连检测 · 每个公网候选先验证 TLS，再独立请求正文。此处不经过本机接力，不代表浏览器实际线路。")
+	fmt.Fprintln(w, "主站快测 TCP 2 秒、TLS 3 秒。仅连接或握手暂时失败时延时复测一次，TCP 和 TLS 各 4 秒。正文请求独立建连，响应头最多等待 5 秒。")
 	fmt.Fprintln(w, "运行 ga diag 或 ga check --json 查看系统解析、接力状态与主站实测。以下耗时单位为 ms。")
 	if !directIPv6() {
 		fmt.Fprintln(w, "仅测试 IPv4，未确认同时具备公网 IPv6 源地址和默认路由。")
@@ -96,11 +97,14 @@ func printDirect(w io.Writer, rows []DirectSample, scan bool) error {
 			fmt.Fprintln(w, " ", row.ProbeStatus)
 			continue
 		}
-		fmt.Fprintf(w, "  %s [%s]  首测 %s", row.IP, row.Source, directLabel(row.ProbeStatus))
+		fmt.Fprintf(w, "  %s [%s]  快测 %s", row.IP, row.Source, directLabel(row.ProbeStatus))
 		if row.ProbeStatus != "未检测" {
 			fmt.Fprintf(w, " TCP=%d TLS=%d", row.ProbeTCPMS, row.ProbeTLSMS)
 		}
-		if row.ProbeStatus != "" || row.Status == "未测正文" || row.Status == "缺下载链接" || row.Status == "缺页面资源" || row.Status == "IPv6 路由变化" {
+		if retry := row.Recheck; retry != nil {
+			fmt.Fprintf(w, " · 延时复测 %s TCP=%d TLS=%d", directLabel(retry.Status), retry.TCPMS, retry.TLSMS)
+		}
+		if !row.TLSVerified() || row.Status == "未测正文" || row.Status == "缺下载链接" || row.Status == "缺页面资源" || row.Status == "IPv6 路由变化" {
 			fmt.Fprintln(w, " ·", row.Status)
 			continue
 		}

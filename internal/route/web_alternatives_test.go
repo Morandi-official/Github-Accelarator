@@ -10,8 +10,13 @@ import (
 )
 
 func TestWebAlternativesObservedAddresses(t *testing.T) {
-	// Each exact A answer and its matching /meta web prefix, 2026-12-16.
+	// Each exact observation and its matching /meta web prefix, 2026-12-16.
 	observed := map[string]string{
+		"140.82.116.3":  "140.82.112.0/20",
+		"20.6.7.17":     "20.6.7.16/28",
+		"140.82.114.4":  "140.82.112.0/20",
+		"140.82.113.3":  "140.82.112.0/20",
+		"140.82.121.3":  "140.82.112.0/20",
 		"20.27.163.208": "20.27.163.208/28",
 		"20.207.73.82":  "20.207.73.82/32",
 		"4.237.22.38":   "4.237.22.38/32",
@@ -29,10 +34,17 @@ func TestWebAlternativesObservedAddresses(t *testing.T) {
 			t.Fatalf("duplicate of a primary seed: %s", seed.IP)
 		}
 	}
-	for _, seed := range WebAlternatives(now) {
+	for i, seed := range WebAlternatives(now) {
 		ip := seed.IP
 		cidr, ok := observed[ip.String()]
-		if !ok || !ip.Is4() || !resolve.Public(ip) || !netip.MustParsePrefix(cidr).Contains(ip) || seed.Source == "" {
+		source := "内置·Google A"
+		if ip.String() == "140.82.116.3" || ip.String() == "20.6.7.17" {
+			source = "内置·HTTPS 实测"
+		}
+		if i == 0 && ip.String() != "140.82.116.3" {
+			t.Fatalf("unexpected first recovery candidate: %s", ip)
+		}
+		if !ok || !ip.Is4() || !resolve.Public(ip) || !netip.MustParsePrefix(cidr).Contains(ip) || seed.Source != source {
 			t.Fatalf("unobserved, repeated or invalid web seed: %+v", seed)
 		}
 		delete(observed, ip.String())

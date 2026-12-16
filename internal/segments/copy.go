@@ -99,6 +99,12 @@ func (t *transfer) copySpan(ctx, initial context.Context, s span, reader io.Read
 			}
 			r, err = t.get(requestCtx, s, t.info.ETag)
 			if err != nil {
+				// The route already exhausted the CDN candidates, or no
+				// validated ticket was available. Repeating each worker's
+				// request cannot repair either failure.
+				if err == ErrAssetTimeout || err == ErrTicket {
+					return err
+				}
 				if attempt < 2 && ctx.Err() == nil {
 					continue
 				}

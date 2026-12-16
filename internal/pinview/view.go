@@ -7,6 +7,7 @@ type State struct {
 	Title, Detail         string
 	Paused, Busy, Problem bool
 	Adaptive              bool   // Show the per-connection selection and speed columns.
+	Gentle                bool   // Limit concurrent checks on unstable networks.
 	Route                 string // Current network / FlClash state.
 	WebSummary            string // Candidate count and last successful web check.
 	DomainReport          string // All domains and why some have no mapping.

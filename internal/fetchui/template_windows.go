@@ -13,9 +13,9 @@ const (
 	assetID   = 106
 	sourceID  = 107
 
-	emptyPath = "下载前请选择保存位置。已有文件不会被覆盖，下载后不会自动打开或解压。"
-	sample    = "粘贴 https://github.com/owner/repo 后点「读取仓库」，可查看 README 和发布说明。\r\n下载源码请用仓库链接（默认分支）或 /releases/tag/版本号（指定版本）。"
-	guide     = "读取仓库后可选择 Release 附件。已有附件直链可直接下载。"
+	emptyPath = "请选择保存位置。已有文件不会被覆盖，下载后不会自动打开、解压或执行。"
+	sample    = "粘贴 https://github.com/owner/repo 后点「读取仓库」，可查看 README 和发布说明。\r\n下载源码请用仓库链接（默认分支）或 /releases/tag/版本号（指定版本）。\r\n下载单个文件可粘贴 Raw 链接或 https://github.com/owner/repo/blob/main/README.md。"
+	guide     = "读取仓库后可选择 Release 附件。粘贴附件直链或 Raw、blob 文件链接可直接选择保存位置。"
 )
 
 // A standard Win32 DLGTEMPLATE uses font-relative dialog units, native tab
@@ -52,7 +52,7 @@ func dialogLayout(compact bool) []uint16 {
 		text(title)
 		buf = append(buf, 0)
 	}
-	item(10, label, 12, 9, 382, 12, noPrefix, "公开仓库、Release 页面或附件直链")
+	item(10, label, 12, 9, 382, 12, noPrefix, "公开仓库、Release 页面、附件直链或 Raw、blob 文件链接")
 	item(linkID, edit, 12, 23, 306, 17, tab|0x00800080, "") // border, auto-scroll
 	item(readID, button, 324, 22, 70, 19, tab, "读取仓库")
 	item(11, label, 12, 46, 382, 12, noPrefix, "GitHub API 只读访问公开内容。登录、完整网页和 HTTPS Git 仍需主站可达或使用代理。")
@@ -64,9 +64,9 @@ func dialogLayout(compact bool) []uint16 {
 	item(pathID, label, 12, bottom+29, 382, 13, noPrefix|0x8000, emptyPath) // SS_PATHELLIPSIS
 	item(statusID, label, 12, bottom+46, 382, 26, noPrefix, guide)
 	item(13, label, 12, bottom+76, 382, 1, 0x10, "") // SS_ETCHEDHORZ
-	item(14, label, 12, bottom+86, 104, 13, noPrefix, "仅附件支持断点续传")
-	item(sourceID, button, 119, bottom+83, 104, 19, tab, "下载源码 .tar.gz…")
-	item(startID, button, 229, bottom+83, 89, 19, tab|1, "下载附件…")
+	item(14, label, 12, bottom+86, 82, 13, noPrefix, "仅附件可续传")
+	item(sourceID, button, 98, bottom+83, 104, 19, tab, "下载源码 .tar.gz…")
+	item(startID, button, 208, bottom+83, 110, 19, tab|1, "下载附件…")
 	item(stopID, button, 324, bottom+83, 70, 19, tab, "关闭")
 	return buf
 }

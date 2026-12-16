@@ -8,6 +8,7 @@ import (
 	"crypto/sha1" // Git's blob object ID, not a TLS trust decision.
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"mime"
 	"net"
@@ -24,10 +25,11 @@ import (
 )
 
 const (
-	api     = "api.github.com"
-	rawType = "application/vnd.github.raw+json"
-	maxFile = 10 << 20
-	maxTree = 2 << 20
+	api         = "api.github.com"
+	invalidLink = "请粘贴公开仓库的 Raw 或 blob 文件链接，去掉参数和锚点，分支或标签名不能包含斜杠"
+	rawType     = "application/vnd.github.raw+json"
+	maxFile     = 10 << 20
+	maxTree     = 2 << 20
 )
 
 var (
@@ -103,7 +105,13 @@ func parse(link string) (file, bool) {
 // Serve requires the panel's same-origin and X-GA-Action checks before entry.
 // Neither cookies nor other incoming headers are copied to the API.
 func Serve(w http.ResponseWriter, req *http.Request, dial func(context.Context, string) (net.Conn, error)) {
-	transport := &http.Transport{
+	transport := apiTransport(dial)
+	defer transport.CloseIdleConnections()
+	serve(w, req, transport)
+}
+
+func apiTransport(dial func(context.Context, string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
 		DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
 		ResponseHeaderTimeout: 15 * time.Second,
 		DialTLSContext: func(ctx context.Context, _, address string) (net.Conn, error) {
@@ -113,8 +121,6 @@ func Serve(w http.ResponseWriter, req *http.Request, dial func(context.Context, 
 			return route.DialHTTPS(ctx, api, dial)
 		},
 	}
-	defer transport.CloseIdleConnections()
-	serve(w, req, transport)
 }
 
 func serve(w http.ResponseWriter, req *http.Request, transport http.RoundTripper) {
@@ -143,7 +149,7 @@ func serve(w http.ResponseWriter, req *http.Request, transport http.RoundTripper
 	end, _ := d.Token()
 	f, ok := parse(input)
 	if end != json.Delim('}') || d.Decode(new(any)) != io.EOF || !ok {
-		http.Error(w, "请粘贴公开仓库的 Raw 或 blob 文件链接，去掉参数和锚点，分支或标签名不能包含斜杠", 400)
+		http.Error(w, invalidLink, 400)
 		return
 	}
 	select {
@@ -155,13 +161,46 @@ func serve(w http.ResponseWriter, req *http.Request, transport http.RoundTripper
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), 45*time.Second)
 	defer cancel()
+	blob, failure := openBlob(ctx, transport, f)
+	if failure != nil {
+		http.Error(w, failure.message, failure.status)
+		return
+	}
+	defer blob.Close()
+	data, err := io.ReadAll(blob)
+	if err != nil {
+		http.Error(w, blob.failure.message, blob.failure.status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.name}))
+	w.Header().Set("X-GA-Name", url.PathEscape(f.name))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Write(data)
+}
+
+type failure struct {
+	status  int
+	message string
+}
+
+func (e *failure) Error() string { return e.message }
+
+// Both the local panel and Windows downloader use these same two anonymous
+// API reads. A raw.githubusercontent.com link is only parsed, never fetched.
+func openBlob(ctx context.Context, transport http.RoundTripper, f file) (*verifiedBlob, *failure) {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	// Contents can silently dereference symlinks. Check the requested entry in
 	// its parent tree first, and detect a ref moving between the two requests.
-	tree, ok := get(ctx, w, client, f.tree, "application/vnd.github+json", maxTree)
-	if !ok {
-		return
+	directory, failed := get(ctx, client, f.tree, "application/vnd.github+json", maxTree)
+	if failed != nil {
+		return nil, failed
+	}
+	tree, err := io.ReadAll(io.LimitReader(directory, maxTree+1))
+	directory.Close()
+	if len(tree) > maxTree {
+		return nil, &failure{413, "目录信息过大，无法核验文件"}
 	}
 	var listing struct {
 		Truncated bool
@@ -170,64 +209,86 @@ func serve(w http.ResponseWriter, req *http.Request, transport http.RoundTripper
 			Size                  *int64
 		}
 	}
-	if json.Unmarshal(tree, &listing) != nil || listing.Truncated || listing.Tree == nil {
-		http.Error(w, "无法核验 GitHub 目录信息，请稍后重试", 502)
-		return
+	if err != nil || json.Unmarshal(tree, &listing) != nil || listing.Truncated || listing.Tree == nil {
+		return nil, &failure{502, "无法核验 GitHub 目录信息，请稍后重试"}
 	}
 	for _, item := range listing.Tree {
 		if item.Path != f.name {
 			continue
 		}
 		if item.Type != "blob" || (item.Mode != "100644" && item.Mode != "100755") || item.Size == nil || *item.Size < 0 || len(item.SHA) != 40 {
-			http.Error(w, "只支持普通文件，不能下载目录、符号链接或子模块", 422)
-			return
+			return nil, &failure{422, "只支持普通文件，不能下载目录、符号链接或子模块"}
 		}
 		if *item.Size > maxFile {
-			http.Error(w, "仅支持不超过 10 MiB 的文件", 413)
-			return
+			return nil, &failure{413, "仅支持不超过 10 MiB 的文件"}
 		}
-		data, ok := get(ctx, w, client, f.contents, rawType, maxFile)
-		if !ok {
-			return
+		body, failed := get(ctx, client, f.contents, rawType, maxFile)
+		if failed != nil {
+			return nil, failed
 		}
-		hash := sha1.New()
-		fmt.Fprintf(hash, "blob %d\x00", len(data))
-		hash.Write(data)
-		if int64(len(data)) != *item.Size || fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA {
-			http.Error(w, "文件大小或 Git 对象校验不一致，请使用固定提交链接重试", 409)
-			return
-		}
-		if strings.HasPrefix(http.DetectContentType(data), "text/html") || bytes.HasPrefix(data, []byte("version https://git-lfs.github.com/spec/v1")) {
-			http.Error(w, "此方式不支持 HTML 页面或 Git LFS 指针", 422)
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.name}))
-		w.Header().Set("X-GA-Name", url.PathEscape(f.name))
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		w.Write(data)
-		return
+		h := sha1.New()
+		fmt.Fprintf(h, "blob %d\x00", *item.Size)
+		return &verifiedBlob{ReadCloser: body, size: *item.Size, sha: item.SHA, hash: h}, nil
 	}
-	http.Error(w, "未找到文件，请核对分支、路径和大小写", 404)
+	return nil, &failure{404, "未找到文件，请核对分支、路径和大小写"}
 }
 
-func get(ctx context.Context, w http.ResponseWriter, client *http.Client, endpoint, accept string, limit int64) ([]byte, bool) {
-	fail := func(status int, message string) ([]byte, bool) { http.Error(w, message, status); return nil, false }
+// Never return EOF until the full Git blob has been validated. The panel
+// buffers the output, while the desktop stages it in an exclusive temp file.
+type verifiedBlob struct {
+	io.ReadCloser
+	size, read int64
+	sha        string
+	hash       hash.Hash
+	head       []byte
+	failure    *failure
+}
+
+func (b *verifiedBlob) Read(p []byte) (int, error) {
+	if b.failure != nil {
+		return 0, b.failure
+	}
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), maxFile+1-b.read)])
+	b.read += int64(n)
+	b.hash.Write(p[:n])
+	b.head = append(b.head, p[:min(n, 512-len(b.head))]...)
+	switch {
+	case b.read > maxFile:
+		b.failure = &failure{413, "文件超过 10 MiB"}
+	case err != nil && err != io.EOF:
+		b.failure = &failure{502, "读取 GitHub API 数据失败，请重试"}
+	case err != io.EOF:
+		return n, nil
+	case b.read != b.size || fmt.Sprintf("%x", b.hash.Sum(nil)) != b.sha:
+		b.failure = &failure{409, "文件大小或 Git 对象校验不一致，请使用固定提交链接重试"}
+	case strings.HasPrefix(http.DetectContentType(b.head), "text/html") || bytes.HasPrefix(b.head, []byte("version https://git-lfs.github.com/spec/v1")):
+		b.failure = &failure{422, "此方式不支持 HTML 页面或 Git LFS 指针"}
+	default:
+		return n, io.EOF
+	}
+	return 0, b.failure
+}
+
+func get(ctx context.Context, client *http.Client, endpoint, accept string, limit int64) (io.ReadCloser, *failure) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return fail(400, "文件链接无效")
+		return nil, &failure{400, "文件链接无效"}
 	}
 	request.Header.Set("Accept", accept)
+	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("User-Agent", "Github-Accelarator")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	resp, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fail(504, "连接 GitHub API 超时，请稍后重试")
+			return nil, &failure{504, "连接 GitHub API 超时，请稍后重试"}
 		}
-		return fail(502, "无法连接 GitHub API，请先检查 API 连通性")
+		return nil, &failure{502, "无法连接 GitHub API，请先检查 API 连通性"}
 	}
-	defer resp.Body.Close()
+	fail := func(status int, message string) (io.ReadCloser, *failure) {
+		resp.Body.Close()
+		return nil, &failure{status, message}
+	}
 	switch resp.StatusCode {
 	case 200:
 	case 403, 429:
@@ -238,22 +299,20 @@ func get(ctx context.Context, w http.ResponseWriter, client *http.Client, endpoi
 		return fail(502, "GitHub API 未返回文件，请检查链接是否已变更")
 	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if accept == rawType && ct != rawType || accept != rawType && ct != "application/json" && ct != "application/vnd.github+json" {
+	if len(resp.Header.Values("Content-Type")) != 1 || resp.Uncompressed || len(resp.Header.Values("Content-Range")) > 0 ||
+		accept == rawType && ct != rawType || accept != rawType && ct != "application/json" && ct != "application/vnd.github+json" {
 		return fail(502, "GitHub API 返回了非预期内容，已停止下载")
 	}
-	oversize := "文件超过 10 MiB"
-	if accept != rawType {
-		oversize = "目录信息过大，无法核验文件"
+	for _, encoding := range resp.Header.Values("Content-Encoding") {
+		if !strings.EqualFold(encoding, "identity") {
+			return fail(502, "GitHub API 返回了非预期编码，已停止下载")
+		}
 	}
 	if resp.ContentLength > limit {
-		return fail(413, oversize)
+		if accept != rawType {
+			return fail(413, "目录信息过大，无法核验文件")
+		}
+		return fail(413, "文件超过 10 MiB")
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return fail(502, "读取 GitHub API 数据失败，请重试")
-	}
-	if int64(len(data)) > limit {
-		return fail(413, oversize)
-	}
-	return data, true
+	return resp.Body, nil
 }

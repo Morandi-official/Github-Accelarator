@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -150,6 +151,14 @@ type measurements struct {
 	byAddress map[netip.AddrPort]sample
 	failed    map[string]int
 	verified  bool
+}
+
+// ErrReleaseTCPTimeout means every tested Release endpoint timed out before
+// TLS. DNS, certificate errors and mixed failures do not establish this.
+var ErrReleaseTCPTimeout = errors.New("Release 附件服务器 TCP 连接超时")
+
+func (m *measurements) onlyTCPTimeouts() bool {
+	return !m.verified && len(m.failed) == 1 && m.failed["TCP 超时"] > 0
 }
 
 // The first valid connection releases callers. Collect other samples without
@@ -329,26 +338,41 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 		r.batch(ctx, host, e, m, live, 3500*time.Millisecond)
 		return
 	}
-	if r.doh && ctx.Err() == nil {
+	// Desktop lookup already merges all sources. A late CLI resolver may
+	// still have new addresses, but don't spend another round on the same
+	// unreachable CDN endpoints after obtaining a signed redirect.
+	stalledCDN := host == directRelease && m.onlyTCPTimeouts()
+	if r.doh && ctx.Err() == nil && !(stalledCDN && r.campus) {
 		// If the initial set failed, do not block the unused, independently
 		// sourced alternatives behind a second slow resolver. Other hosts
 		// retain the full late-answer allowance.
 		lookup := ctx
 		stop := func() {}
-		if len(r.backups(host, candidates(ips, standby), 1)) != 0 {
+		if stalledCDN || len(r.backups(host, candidates(ips, standby), 1)) != 0 {
 			lookup, stop = context.WithTimeout(ctx, 900*time.Millisecond)
 		}
 		retry, _ := r.retry(lookup, host, true)
 		stop()
 		ips = candidates(retry, r.probeHints(host), ips, standby)
 	}
-	if ctx.Err() == nil {
-		r.batch(ctx, host, e, m, ips, 7*time.Second)
+	limit := 7 * time.Second
+	if stalledCDN {
+		ips = slices.DeleteFunc(ips, func(ip netip.Addr) bool {
+			_, tried := m.byAddress[netip.AddrPortFrom(ip, 443)]
+			return tried
+		})
+		limit = 3500 * time.Millisecond
+	}
+	if ctx.Err() == nil && len(ips) > 0 {
+		r.batch(ctx, host, e, m, ips, limit)
 	}
 	r.finishDiscovery(e)
 	if !m.verified {
 		r.mu.Lock()
 		e.err, e.detail = m.summary()
+		if host == directRelease && m.onlyTCPTimeouts() {
+			e.err = ErrReleaseTCPTimeout
+		}
 		e.attempted = len(m.byAddress)
 		e.expires = time.Now().Add(3 * time.Second)
 		close(e.ready)

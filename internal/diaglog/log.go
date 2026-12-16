@@ -34,6 +34,14 @@ var (
 	errMissing     = errors.New("没有可用的运行快照")
 )
 
+type openMode uint8
+
+const (
+	readStatus openMode = iota
+	readEvents
+	writeAll
+)
+
 // All I/O uses already-open, validated handles. Never reopen a name to
 // truncate, rotate or delete a file, even while cleaning up after errors.
 type files struct {
@@ -104,7 +112,7 @@ type Recorder struct {
 
 // Open starts a single writer. Failure is non-fatal to the desktop service.
 func Open() (*Recorder, error) {
-	f, err := openFiles(true)
+	f, err := openFiles(writeAll)
 	if err != nil {
 		return nil, errUnavailable
 	}
@@ -258,25 +266,12 @@ func (r *Recorder) clean(now time.Time, startup bool) error {
 			return err
 		}
 		var kept segment
-		remaining := data
-		for len(remaining) > 0 {
-			line, rest, ok := bytes.Cut(remaining, []byte{'\n'})
-			if !ok {
-				break
-			}
-			remaining = rest
-			if len(line) <= len(stamp)+1 || len(line) > maxEvent+len(stamp)+2 || line[len(stamp)] != ' ' {
-				continue
-			}
-			at, err := time.Parse(stamp, string(line[:len(stamp)]))
-			if err != nil || !fresh(at, now) {
-				continue
-			}
+		visitEvents(data, now, func(at time.Time, line []byte) {
 			kept.include(at)
 			kept.size += copy(data[kept.size:], line)
 			data[kept.size] = '\n'
 			kept.size++
-		}
+		})
 		if kept.size != len(data) && r.files.write(i, 0, data[:kept.size]) != nil {
 			return errUnavailable
 		}
@@ -286,6 +281,25 @@ func (r *Recorder) clean(now time.Time, startup bool) error {
 		}
 	}
 	return nil
+}
+
+// Skip malformed, partial or expired lines, including the tail of a batch
+// still being appended by a concurrent writer.
+func visitEvents(data []byte, now time.Time, visit func(time.Time, []byte)) {
+	for len(data) > 0 {
+		line, rest, ok := bytes.Cut(data, []byte{'\n'})
+		if !ok {
+			break
+		}
+		data = rest
+		if len(line) <= len(stamp)+1 || len(line) > maxEvent+len(stamp)+2 || line[len(stamp)] != ' ' {
+			continue
+		}
+		at, err := time.Parse(stamp, string(line[:len(stamp)]))
+		if err == nil && fresh(at, now) {
+			visit(at, line)
+		}
+	}
 }
 
 func fresh(t, now time.Time) bool { return !t.After(now) && t.After(now.Add(-retention)) }
@@ -320,7 +334,7 @@ func (r *Recorder) flushSnapshot(now time.Time) error {
 // ReadSnapshot returns the last complete, sanitized report and its UTC sample
 // time. Callers must check freshness separately before inferring liveness.
 func ReadSnapshot() (string, time.Time, error) {
-	f, err := openFiles(false)
+	f, err := openFiles(readStatus)
 	if err != nil {
 		return "", time.Time{}, errMissing
 	}

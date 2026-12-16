@@ -7,3 +7,6 @@ import "net/netip"
 
 // BrowserTCP is available on Windows only.
 func BrowserTCP(netip.Addr) BrowserState { return BrowserState{} }
+
+// WebDemand is available on Windows only.
+func WebDemand([]netip.Addr) bool { return false }

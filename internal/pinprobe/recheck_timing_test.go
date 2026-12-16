@@ -23,7 +23,7 @@ func TestRecheckTimeouts(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(7 * time.Second):
+			case <-time.After(3 * time.Second):
 				client, server := net.Pipe()
 				go func() {
 					defer server.Close()
@@ -35,19 +35,19 @@ func TestRecheckTimeouts(t *testing.T) {
 		if s := heartbeat(ctx, web, ip, tcpWait, tlsWait, slow); s.Status != "连接超时" || s.TCP != 2*time.Second {
 			t.Fatal(s)
 		}
-		// The retry dials independently. Even after a 7s TCP handshake it
-		// must still have a full 5s for TLS, not 1s left from the dial.
-		if s := heartbeat(ctx, web, ip, webTCPWait, webTLSWait, slow); attempts != 2 || s.Status != "握手超时" || s.TCP != 7*time.Second || s.TLS != 5*time.Second {
+		// The retry dials independently. Even after a 3s TCP handshake it
+		// must still have a full 4s for TLS, not 1s left from the dial.
+		if s := heartbeat(ctx, web, ip, webTCPWait, webTLSWait, slow); attempts != 2 || s.Status != "握手超时" || s.TCP != 3*time.Second || s.TLS != 4*time.Second {
 			t.Fatal(attempts, s)
 		}
 		silent := func(ctx context.Context, _, _ string) (net.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		if s := heartbeat(ctx, web, ip, webTCPWait, webTLSWait, silent); s.Status != "连接超时" || s.TCP != 8*time.Second {
+		if s := heartbeat(ctx, web, ip, webTCPWait, webTLSWait, silent); s.Status != "连接超时" || s.TCP != 4*time.Second {
 			t.Fatal(s)
 		}
-		for _, stop := range []time.Duration{time.Second, 9 * time.Second} {
+		for _, stop := range []time.Duration{time.Second, 5 * time.Second} {
 			parent, cancel := context.WithCancel(ctx)
 			time.AfterFunc(stop, cancel)
 			if s := heartbeat(parent, web, ip, webTCPWait, webTLSWait, slow); s.Status != "已取消" || s.Elapsed != stop {

@@ -82,13 +82,15 @@ func (v *window) layout(r rect) geometry {
 	}
 	l.table = l.brand + l.hero + l.gap
 	l.routeEnd = w - l.pad
-	for _, i := range []int{buttonProxy, buttonDomains} {
+	for _, i := range []int{buttonProxy, buttonDomains, buttonMode} {
 		if !v.enabled(i) {
 			continue
 		}
 		width := p(95)
 		if i == buttonProxy {
 			width = p(113)
+		} else if i == buttonMode {
+			width = p(108)
 		}
 		y := (l.brand - p(32)) / 2
 		l.buttons[i] = bounds(l.routeEnd-width, y, l.routeEnd, y+p(32))
@@ -204,13 +206,19 @@ func (v *window) draw(dc uintptr, r rect) {
 		setColor.Call(dc, rgb([]int{mint, white}[i]))
 		gdi.NewProc("Polygon").Call(dc, uintptr(unsafe.Pointer(&shape[0])), uintptr(len(shape)))
 	}
-	c.text("Github-Accelarator", fontBrand, ink, x+p(45), 0, x+p(197), l.brand, 0)
-	c.text("v"+strings.TrimPrefix(v.version, "v"), fontSmall, muted, x+p(201), 0, x+p(274), l.brand, 0)
+	// Stack the route below the name on narrow screens so the current
+	// FlClash state never competes with the header actions.
+	brandEnd, routeX, routeY, align := l.brand, x+p(278), 0, right
+	if l.routeEnd-routeX < p(176) {
+		brandEnd, routeX, routeY, align = l.brand/2+p(3), x+p(45), l.brand/2-p(3), 0
+	}
+	c.text("Github-Accelarator", fontBrand, ink, x+p(45), 0, x+p(197), brandEnd, 0)
+	c.text("v"+strings.TrimPrefix(v.version, "v"), fontSmall, muted, x+p(201), 0, x+p(274), brandEnd, 0)
 	route := v.state.Route
 	if route == "" {
 		route = "系统 hosts"
 	}
-	c.text(route, fontNormal, muted, x+p(278), 0, l.routeEnd-p(4), l.brand, right)
+	c.text(route, fontNormal, muted, routeX, routeY, l.routeEnd-p(4), l.brand, align)
 
 	y, b := l.brand, l.brand+l.hero
 	c.box(x, y, end, b, p(13), navy)
@@ -351,9 +359,9 @@ func statusColors(status string) (fg, bg int) {
 		strings.HasSuffix(status, "超时"), strings.HasSuffix(status, "不符"),
 		strings.Contains(status, "无路由"), strings.Contains(status, "停滞"):
 		return 0xa13a2a, 0xffeee8
-	case status == "Edge 检测", status == "待验证", status == "待测速", strings.HasSuffix(status, "中"):
+	case status == "正文已开始", status == "Edge 检测", status == "待验证", status == "待测速", strings.HasSuffix(status, "中"):
 		return 0x1a619a, 0xe9f3ff
-	case status == "波动", status == "仅系统", status == "暂无备用", status == "等待重试", status == "传输慢", status == "仅握手", status == "暂保留", status == "半通", strings.Contains(status, "未映射"), strings.HasPrefix(status, "待重试"):
+	case strings.Contains(status, "部分缺失"), status == "波动", status == "仅系统", status == "暂无备用", status == "等待重试", status == "传输慢", status == "仅握手", status == "暂保留", status == "半通", strings.Contains(status, "未映射"), strings.HasPrefix(status, "待重试"):
 		return 0x865005, 0xfff4dc
 	}
 	return muted, 0xf0f4f7
@@ -394,6 +402,12 @@ func (v *window) drawButton(dc uintptr, area rect, i int, state uint32) {
 	fg, bg, stroke := ink, white, 0xc6d4df
 	if i == buttonRefresh {
 		fg, bg, stroke = navy, mint, 0x4ed5af
+	}
+	if i == buttonMode {
+		fg, bg, stroke = teal, 0xe1f7f0, 0x95dccb
+		if !v.state.Gentle {
+			fg, bg, stroke = 0x1a619a, 0xe9f3ff, 0xa4c9e7
+		}
 	}
 	if i == buttonDiagnostic {
 		switch v.copyMessage {
