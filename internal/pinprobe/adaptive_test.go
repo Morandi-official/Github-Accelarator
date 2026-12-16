@@ -180,6 +180,51 @@ func TestAdaptiveReleaseSafety(t *testing.T) {
 	}
 }
 
+// A Fastly edge can deliver valid GitHub headers and then close the body
+// before the declared length. The headers already authenticated the host,
+// so a short body is a transient interruption and must wake shared file
+// recovery instead of becoming a 60-second content quarantine.
+func TestAdaptiveTruncatedBodyIsTransient(t *testing.T) {
+	ctx := context.Background()
+	a, err := ticket(ctx, responseFunc(func(*http.Request) (*http.Response, error) { return redirect(fixture()), nil }), web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, host, kind, body string
+		status                 int
+		headers                map[string]string
+		declared               int64
+		want                   string
+	}{
+		{"release empty body", assets, "application/octet-stream", "", 206,
+			map[string]string{"Content-Range": "bytes 0-524287/3583677"}, sampleLimit, "传输中断"},
+		{"release short body", assets, "application/octet-stream", strings.Repeat("x", 128<<10), 206,
+			map[string]string{"Content-Range": "bytes 0-524287/3583677"}, sampleLimit, "传输中断"},
+		{"page short body", web, "text/html; charset=utf-8", prefix, 200, nil, sampleLimit, "传输中断"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := responseFunc(func(*http.Request) (*http.Response, error) {
+				v := reply(tc.status, tc.kind, "")
+				for k, val := range tc.headers {
+					v.Header.Set(k, val)
+				}
+				v.ContentLength = tc.declared
+				v.Body = io.NopCloser(strings.NewReader(tc.body))
+				return v, nil
+			})
+			var asset Asset
+			if tc.host == assets {
+				asset = a
+			}
+			s := measure(ctx, tr, tc.host, asset, "")
+			if s.Status != tc.want || s.Bytes != len(tc.body) {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+
 type stalledReader struct{ ctx context.Context }
 
 func (r stalledReader) Read([]byte) (int, error) {

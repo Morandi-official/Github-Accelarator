@@ -291,6 +291,13 @@ func measureProgress(ctx context.Context, tr http.RoundTripper, host string, ass
 		s.Status = p.status(ctx.Err())
 		return
 	}
+	// Headers already identified the host. A body that ends before the
+	// declared length was cut short in transit; that is a transient network
+	// failure, not a different server's payload.
+	if len(body) < sampleLimit && resp.ContentLength > int64(len(body)) {
+		s.Status = "传输中断"
+		return
+	}
 	if (len(body) < sampleLimit && resp.ContentLength >= 0 && int64(len(body)) != resp.ContentLength) ||
 		!sampleBody(host, path, ct, body) {
 		s.Status = "内容不符"
