@@ -24,24 +24,39 @@ var (
 	setPeerValue  = systemProc("advapi32.dll", "RegSetValueExW")
 )
 
-func LoadPeers(key string) map[string][]netip.Addr          { return updatePeers(key, nil) }
-func SavePeers(key string, entries map[string][]netip.Addr) { updatePeers(key, entries) }
+func LoadPeers(key string) map[string][]netip.Addr {
+	entries, _ := updatePeers(key, nil, webMark{})
+	return entries
+}
+func SavePeers(key string, entries map[string][]netip.Addr) { updatePeers(key, entries, webMark{}) }
 
-func updatePeers(key string, verified map[string][]netip.Addr) map[string][]netip.Addr {
+// MarkWebPartial records a TLS-authenticated github.com connection that
+// stalled before headers or during the body. A good body clears that hint.
+func MarkWebPartial(key string, ip netip.Addr, partial bool) {
+	updatePeers(key, nil, webMark{ip, partial})
+}
+
+// WebPartials returns the current network's unexpired, untrusted hints.
+func WebPartials(key string) []netip.Addr {
+	_, partials := updatePeers(key, nil, webMark{})
+	return partials
+}
+
+func updatePeers(key string, verified map[string][]netip.Addr, mark webMark) (map[string][]netip.Addr, []netip.Addr) {
 	if !validNetworkKey(key) {
-		return nil
+		return nil, nil
 	}
 	peerLock.Lock()
 	defer peerLock.Unlock()
 	data, ok := readPeers()
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	entries, encoded := peerHistory(data, key, verified, time.Now())
+	entries, partials, encoded := mergePeers(data, key, verified, mark, time.Now())
 	if len(encoded) > 0 && !bytes.Equal(encoded, data) {
 		writePeers(encoded)
 	}
-	return entries
+	return entries, partials
 }
 
 func readPeers() ([]byte, bool) {

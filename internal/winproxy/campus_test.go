@@ -69,6 +69,11 @@ func TestCampusNetworkIdentityAndIPv6Default(t *testing.T) {
 	}
 }
 
+func peerHistory(data []byte, key string, verified map[string][]netip.Addr, now time.Time) (map[string][]netip.Addr, []byte) {
+	entries, _, encoded := mergePeers(data, key, verified, webMark{}, now)
+	return entries, encoded
+}
+
 func TestPeerHistoryIndependentExpiryAndNetworkIsolation(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)

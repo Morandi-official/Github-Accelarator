@@ -101,6 +101,10 @@ func mediumToken() bool {
 		return false
 	}
 	defer token.Close()
+	return mediumIntegrity(token)
+}
+
+func mediumIntegrity(token syscall.Token) bool {
 	var buf [32]uintptr
 	var n uint32
 	if syscall.GetTokenInformation(token, syscall.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&buf[0])), uint32(unsafe.Sizeof(buf)), &n) != nil {
@@ -131,11 +135,12 @@ func validNonce(nonce string) bool {
 	return true
 }
 
-// Two auto-reset requests, two manual flags and one auto-reset event per
+// Three auto-reset requests, two manual flags and one auto-reset event per
 // possible result. There is no IPC payload or shared writable memory.
 const (
 	request = iota
 	downloadRequest
+	proxyRequest
 	abort
 	closing
 	reply
@@ -180,7 +185,7 @@ func edgeSession(nonce string, create bool) (edgeEvents, error) {
 			}
 		} else {
 			rights := uintptr(syscall.SYNCHRONIZE)
-			if i == request || i == downloadRequest || i == abort {
+			if i == request || i == downloadRequest || i == proxyRequest || i == abort {
 				rights = 2 // EVENT_MODIFY_STATE
 			}
 			h, _, _ = kernel.NewProc("OpenEventW").Call(rights, 0, uintptr(unsafe.Pointer(name)))
@@ -271,31 +276,39 @@ func (c *edgeClient) receive(ctx context.Context, e edgeEvents) string {
 	return unavailable
 }
 
-// The download listener remains responsive during a long browser probe.
-// Join the listener before releasing handles, but never wait for a download
-// window to close. Its callback owns no IPC handles.
 func serveDesktop(ctx context.Context, child syscall.Handle, e edgeEvents, probe func(context.Context) string, download func()) {
-	if download != nil {
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			var busy atomic.Bool
-			wait := []syscall.Handle{child, e[closing], e[downloadRequest]}
-			for waitAny(wait, syscall.INFINITE) == 2 && ctx.Err() == nil {
-				if busy.CompareAndSwap(false, true) {
-					go func() {
-						defer busy.Store(false)
-						download()
-					}()
-				}
+	serveActions(ctx, child, e, probe, download, showFlClash)
+}
+
+// The two ordinary desktop actions stay independent during long downloads
+// and probes. Join the listener before closing handles. Neither callback
+// owns an IPC handle, and cleanup need not wait for either window.
+func serveActions(ctx context.Context, child syscall.Handle, e edgeEvents, probe func(context.Context) string, download, proxy func()) {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		actions := [...]func(){download, proxy}
+		var busy [len(actions)]atomic.Bool
+		wait := []syscall.Handle{child, e[closing], e[downloadRequest], e[proxyRequest]}
+		for {
+			n := waitAny(wait, syscall.INFINITE)
+			if n < 2 || n >= uint32(len(wait)) || ctx.Err() != nil {
+				return
 			}
-		}()
-		defer func() { <-stopped }()
-	}
+			i := n - 2
+			if run := actions[i]; run != nil && busy[i].CompareAndSwap(false, true) {
+				go func() {
+					defer busy[i].Store(false)
+					run()
+				}()
+			}
+		}
+	}()
 	if probe == nil {
 		probe = func(context.Context) string { return unavailable }
 	}
 	serveEdge(ctx, child, e, probe)
+	<-stopped
 }
 
 // The parent owns every event and the UAC child's real process handle.

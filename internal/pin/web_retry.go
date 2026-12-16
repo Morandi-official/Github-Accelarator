@@ -20,24 +20,30 @@ func (w webAttempts) summary() string {
 }
 
 func (c *cycle) expandWeb(g *group, now time.Time) {
-	if c.webStats.expanded || c.cfg.alternatives == nil {
+	if c.cfg.alternatives == nil {
 		return
 	}
+	first := !c.webStats.expanded
+	added := 0
 	c.webStats.expanded = true
 	for _, seed := range c.cfg.alternatives(now) {
 		ip := seed.IP.Unmap()
-		if g.peers[ip] != nil {
+		if existing := g.peers[ip]; existing != nil {
+			existing.seen = now
 			continue
 		}
 		g.seed([]route.Candidate{seed}, c.v6, now)
 		if p := g.peers[ip]; p != nil {
 			p.alternate = true
 			c.webStats.extra++
+			added++
 			c.log.log(now, "主站补充 %s %s", ip, p.source)
 		}
 	}
 	c.official(g)
-	c.log.log(now, "主站优选新增 %d 个不同的 DNS 地址，均待独立验证", c.webStats.extra)
+	if first || added > 0 {
+		c.log.log(now, "主站优选新增 %d 个不同的 DNS 地址，均待独立验证", added)
+	}
 }
 
 func (c *cycle) recordWeb(g *group, p *peer, e event, now time.Time) {
@@ -69,18 +75,9 @@ func (c *cycle) recordWeb(g *group, p *peer, e event, now time.Time) {
 			p.nextTLS = now.Add(500 * time.Millisecond)
 		}
 	}
-	if len(g.ranked(now, false)) != 0 {
-		return
-	}
-	// Expand once when the first few distinct primary routes have failed.
-	// No subnet expansion or cross-domain substitution is involved.
-	failed := 0
-	for _, q := range g.peers {
-		if q.pulse.Status != "" {
-			failed++
-		}
-	}
-	if failed >= min(len(g.peers), 3) {
+	// A cached peer can fail before the first DNS response. Include the
+	// independent fallback records immediately in that case too.
+	if !w.expanded && len(g.ranked(now)) == 0 {
 		c.expandWeb(g, now)
 	}
 }

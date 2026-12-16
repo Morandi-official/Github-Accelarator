@@ -22,7 +22,7 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/fetchui"
 	"github.com/Morandi-official/Github-Accelarator/internal/launch"
 	"github.com/Morandi-official/Github-Accelarator/internal/panel"
-	"github.com/Morandi-official/Github-Accelarator/internal/pin"
+
 	"github.com/Morandi-official/Github-Accelarator/internal/pinwin"
 	"github.com/Morandi-official/Github-Accelarator/internal/rank"
 	"github.com/Morandi-official/Github-Accelarator/internal/release"
@@ -33,7 +33,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.6.1"
+var version = "0.6.2"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
@@ -74,7 +74,9 @@ ga git clone https://github.com/OWNER/REPO.git
 ga download URL               下载公开 Release 附件，支持安全断点续传
 ga download -j 4 -o FILE URL  指定并发数和输出文件
 ga git -port 17891 pull       使用已启动的本机服务
-ga check                      测试四个常用 GitHub 域名的 TLS 连接
+ga check                      直连时分阶段测试候选，代理模式检查 TLS
+ga diag [-json]               检查系统解析、接力和主站直连候选
+ga check --json               同 ga diag -json
 ga warp -csv result.csv       查看已有 WARP 测速结果的前十个端点
 ga hosts                      查看优选和兼容模式的域名列表
 ga version                    显示版本
@@ -112,6 +114,8 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("请直接双击 ga.exe 启动优选")
 		}
 		return systemPin(ctx, "pin", args[0], direct)
+	case "diag":
+		return runDiag(ctx, args)
 	case "pin", "restore", "scan":
 		if cmd == "pin" && len(args) == 1 && args[0] == "-direct" {
 			return systemPin(ctx, cmd, "", true)
@@ -120,7 +124,7 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("ga %s 不接受额外参数", cmd)
 		}
 		if cmd == "scan" {
-			return pin.Scan(ctx, os.Stdout)
+			return route.ScanDirect(ctx, os.Stdout)
 		}
 		return systemPin(ctx, cmd, "", false)
 	case "warp":
@@ -129,6 +133,9 @@ func run(ctx context.Context, args []string) error {
 	default:
 		usage()
 		return errors.New("未知命令")
+	}
+	if cmd == "check" && len(args) == 1 && (args[0] == "-json" || args[0] == "--json") {
+		return runDiag(ctx, args)
 	}
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	defaultMode := "direct"
@@ -216,6 +223,10 @@ func run(ctx context.Context, args []string) error {
 		if *mode == "auto" {
 			fmt.Println(state.Mode, state.Detail)
 		}
+		if state.Mode == "direct" {
+			return route.CheckDirect(ctx, os.Stdout, *doh)
+		}
+		fmt.Println("当前线路的 TLS 检测。用 ga diag 核对系统解析和本机接力。")
 		bounded, cancel := context.WithTimeout(ctx, 29*time.Second)
 		defer cancel()
 		ok := true

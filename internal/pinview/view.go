@@ -8,6 +8,8 @@ type State struct {
 	Paused, Busy, Problem bool
 	Adaptive              bool   // Show the per-connection selection and speed columns.
 	Route                 string // Current network / FlClash state.
+	WebSummary            string // Candidate count and last successful web check.
+	DomainReport          string // All domains and why some have no mapping.
 	Diagnostic            string // Plain-text report, already redacted by the controller.
 	Download              bool   // Offer the controller's release download action.
 	CanKeep               bool   // Offer explicit retention of tested public IPs on exit.

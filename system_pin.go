@@ -74,7 +74,7 @@ func systemPin(parent context.Context, command, nonce string, directOnly bool) (
 		case <-time.After(3 * time.Second):
 		}
 	}
-	uiErr := pinview.Run(ctx, version, states, actions, onShutdown)
+	uiErr := pinview.RunWithProxy(ctx, version, states, actions, onShutdown, pinwin.ProxyAction(nonce))
 	cancel()
 	<-restored
 	err = errors.Join(uiErr, monitorErr)

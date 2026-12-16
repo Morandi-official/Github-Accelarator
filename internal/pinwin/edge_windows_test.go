@@ -26,6 +26,9 @@ func TestEdgeNamespace(t *testing.T) {
 	if _, err := edgeSession(nonce, false); err == nil {
 		t.Fatal("opened a missing session")
 	}
+	if ProxyAction("") != nil || ProxyAction(nonce) != nil {
+		t.Fatal("focus request exposed without a desktop parent")
+	}
 	e, err := edgeSession(nonce, true)
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +51,9 @@ func TestEdgeNamespace(t *testing.T) {
 	open()
 	if waitAny(e[:], 100) != downloadRequest || waitAny(e[:], 0) != syscall.WAIT_TIMEOUT {
 		t.Fatal("expected a single auto-reset download signal")
+	}
+	if !signal(peer[proxyRequest]) || waitAny(e[:], 100) != proxyRequest || waitAny(e[:], 0) != syscall.WAIT_TIMEOUT {
+		t.Fatal("expected a separate auto-reset focus signal")
 	}
 	if check, open, err := desktopClient(nonce, true, false); err != nil || check == nil || open != nil {
 		t.Fatal("legacy session should not expose downloads")
@@ -76,10 +82,10 @@ func TestEdgeNamespace(t *testing.T) {
 
 func edgeFixture(t *testing.T, probe func(context.Context) string) (*edgeClient, syscall.Handle, <-chan struct{}) {
 	t.Helper()
-	return desktopFixture(t, probe, nil)
+	return desktopFixture(t, probe, nil, nil)
 }
 
-func desktopFixture(t *testing.T, probe func(context.Context) string, download func()) (*edgeClient, syscall.Handle, <-chan struct{}) {
+func desktopFixture(t *testing.T, probe func(context.Context) string, download, proxy func()) (*edgeClient, syscall.Handle, <-chan struct{}) {
 	t.Helper()
 	nonce, err := newNonce()
 	if err != nil {
@@ -98,7 +104,7 @@ func desktopFixture(t *testing.T, probe func(context.Context) string, download f
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serveDesktop(context.Background(), exit, e, probe, download)
+		serveActions(context.Background(), exit, e, probe, download, proxy)
 	}()
 	t.Cleanup(func() {
 		signal(exit)
@@ -118,6 +124,7 @@ func TestDesktopDownloadsIndependentOfProbeAndExit(t *testing.T) {
 	defer cancel()
 	probing, resumeProbe := make(chan struct{}, 1), make(chan struct{})
 	opened, closeWindow := make(chan struct{}, 2), make(chan struct{})
+	focus := make(chan struct{}, 1)
 	defer close(closeWindow)
 	client, exit, done := desktopFixture(t, func(c context.Context) string {
 		probing <- struct{}{}
@@ -133,7 +140,7 @@ func TestDesktopDownloadsIndependentOfProbeAndExit(t *testing.T) {
 			<-closeWindow
 		case <-ctx.Done():
 		}
-	})
+	}, func() { focus <- struct{}{} })
 	check, open, err := desktopClient(client.nonce, true, true)
 	if err != nil || open == nil || check == nil {
 		t.Fatal("missing desktop actions")
@@ -150,6 +157,16 @@ func TestDesktopDownloadsIndependentOfProbeAndExit(t *testing.T) {
 	case <-opened:
 	case <-ctx.Done():
 		t.Fatal("probe blocked download launch")
+	}
+	focusExisting := ProxyAction(client.nonce)
+	if focusExisting == nil {
+		t.Fatal("missing focus action")
+	}
+	focusExisting()
+	select {
+	case <-focus:
+	case <-ctx.Done():
+		t.Fatal("download or browser probe blocked the focus request")
 	}
 	for i := 0; i < 8; i++ {
 		open()
@@ -182,6 +199,22 @@ func TestDesktopDownloadsIndependentOfProbeAndExit(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("could not reopen after the first window closed")
 		}
+	}
+}
+
+func TestFlClashProcessFilter(t *testing.T) {
+	for _, path := range []string{`C:\Apps\FlClash.exe`, `D:\便携版\FLCLASH.EXE`} {
+		if !flClashImage(path) {
+			t.Error("rejected desktop app", path)
+		}
+	}
+	for _, path := range []string{"", "FlClash.exe", `C:\FlClashHelperService.exe`, `C:\FlClashCore.exe`, `C:\fakeFlClash.exe`, `C:\FlClash.exe.bak`} {
+		if flClashImage(path) {
+			t.Error("accepted a non-desktop process", path)
+		}
+	}
+	if flClashProcess(0) {
+		t.Fatal("invalid window owner")
 	}
 }
 

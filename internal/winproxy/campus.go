@@ -62,6 +62,18 @@ type peerStamp struct {
 	At      int64      `json:"at"`
 }
 
+// Older CampusPeersV1 rows have no partialAt. A partial response is a
+// scheduling hint for github.com only, never proof of a working endpoint.
+type peerRecord struct {
+	peerStamp
+	PartialAt int64 `json:"partialAt,omitempty"`
+}
+
+type webMark struct {
+	ip      netip.Addr
+	partial bool
+}
+
 const (
 	maxPeerBytes    = 384 << 10
 	maxPeerNetworks = 4
@@ -78,20 +90,46 @@ func validNetworkKey(key string) bool {
 
 // Expire each (network, hostname, IP) independently. Looking up a seed or
 // saving a different peer never renews the seed's lifetime.
-func peerHistory(data []byte, key string, verified map[string][]netip.Addr, now time.Time) (map[string][]netip.Addr, []byte) {
+func mergePeers(data []byte, key string, verified map[string][]netip.Addr, mark webMark, now time.Time) (map[string][]netip.Addr, []netip.Addr, []byte) {
 	if !validNetworkKey(key) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var rows []peerStamp
+	var rows []peerRecord
 	if len(data) > maxPeerBytes || json.Unmarshal(data, &rows) != nil {
 		rows = nil
 	}
-	for host, ips := range verified {
-		for _, ip := range ips {
-			rows = append(rows, peerStamp{key, host, ip, now.Unix()})
+	const web = "github.com"
+	cutoff := now.Add(-24 * time.Hour).Unix()
+	// A later TLS-only SavePeers may refresh At but cannot dismiss or
+	// prolong a previous stalled-body observation. Drop forged timestamps.
+	partialAt := map[netip.Addr]int64{}
+	for i, row := range rows {
+		if row.Host != web || row.PartialAt <= cutoff || row.PartialAt > row.At || row.At > now.Unix() {
+			rows[i].PartialAt = 0
+			continue
+		}
+		if row.Network == key && resolve.Public(row.IP) {
+			ip := row.IP.Unmap()
+			partialAt[ip] = max(partialAt[ip], row.PartialAt)
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b peerStamp) int {
+	for host, ips := range verified {
+		for _, ip := range ips {
+			rows = append(rows, peerRecord{peerStamp: peerStamp{key, host, ip, now.Unix()}})
+		}
+	}
+	if resolve.Public(mark.ip) {
+		ip := mark.ip.Unmap()
+		if mark.partial {
+			partialAt[ip] = now.Unix()
+			// A newly verified candidate wins a tie with an old record when
+			// several probes finish during the same second at the 12-IP cap.
+			rows = slices.Insert(rows, 0, peerRecord{peerStamp: peerStamp{key, web, ip, now.Unix()}})
+		} else {
+			delete(partialAt, ip)
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b peerRecord) int {
 		if a.At > b.At {
 			return -1
 		}
@@ -107,8 +145,8 @@ func peerHistory(data []byte, key string, verified map[string][]netip.Addr, now 
 		return 0
 	})
 	networks := map[string]map[string][]netip.Addr{}
+	var partials []netip.Addr
 	kept := rows[:0]
-	cutoff := now.Add(-24 * time.Hour).Unix()
 	for _, row := range rows {
 		if row.At <= cutoff || row.At > now.Unix() || !validNetworkKey(row.Network) || !tunnel.Allowed(row.Host) || row.Host != strings.ToLower(row.Host) || !resolve.Public(row.IP) {
 			continue
@@ -126,15 +164,21 @@ func peerHistory(data []byte, key string, verified map[string][]netip.Addr, now 
 		if len(ips) >= maxPeersPerName || slices.Contains(ips, row.IP) {
 			continue
 		}
+		if row.Network == key && row.Host == web {
+			row.PartialAt = partialAt[row.IP]
+			if row.PartialAt != 0 {
+				partials = append(partials, row.IP)
+			}
+		}
 		hosts[row.Host] = append(ips, row.IP)
 		kept = append(kept, row)
 	}
 	if len(kept) == 0 && len(data) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	encoded, err := json.Marshal(kept)
 	if err != nil || len(encoded) > maxPeerBytes {
-		return networks[key], nil
+		return networks[key], partials, nil
 	}
-	return networks[key], encoded
+	return networks[key], partials, encoded
 }

@@ -16,6 +16,17 @@ func readRepository(ctx context.Context, link string) (release.Listing, error) {
 	return release.Lookup(ctx, router, link)
 }
 
+// The latest published Release shown beside the default branch README
+// need not have the same source. Label the archive explicitly in the picker.
+// SourceName has already validated the repository or tagged URL.
+func sourceLabel(link string) string {
+	u, err := url.Parse(link)
+	if err == nil && len(strings.Split(strings.Trim(u.Path, "/"), "/")) == 5 {
+		return "指定版本"
+	}
+	return "默认分支"
+}
+
 func assetLabel(a release.Attachment) string {
 	n := float64(a.Size)
 	unit := "B"

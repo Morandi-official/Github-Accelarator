@@ -51,6 +51,8 @@ func (v *dialog) controls() {
 	idle := v.job == nil && !v.choosing
 	v.enable(linkID, idle)
 	v.enable(readID, idle && release.ValidRepository(link))
+	_, sourceErr := release.SourceName(link)
+	v.enable(sourceID, idle && sourceErr == nil)
 	v.enable(assetID, idle && link == v.source && len(v.assets) > 0)
 	v.enable(startID, idle && v.selected(link) != "")
 }
@@ -74,9 +76,13 @@ func (v *dialog) edited() {
 	v.clearPreview()
 	switch link := v.link(); {
 	case release.ValidRepository(link):
-		v.status("点击「读取仓库」查看 README、发布说明和附件。仅访问公开的 GitHub API。")
+		if _, err := release.SourceName(link); err == nil {
+			v.status("可直接下载" + sourceLabel(link) + "源码，或点击「读取仓库」查看 README、发布说明和附件。")
+		} else {
+			v.status("点击「读取仓库」查看最新发布。下载源码请改用仓库链接或 /releases/tag/版本号。")
+		}
 	case release.ValidLink(link):
-		v.status("可直接选择保存位置并下载。主站超时时会尝试 GitHub API。")
+		v.status("点击「下载附件」并选择保存位置。优先通过 GitHub API 获取附件，最多使用 4 路连接。")
 	case link == "":
 		if n, _, _ := v.user.NewProc("GetWindowTextLengthW").Call(v.item(linkID)); n > 4096 {
 			v.status("链接过长。请粘贴不含参数的公开仓库、Release 页面或附件直链。")
@@ -112,7 +118,7 @@ func (v *dialog) read() {
 // A successful lookup can contain only a README. No attachment is selected
 // implicitly, including when the repository offers just one executable.
 func (v *dialog) showListing(job *transfer, err error) {
-	if job.source != v.link() {
+	if job.preview != v.link() {
 		v.edited()
 		return
 	}
@@ -124,7 +130,7 @@ func (v *dialog) showListing(job *transfer, err error) {
 		v.status("读取仓库失败。" + err.Error())
 		return
 	}
-	v.source = job.source
+	v.source = job.preview
 	v.combo(cbResetContent, 0, 0)
 	v.assets = nil
 	summary := strings.ReplaceAll(job.listing.Summary, "\x00", "�")
@@ -154,7 +160,7 @@ func (v *dialog) showListing(job *transfer, err error) {
 		return
 	}
 	v.combo(cbSetCurSel, ^uintptr(0), 0)
-	v.status(fmt.Sprintf("已读取仓库。请在下拉列表中选择附件（共 %d 个），再选择保存位置。", len(v.assets)))
+	v.status(fmt.Sprintf("已读取仓库。请在下拉列表中选择附件（共 %d 个），再点「下载附件」。", len(v.assets)))
 }
 
 func (v *dialog) selectAsset() {

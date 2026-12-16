@@ -42,11 +42,13 @@ const (
 	buttonExit
 	buttonDiagnostic
 	buttonDownload
+	buttonDomains
+	buttonProxy
 	buttonCount
 )
 
-// Keep existing control IDs stable. Tab order follows visual order.
-var buttonOrder = [buttonCount]int{buttonRefresh, buttonEdge, buttonSwitch, buttonDownload, buttonDiagnostic, buttonPause, buttonExit}
+// Keep existing control IDs stable. Header and footer have separate layouts.
+var buttonOrder = [...]int{buttonRefresh, buttonEdge, buttonSwitch, buttonDownload, buttonDiagnostic, buttonPause, buttonExit}
 
 type point struct{ x, y int32 }
 type rect struct{ left, top, right, bottom int32 }
@@ -117,6 +119,10 @@ type window struct {
 	fonts       [fontCount]uintptr
 	destroyed   bool
 	onShutdown  func()
+	onProxy     func()
+	reportBox   uintptr
+	snapshot    string
+	proxyUntil  time.Time
 	copyReport  func(uintptr, string) bool
 	exitChoice  func(uintptr) uintptr
 	copyMessage string
@@ -134,7 +140,13 @@ func wide(s string) *uint16 {
 // Run owns the window and all its GDI resources on a single OS thread.
 // The controller owns both channels and handles hosts cleanup on return.
 func Run(ctx context.Context, version string, states <-chan State, actions chan<- string, onShutdown func()) error {
-	view := &window{ctx: ctx, version: version, states: states, actions: actions, onShutdown: onShutdown, copyReport: copyDiagnostic, exitChoice: chooseExit}
+	return RunWithProxy(ctx, version, states, actions, onShutdown, nil)
+}
+
+// RunWithProxy accepts only a fixed, no-argument request to focus FlClash.
+// Without an ordinary desktop session this action is unavailable.
+func RunWithProxy(ctx context.Context, version string, states <-chan State, actions chan<- string, onShutdown, onProxy func()) error {
+	view := &window{ctx: ctx, version: version, states: states, actions: actions, onShutdown: onShutdown, onProxy: onProxy, copyReport: copyDiagnostic, exitChoice: chooseExit}
 	return view.run(nil)
 }
 
@@ -195,7 +207,7 @@ func (v *window) run(driver func(*window) error) error {
 		}
 	}()
 	v.createFonts()
-	for _, i := range buttonOrder {
+	for _, i := range append([]int{buttonDomains, buttonProxy}, buttonOrder[:]...) {
 		label := v.labels()[i]
 		const style = 0x40000000 | 0x10000000 | 0x00010000 | 0x0000000b // child, visible, tab stop, owner-drawn button
 		control, _, err := create.Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide(label))),
@@ -204,6 +216,13 @@ func (v *window) run(driver func(*window) error) error {
 			return fmt.Errorf("创建优选按钮失败，%w", err)
 		}
 		v.buttons[i] = control
+	}
+	// Native read-only multiline EDIT, with wrapping and a vertical scrollbar.
+	// The overlay covers only the table and is initially hidden.
+	const reportStyle = 0x40000000 | 0x00010000 | 0x00200000 | 0x0800 | 0x0040 | 0x0004
+	v.reportBox, _, err = create.Call(0, uintptr(unsafe.Pointer(wide("EDIT"))), 0, reportStyle, 0, 0, 0, 0, hwnd, buttonBase+buttonCount, instance, 0)
+	if v.reportBox == 0 {
+		return fmt.Errorf("创建域名详情失败，%w", err)
 	}
 	v.layoutButtons()
 	v.updateControls()
@@ -239,6 +258,10 @@ func (v *window) run(driver func(*window) error) error {
 				v.activate(buttonRefresh)
 				continue
 			case 0x1b: // Escape
+				if v.snapshot != "" {
+					v.toggleReport()
+					continue
+				}
 				send.Call(hwnd, wmClose, 0, 0)
 				continue
 			case 0x0d: // Enter
@@ -284,7 +307,11 @@ func (v *window) labels() [buttonCount]string {
 	if v.state.CanKeep {
 		exit = "退出选项"
 	}
-	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "仓库与下载"}
+	domains := "域名详情"
+	if v.snapshot != "" {
+		domains = "返回列表"
+	}
+	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "仓库与下载", domains, "切到 FlClash"}
 }
 
 func (v *window) enabled(i int) bool {
@@ -297,7 +324,11 @@ func (v *window) enabled(i int) bool {
 		_, _, enabled := v.siteButton()
 		return enabled
 	case buttonDiagnostic:
-		return v.state.Diagnostic != ""
+		return v.state.Diagnostic != "" || v.snapshot != ""
+	case buttonDomains:
+		return v.state.DomainReport != "" || v.snapshot != ""
+	case buttonProxy:
+		return v.onProxy != nil
 	case buttonDownload:
 		return v.state.Download
 	case buttonPause, buttonExit:
@@ -328,9 +359,21 @@ func (v *window) activate(i int) {
 		action = "edge"
 	case buttonSwitch:
 		_, action, _ = v.siteButton()
+	case buttonDomains:
+		v.toggleReport()
+		return
+	case buttonProxy:
+		v.proxyUntil = time.Now().Add(15 * time.Second)
+		invalidate.Call(v.hwnd, 0, 0)
+		v.onProxy()
+		return
 	case buttonDiagnostic:
+		report := v.state.Diagnostic
+		if v.snapshot != "" {
+			report = v.snapshot
+		}
 		v.copyMessage = "复制失败"
-		if v.copyReport != nil && v.copyReport(v.hwnd, v.state.Diagnostic) {
+		if v.copyReport != nil && v.copyReport(v.hwnd, report) {
 			v.copyMessage = "已复制"
 		}
 		v.copyUntil = time.Now().Add(2200 * time.Millisecond)
@@ -369,9 +412,46 @@ func (v *window) activate(i int) {
 	}
 }
 
+// Freeze the report when opened so the reader can scroll and copy the
+// same measurements. Network status and controls continue updating.
+func (v *window) toggleReport() {
+	if v.snapshot == "" {
+		report := "域名快照  " + time.Now().Format("15:04:05") + "    " + v.state.WebSummary + "\r\n\r\n" + v.state.DomainReport
+		if v.state.Diagnostic != "" {
+			report += "\r\n\r\n候选与检测记录\r\n" + v.state.Diagnostic
+		}
+		text := clipboardText(report)
+		if len(text) == 0 {
+			return
+		}
+		ok, _, _ := user.NewProc("SetWindowTextW").Call(v.reportBox, uintptr(unsafe.Pointer(&text[0])))
+		if ok == 0 {
+			return
+		}
+		v.snapshot = report
+	} else {
+		v.snapshot = ""
+		user.NewProc("SetWindowTextW").Call(v.reportBox, 0)
+	}
+	v.copyMessage = ""
+	v.layoutButtons()
+	v.updateControls()
+	if v.snapshot != "" {
+		user.NewProc("SetFocus").Call(v.reportBox)
+		send.Call(v.reportBox, 0x00b1, 0, 0) // EM_SETSEL
+		send.Call(v.reportBox, 0x00b7, 0, 0) // EM_SCROLLCARET
+	} else {
+		user.NewProc("SetFocus").Call(v.buttons[buttonDomains])
+	}
+}
+
 // Drain bounded bursts so user input and Ctrl+C remain responsive during DNS
 // selection. A closed state channel can still display its last snapshot.
 func (v *window) consume() (changed bool) {
+	if !v.proxyUntil.IsZero() && !time.Now().Before(v.proxyUntil) {
+		v.proxyUntil = time.Time{}
+		changed = true
+	}
 	if v.copyMessage != "" && !time.Now().Before(v.copyUntil) {
 		v.copyMessage = ""
 		changed = true
@@ -383,7 +463,7 @@ func (v *window) consume() (changed bool) {
 				v.states = nil
 				return changed
 			}
-			reflow := (s.Diagnostic == "") != (v.state.Diagnostic == "") || s.Download != v.state.Download
+			reflow := (s.Diagnostic == "") != (v.state.Diagnostic == "") || (s.DomainReport == "") != (v.state.DomainReport == "") || s.Download != v.state.Download
 			v.state = s
 			if reflow {
 				v.layoutButtons()
@@ -398,14 +478,14 @@ func (v *window) consume() (changed bool) {
 
 func (v *window) updateControls() {
 	enable := user.NewProc("EnableWindow")
-	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch, buttonDiagnostic, buttonDownload} {
+	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch, buttonDiagnostic, buttonDownload, buttonDomains, buttonProxy} {
 		var enabled uintptr
 		if v.enabled(i) {
 			enabled = 1
 		}
 		enable.Call(v.buttons[i], enabled)
 	}
-	for _, i := range []int{buttonSwitch, buttonPause, buttonDiagnostic, buttonExit} {
+	for _, i := range []int{buttonSwitch, buttonPause, buttonDiagnostic, buttonExit, buttonDomains} {
 		user.NewProc("SetWindowTextW").Call(v.buttons[i], uintptr(unsafe.Pointer(wide(v.labels()[i]))))
 	}
 	for _, b := range v.buttons {
@@ -428,8 +508,19 @@ func (v *window) layoutButtons() {
 			continue
 		}
 		user.NewProc("MoveWindow").Call(b, uintptr(area.left), uintptr(area.top), uintptr(area.right-area.left), uintptr(area.bottom-area.top), 1)
-		if i == buttonDiagnostic || i == buttonDownload {
+		if i == buttonDiagnostic || i == buttonDownload || i == buttonDomains || i == buttonProxy {
 			user.NewProc("ShowWindow").Call(b, 8) // SW_SHOWNA
+		}
+	}
+	if v.reportBox != 0 {
+		if v.snapshot == "" {
+			user.NewProc("ShowWindow").Call(v.reportBox, 0)
+		} else {
+			inset := v.px(12)
+			send.Call(v.reportBox, 0x30, v.fonts[fontNormal], 1) // WM_SETFONT
+			user.NewProc("MoveWindow").Call(v.reportBox, uintptr(l.pad+inset), uintptr(l.table+inset),
+				uintptr(max(1, l.width-2*(l.pad+inset))), uintptr(max(1, l.height-l.footer-l.table-2*inset)), 1)
+			user.NewProc("ShowWindow").Call(v.reportBox, 8)
 		}
 	}
 }

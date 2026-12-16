@@ -33,7 +33,7 @@ func TestFallbackRangeAndHeaders(t *testing.T) {
 		}
 		cli := Client(nil)
 		var calls int
-		cli.Transport = restricted{roundTrip(func(r *http.Request) (*http.Response, error) {
+		cli.Transport = restricted{RoundTripper: roundTrip(func(r *http.Request) (*http.Response, error) {
 			calls++
 			for _, header := range []string{"Referer", "Authorization", "Cookie"} {
 				if r.Header.Get(header) != "" {
@@ -96,7 +96,7 @@ func TestFallbackSavedDigest(t *testing.T) {
 		}
 		var apiCalls, chunks atomic.Int32
 		cli := Client(nil)
-		cli.Transport = restricted{roundTrip(func(r *http.Request) (*http.Response, error) {
+		cli.Transport = restricted{RoundTripper: roundTrip(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.String() {
 			case link:
 				return nil, errors.New("timeout")
@@ -148,7 +148,7 @@ func TestFallbackPolicy(t *testing.T) {
 	}
 	for _, status := range []int{200, 401, 403, 404, 416, 429, 501} {
 		cli := Client(nil)
-		cli.Transport = restricted{roundTrip(func(r *http.Request) (*http.Response, error) {
+		cli.Transport = restricted{RoundTripper: roundTrip(func(r *http.Request) (*http.Response, error) {
 			if r.URL.String() != link {
 				t.Fatal("unnecessary API request")
 			}
@@ -165,7 +165,7 @@ func TestFallbackPolicy(t *testing.T) {
 	}
 	for _, bad := range []string{link, strings.Replace(cdn, "release-assets.", "raw.", 1), strings.Replace(cdn, "sig=", "n=", 1), "https://example.org/"} {
 		cli := Client(nil)
-		cli.Transport = restricted{roundTrip(func(r *http.Request) (*http.Response, error) {
+		cli.Transport = restricted{RoundTripper: roundTrip(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.String() {
 			case link:
 				return nil, errors.New("timeout")

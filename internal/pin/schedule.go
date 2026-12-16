@@ -59,11 +59,13 @@ func (c *cycle) official(g *group) {
 func (c *cycle) receive(e event, now time.Time) {
 	g := c.groups[e.host]
 	switch e.kind {
+	case "无路由":
+		c.routeMiss(g, now)
 	case "DNS":
 		c.dnsJobs--
 		g.looking = false
 		g.seed(e.dns, c.v6, now)
-		if g.host == web && len(g.peers) == 0 {
+		if g.host == web {
 			c.expandWeb(g, now)
 		}
 		c.official(g)
@@ -124,7 +126,7 @@ func (c *cycle) receive(e event, now time.Time) {
 			c.tlsJobs--
 			if g.rescue == p {
 				g.rescue = nil
-				if e.s.Status == "" && len(g.ranked(now, false)) == 0 {
+				if e.s.Status == "" && len(g.ranked(now)) == 0 {
 					p.blocked = time.Time{}
 					p.nextBody = now
 					c.log.log(now, "%s %s 独立 TLS 复测通过，重新加载正文", g.host, p.ip)
@@ -149,6 +151,12 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		case "接力":
 			if e.s.Status == "" {
+				// The relay cannot see encrypted HTTP headers. Check active
+				// web routes independently, without replaying or cutting a
+				// browser session, a long transfer, or a Git push.
+				if g.host == web && !p.bodyBusy && p.healthy(now) && now.Sub(p.lastBody) >= time.Minute && p.body.Status == "" {
+					p.nextBody = now
+				}
 				if g.lastWinner != p.ip {
 					c.log.log(now, "%s 接力选中 %s 用时 %d ms", g.host, p.ip, e.s.Elapsed.Milliseconds())
 				}
@@ -156,6 +164,30 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		}
 		p.sample(now, e.kind, e.s)
+		if e.s.Status == "" && e.kind != "接力" {
+			g.lastHandshake = now
+			if e.kind == "正文" {
+				g.lastContent = now
+			}
+		}
+		if g.host == web && e.s.Status != "" && e.kind != "TLS" && c.cfg.recheck != nil {
+			switch e.s.Status {
+			case "接力失败", "握手超时", "连接超时", pinprobe.NoWebHeaders, "正文停滞":
+				p.longWeb = true
+			}
+		}
+		if g.host == web && e.kind == "正文" {
+			if e.s.Status == pinprobe.NoWebHeaders || e.s.Status == "正文停滞" || e.s.Status == "" && p.partial {
+				p.partial = e.s.Status != ""
+				if c.cfg.markPartial != nil && c.ctx.Err() == nil {
+					c.cfg.markPartial(c.key, p.ip, p.partial)
+				}
+			}
+		}
+		if g.host == web && e.kind == "正文" && e.s.Status == pinprobe.NoWebHeaders {
+			g.lastHandshake = now
+			c.log.log(now, "%s %s 半通，独立 HTTPS 请求无响应头，暂停 60 秒", g.host, p.ip)
+		}
 		label := e.kind
 		if e.kind == "TLS" && g.host == web {
 			c.recordWeb(g, p, e, now)
@@ -178,7 +210,7 @@ func (c *cycle) receive(e event, now time.Time) {
 			if !p.approved(now) {
 				c.pending[g.host] = slices.DeleteFunc(c.pending[g.host], func(ip netip.Addr) bool { return ip == p.ip })
 			}
-			if g.main && len(g.ranked(now, false)) == 0 && g.nextDNS.After(now.Add(15*time.Second)) {
+			if g.main && len(g.ranked(now)) == 0 && g.nextDNS.After(now.Add(15*time.Second)) {
 				g.nextDNS = now.Add(15 * time.Second)
 			}
 			if p.blocked.After(now) {
@@ -190,9 +222,13 @@ func (c *cycle) receive(e event, now time.Time) {
 
 func (c *cycle) startTLS(g *group, p *peer, now time.Time) {
 	p.tlsBusy = true
+	p.lastAttempt = now
 	p.nextTLS = now.Add(3 * time.Minute)
 	if g.main {
 		p.nextTLS = now.Add(80 * time.Second)
+	}
+	if g.host == web {
+		p.nextTLS = now.Add(60 * time.Second)
 	}
 	c.tlsJobs++
 	host, ip := g.host, p.ip
@@ -245,11 +281,14 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	// A brief campus-wide interruption can put every candidate in
 	// cooldown at once. Recheck only one peer at a time, at most once
 	// every 8 seconds. Keep hard trust failures and stalled bodies out.
-	if g.main && len(ready) == 0 && len(order) == 0 && active == 0 && g.rescue == nil && !now.Before(g.nextRescue) {
+	if g.main && len(ready) == 0 && g.rescue == nil && !now.Before(g.nextRescue) && (g.host == web && active < 3 || active == 0 && len(order) == 0) {
 		var retry *peer
 		for _, p := range g.peers {
-			if p.bodyBusy || !p.blocked.After(now) || now.Before(p.blocked.Add(8*time.Second-cooldown)) ||
-				p.pulse.Status == "证书失败" || p.body.Status == "证书失败" || p.body.Status == "内容不符" || p.body.Status == "正文停滞" {
+			if (active > 0 || len(order) > 0) && !p.approved(now) {
+				continue
+			}
+			if p.tlsBusy || p.longWeb && longActive >= 2 || p.bodyBusy || !p.blocked.After(now) || now.Before(p.blocked.Add(8*time.Second-cooldown)) ||
+				p.pulse.Status == "证书失败" || p.body.Status == "证书失败" || p.body.Status == "内容不符" || p.body.Status == "正文停滞" || p.body.Status == pinprobe.NoWebHeaders {
 				continue
 			}
 			if retry == nil || p.blocked.Before(retry.blocked) {
@@ -260,13 +299,16 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			g.nextRescue = now.Add(8 * time.Second)
 			g.rescue = retry
 			c.startTLS(g, retry, now)
+			return
 		}
-		return
 	}
 	slices.SortFunc(order, func(a, b *peer) int {
 		priority := func(p *peer) int {
 			if p.healthy(now) || !p.blocked.IsZero() && p.approved(now) {
 				return 0
+			}
+			if p.partial {
+				return 1
 			}
 			if strings.Contains(p.source, "历史") {
 				return 1
@@ -281,6 +323,15 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		}
 		if d := priority(a) - priority(b); d != 0 {
 			return d
+		}
+		if a.partial != b.partial && g.host == web && !a.approved(now) && !b.approved(now) && a.lastAttempt.IsZero() && b.lastAttempt.IsZero() {
+			if a.partial {
+				return -1
+			}
+			return 1
+		}
+		if g.host == web && !a.lastAttempt.Equal(b.lastAttempt) {
+			return a.lastAttempt.Compare(b.lastAttempt)
 		}
 		if a.bad != b.bad {
 			return a.bad - b.bad
@@ -302,7 +353,8 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		if c.tlsJobs >= 12 || active >= parallel {
 			return
 		}
-		if !p.approved(now) && len(ready)+active >= target {
+		explore := !p.approved(now) && len(ready)+active >= target
+		if explore && (g.host != web || now.Before(g.nextExplore)) {
 			continue
 		}
 		if p.longWeb {
@@ -311,13 +363,16 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			}
 			longActive++
 		}
+		if explore {
+			g.nextExplore = now.Add(12 * time.Second)
+		}
 		c.startTLS(g, p, now)
 		active++
 	}
 }
 
 func (c *cycle) top(h string, now time.Time) netip.Addr {
-	if r := c.groups[h].ranked(now, false); len(r) > 0 {
+	if r := c.groups[h].ranked(now); len(r) > 0 {
 		return r[0].ip
 	}
 	return netip.Addr{}
@@ -351,6 +406,9 @@ func (c *cycle) sampleBody(g *group, ready []*peer, now time.Time) {
 		if host == release && !c.asset.Valid() {
 			if !c.ticketBusy && !now.Before(c.nextTicket) {
 				site, apiIP := c.top(web, now), c.top(api, now)
+				if site.IsValid() && apiIP.IsValid() && !c.groups[web].peers[site].content(now) {
+					site = netip.Addr{}
+				}
 				if !site.IsValid() && !apiIP.IsValid() {
 					return
 				}
@@ -377,7 +435,7 @@ func (c *cycle) schedule(now time.Time) {
 			c.dnsJobs++
 			go func() { c.send(event{kind: "DNS", host: h, dns: c.cfg.lookup(c.ctx, h, c.v6)}) }()
 		}
-		ready := g.ranked(now, false)
+		ready := g.ranked(now)
 		c.heartbeats(g, ready, now)
 		if g.main {
 			c.sampleBody(g, ready, now)
