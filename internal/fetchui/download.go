@@ -1,4 +1,4 @@
-// Package fetchui provides the ordinary-user Release download dialog.
+// Package fetchui provides a read-only GitHub preview and Release downloads for ordinary users.
 package fetchui
 
 import (

@@ -52,8 +52,21 @@ func (t restricted) download(r *http.Request) (*http.Response, error) {
 
 type releaseAsset struct {
 	ID                  int64
+	Size                int64
 	Name, State, Digest string
 	BrowserURL          string `json:"browser_download_url"`
+}
+
+// Metadata may not widen the download scope. Only GitHub's canonical URL
+// for the requested repository, exact tag and filename is acceptable.
+func (a releaseAsset) matches(org, repository, tag string) bool {
+	if a.ID <= 0 || a.Size < 0 || a.State != "uploaded" || !ValidLink(a.BrowserURL) {
+		return false
+	}
+	u, _ := url.Parse(a.BrowserURL)
+	p := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	return strings.EqualFold(p[0], org) && strings.EqualFold(p[1], repository) &&
+		p[3] == "download" && p[4] == tag && p[5] == a.Name
 }
 
 // Only use the numeric ID after checking the tag and canonical download URL.
@@ -75,13 +88,7 @@ func lookupAsset(body io.Reader, parts []string) (releaseAsset, error) {
 		if a.Name != parts[5] {
 			continue
 		}
-		if selected.ID != 0 || a.ID <= 0 || a.State != "uploaded" || !ValidLink(a.BrowserURL) {
-			return releaseAsset{}, errTicket
-		}
-		u, _ := url.Parse(a.BrowserURL)
-		p := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
-		if !strings.EqualFold(p[0], parts[0]) || !strings.EqualFold(p[1], parts[1]) ||
-			p[3] != "download" || p[4] != metadata.Tag || p[5] != a.Name {
+		if selected.ID != 0 || !a.matches(parts[0], parts[1], metadata.Tag) {
 			return releaseAsset{}, errTicket
 		}
 		selected = a

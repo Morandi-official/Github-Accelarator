@@ -44,7 +44,7 @@ func TestNativeWindow(t *testing.T) {
 	}
 	states <- fixture
 	copied := ""
-	v := &window{ctx: ctx, version: "0.6.0", states: states, actions: actions,
+	v := &window{ctx: ctx, version: "0.6.1", states: states, actions: actions,
 		copyReport: func(hwnd uintptr, text string) bool { copied = text; return hwnd != 0 && text == fixture.Diagnostic },
 	}
 	err := v.run(func(v *window) error {
@@ -57,7 +57,7 @@ func TestNativeWindow(t *testing.T) {
 			ok, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[i])
 			return ok != 0
 		}
-		for n, want := range []string{"重新优选", "复测 Edge", "退回直连", "暂停并恢复", "退出选项", "复制诊断", "下载附件"} {
+		for n, want := range []string{"重新优选", "复测 Edge", "退回直连", "暂停并恢复", "退出选项", "复制诊断", "仓库与下载"} {
 			b := v.buttons[n]
 			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
 				return errors.New("missing control")

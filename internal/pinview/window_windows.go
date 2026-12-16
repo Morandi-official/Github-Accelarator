@@ -284,7 +284,7 @@ func (v *window) labels() [buttonCount]string {
 	if v.state.CanKeep {
 		exit = "退出选项"
 	}
-	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "下载附件"}
+	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "仓库与下载"}
 }
 
 func (v *window) enabled(i int) bool {

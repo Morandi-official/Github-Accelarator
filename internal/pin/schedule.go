@@ -20,6 +20,7 @@ type event struct {
 	webRanges, apiRanges []netip.Prefix
 	ticket               pinprobe.Asset
 	seq                  int
+	extended             bool
 }
 
 func (c *cycle) send(e event) {
@@ -30,9 +31,7 @@ func (c *cycle) send(e event) {
 }
 func fetchTicket(ctx context.Context, site, endpoint netip.Addr) pinprobe.Asset {
 	if site.IsValid() {
-		direct, cancel := context.WithTimeout(ctx, 7*time.Second)
-		asset, _ := pinprobe.Ticket(direct, site)
-		cancel()
+		asset, _ := pinprobe.Ticket(ctx, site)
 		if asset.Valid() {
 			return asset
 		}
@@ -64,6 +63,9 @@ func (c *cycle) receive(e event, now time.Time) {
 		c.dnsJobs--
 		g.looking = false
 		g.seed(e.dns, c.v6, now)
+		if g.host == web && len(g.peers) == 0 {
+			c.expandWeb(g, now)
+		}
 		c.official(g)
 		g.nextDNS = now.Add(10 * time.Minute)
 		if g.main {
@@ -154,8 +156,17 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		}
 		p.sample(now, e.kind, e.s)
+		label := e.kind
+		if e.kind == "TLS" && g.host == web {
+			c.recordWeb(g, p, e, now)
+			if e.extended {
+				label = "主站延时复测"
+			} else {
+				label = "主站快测"
+			}
+		}
 		if e.kind != "接力" || e.s.Status != "" {
-			c.log.log(now, "%s %s %s %s", e.kind, e.host, p.ip, sampleReport(e.s))
+			c.log.log(now, "%s %s %s %s", label, e.host, p.ip, sampleReport(e.s))
 		}
 		if e.s.Status == "" && e.kind != "接力" {
 			if !slices.Contains(c.pending[g.host], p.ip) {
@@ -185,7 +196,16 @@ func (c *cycle) startTLS(g *group, p *peer, now time.Time) {
 	}
 	c.tlsJobs++
 	host, ip := g.host, p.ip
-	go func() { c.send(event{kind: "TLS", host: host, ip: ip, s: c.cfg.beat(c.ctx, host, ip)}) }()
+	long := host == web && p.longWeb && c.cfg.recheck != nil
+	go func() {
+		e := event{kind: "TLS", host: host, ip: ip, extended: long}
+		if long {
+			e.s = c.cfg.recheck(c.ctx, ip)
+		} else {
+			e.s = c.cfg.beat(c.ctx, host, ip)
+		}
+		c.send(e)
+	}()
 }
 
 // A heartbeat can displace an old best address, but does not by itself
@@ -194,10 +214,21 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	if c.tlsJobs >= 12 {
 		return
 	}
+	longActive := 0
+	if g.host == web {
+		for _, p := range g.peers {
+			if p.tlsBusy && p.longWeb {
+				longActive++
+			}
+		}
+	}
 	if g.main && len(ready) > 0 && !now.Before(g.nextPulse) {
 		p := ready[0]
-		if !p.tlsBusy && !p.bodyBusy && now.Sub(p.lastTLS) >= 8*time.Second {
+		if !p.tlsBusy && !p.bodyBusy && now.Sub(p.lastTLS) >= 8*time.Second && (!p.longWeb || longActive < 2) {
 			c.startTLS(g, p, now)
+			if p.longWeb {
+				longActive++
+			}
 			g.nextPulse = now.Add(8 * time.Second)
 		}
 	}
@@ -262,6 +293,10 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	}
 	if g.host == web {
 		target, parallel = 5, 3
+		if len(ready) == 0 && c.cfg.recheck != nil {
+			c.retryWeb(g, order, active, longActive, now)
+			return
+		}
 	}
 	for _, p := range order {
 		if c.tlsJobs >= 12 || active >= parallel {
@@ -269,6 +304,12 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		}
 		if !p.approved(now) && len(ready)+active >= target {
 			continue
+		}
+		if p.longWeb {
+			if longActive >= 2 {
+				continue
+			}
+			longActive++
 		}
 		c.startTLS(g, p, now)
 		active++

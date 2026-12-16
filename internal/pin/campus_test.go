@@ -66,6 +66,8 @@ func newCampusFixture(t *testing.T) *campusFixture {
 	f.mode.Store(winproxy.State{Mode: "direct"})
 	cfg := defaults()
 	cfg.policy = "test"
+	cfg.alternatives = nil
+	cfg.recheck = nil
 	cfg.detect = func() winproxy.State { return f.mode.Load().(winproxy.State) }
 	cfg.network = func() (string, bool) { return "test", false }
 	cfg.load = func(string) map[string][]netip.Addr { return nil }

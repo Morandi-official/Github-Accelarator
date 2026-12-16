@@ -24,6 +24,9 @@ const (
 	tcpWait     = 2 * time.Second
 	tlsWait     = 3 * time.Second
 	headerWait  = 5 * time.Second
+	webTCPWait  = 8 * time.Second
+	webTLSWait  = 5 * time.Second
+	webHeadWait = 8 * time.Second
 	bodyIdle    = 8 * time.Second
 	sampleLimit = 512 << 10
 	// SHA-256 of bytes [0, 524288) of the same immutable v0.3.1 Windows ZIP
@@ -47,20 +50,32 @@ type Sample struct {
 // Heartbeat dials a single candidate by IP. Never send an HTTP request or
 // suppress server authentication, even for domains without a body fixture.
 func Heartbeat(ctx context.Context, host string, ip netip.Addr) Sample {
+	return heartbeat(ctx, host, ip, tcpWait, tlsWait, (&net.Dialer{}).DialContext)
+}
+
+// RecheckWeb opens a fresh github.com connection with time for TCP
+// retransmission. It never extends the initial heartbeat or its deadline.
+func RecheckWeb(ctx context.Context, ip netip.Addr) Sample {
+	return heartbeat(ctx, web, ip, webTCPWait, webTLSWait, (&net.Dialer{}).DialContext)
+}
+
+func heartbeat(ctx context.Context, host string, ip netip.Addr, tcpLimit, tlsLimit time.Duration, dial tcpDial) Sample {
 	if !tunnel.Allowed(host) || host != strings.ToLower(host) || !resolve.Public(ip) {
 		return Sample{Status: "目标无效"}
 	}
 	start := time.Now()
-	dialer := net.Dialer{Timeout: tcpWait}
-	conn, err := dialer.DialContext(ctx, "tcp", netip.AddrPortFrom(ip.Unmap(), 443).String())
+	connect, stop := context.WithTimeout(ctx, tcpLimit)
+	conn, err := dial(connect, "tcp", netip.AddrPortFrom(ip.Unmap(), 443).String())
 	s := Sample{TCP: time.Since(start)}
 	if err != nil {
 		s.Elapsed = s.TCP
-		s.Status = (&pageProbe{}).status(safeError(ctx, err))
+		s.Status = (&pageProbe{}).status(safeError(connect, err))
+		stop()
 		return s
 	}
+	stop()
 	defer conn.Close()
-	handshake, cancel := context.WithTimeout(ctx, tlsWait)
+	handshake, cancel := context.WithTimeout(ctx, tlsLimit)
 	defer cancel()
 	client := tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host})
 	err = client.HandshakeContext(handshake)
@@ -131,21 +146,37 @@ func samplePath(host string, asset Asset, css string) (path, status string) {
 func Measure(ctx context.Context, host string, ip netip.Addr, asset Asset, css string) Sample {
 	ctx, cancel := context.WithTimeout(ctx, 32*time.Second)
 	defer cancel()
-	tr, err := transport(ctx, host, ip)
+	tr, err := adaptiveTransport(ctx, host, ip)
 	if err != nil {
 		return Sample{Status: "目标无效"}
 	}
 	defer tr.CloseIdleConnections()
+	return measure(ctx, tr, host, asset, css)
+}
+
+// A slow github.com candidate may pass RecheckWeb after the first 2 s.
+// Give the independent body and ticket requests the same connection budget.
+func adaptiveTransport(ctx context.Context, host string, ip netip.Addr) (*http.Transport, error) {
+	tr, err := transport(ctx, host, ip)
+	if err != nil {
+		return nil, err
+	}
+	tcpLimit := tcpWait
 	tr.ResponseHeaderTimeout = headerWait
 	tr.TLSHandshakeTimeout = tlsWait
+	if host == web {
+		tcpLimit = webTCPWait
+		tr.ResponseHeaderTimeout = webHeadWait
+		tr.TLSHandshakeTimeout = webTLSWait
+	}
 	tr.DialContext = func(_ context.Context, network, address string) (net.Conn, error) {
 		if network != "tcp" || address != host+":443" {
 			return nil, errTarget
 		}
-		d := net.Dialer{Timeout: tcpWait}
+		d := net.Dialer{Timeout: tcpLimit}
 		return d.DialContext(ctx, "tcp", netip.AddrPortFrom(ip.Unmap(), 443).String())
 	}
-	return measure(ctx, tr, host, asset, css)
+	return tr, nil
 }
 
 func measure(ctx context.Context, tr http.RoundTripper, host string, asset Asset, css string) (s Sample) {

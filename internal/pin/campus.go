@@ -24,27 +24,30 @@ type poolServer interface {
 	CountHost(string) uint64
 }
 type campusConfig struct {
-	detect   func() winproxy.State
-	network  func() (string, bool)
-	load     func(string) map[string][]netip.Addr
-	save     func(string, map[string][]netip.Addr)
-	apply    writer
-	listen   func(context.Context, func(string) []netip.Addr, func(string, netip.Addr, time.Duration, bool)) (poolServer, error)
-	lookup   func(context.Context, string, bool) []route.Candidate
-	beat     func(context.Context, string, netip.Addr) pinprobe.Sample
-	measure  func(context.Context, string, netip.Addr, pinprobe.Asset, string) pinprobe.Sample
-	meta     func(context.Context, netip.Addr) ([]netip.Prefix, []netip.Prefix)
-	ticket   func(context.Context, netip.Addr, netip.Addr) pinprobe.Asset
-	edge     func(context.Context) string
-	download func()
-	policy   string
-	interval time.Duration
+	detect       func() winproxy.State
+	network      func() (string, bool)
+	load         func(string) map[string][]netip.Addr
+	save         func(string, map[string][]netip.Addr)
+	apply        writer
+	listen       func(context.Context, func(string) []netip.Addr, func(string, netip.Addr, time.Duration, bool)) (poolServer, error)
+	lookup       func(context.Context, string, bool) []route.Candidate
+	beat         func(context.Context, string, netip.Addr) pinprobe.Sample
+	recheck      func(context.Context, netip.Addr) pinprobe.Sample
+	alternatives func(time.Time) []route.Candidate
+	measure      func(context.Context, string, netip.Addr, pinprobe.Asset, string) pinprobe.Sample
+	meta         func(context.Context, netip.Addr) ([]netip.Prefix, []netip.Prefix)
+	ticket       func(context.Context, netip.Addr, netip.Addr) pinprobe.Asset
+	edge         func(context.Context) string
+	download     func()
+	policy       string
+	interval     time.Duration
 }
 
 func defaults() campusConfig {
 	return campusConfig{
 		detect: winproxy.DetectForPins, network: winproxy.CampusNetwork, load: winproxy.LoadPeers, save: winproxy.SavePeers, apply: hostfile.Apply,
-		lookup: route.CampusCandidates, beat: pinprobe.Heartbeat, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
+		lookup: route.CampusCandidates, beat: pinprobe.Heartbeat,
+		recheck: pinprobe.RecheckWeb, alternatives: route.WebAlternatives, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
 		policy: edgeprobe.Policy(), interval: 500 * time.Millisecond,
 		listen: func(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool)) (poolServer, error) {
 			return webrelay.StartPool(ctx, pick, report)
@@ -82,6 +85,7 @@ type cycle struct {
 	edgeStatus                     string
 	edgeCancel                     context.CancelFunc
 	edgeSeq                        int
+	webStats                       webAttempts
 }
 
 func (cfg campusConfig) begin(parent context.Context, state winproxy.State, direct bool, log *timeline, now time.Time) *cycle {
