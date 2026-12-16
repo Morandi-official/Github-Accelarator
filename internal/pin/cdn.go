@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"slices"
 	"time"
+
+	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 )
 
 var fileHosts = [...]string{raw, release, avatarHost}
@@ -15,9 +17,12 @@ type cdnRecovery struct {
 	outage bool
 }
 
-// Detect a shared TCP outage only from actual attempts on the known
-// GitHub file endpoints. Missing DNS, a stalled transfer or an unrelated
+// Detect a shared outage only from actual attempts on the known GitHub
+// file endpoints. Missing DNS, a stalled transfer or an unrelated
 // certificate problem is insufficient. Never derive additional targets.
+// A Fastly edge outage can surface as either a TCP connect timeout or a
+// TLS handshake timeout/reset, so every transient connection failure
+// belongs to the same outage.
 func fileEdge(ip netip.Addr) bool {
 	if !ip.Is4() {
 		return false
@@ -32,7 +37,7 @@ func (c *cycle) filesTimedOut(now time.Time) bool {
 			return false
 		}
 		for _, p := range g.peers {
-			if !fileEdge(p.ip) || p.healthy(now) || p.pulse.Status != "连接超时" || p.bodyBusy ||
+			if !fileEdge(p.ip) || p.healthy(now) || !pinprobe.Transient(p.pulse.Status) || p.bodyBusy ||
 				!p.transient && p.blocked.After(now) {
 				return false
 			}
@@ -102,7 +107,7 @@ func (c *cycle) wakeFiles(host string, ip netip.Addr, now time.Time) {
 			continue
 		}
 		p := c.groups[h].peers[ip]
-		if p == nil || p.tlsBusy || p.bodyBusy || p.pulse.Status != "连接超时" {
+		if p == nil || p.tlsBusy || p.bodyBusy || !pinprobe.Transient(p.pulse.Status) {
 			continue
 		}
 		if p.blocked.After(now) {
