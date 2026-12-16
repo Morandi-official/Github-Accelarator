@@ -57,7 +57,7 @@ func (c *cycle) recoverFiles(now time.Time) bool {
 	if !r.outage {
 		r.outage = true
 		r.next = now.Add(6 * time.Second)
-		c.log.log(now, "Raw、Release 和头像的文件服务器均连接超时，合并复测")
+		c.log.log(now, "Raw、Release 和头像的文件服务器均暂时不可用，合并复测")
 	}
 	all, _, _ := c.limits(now)
 	if now.Before(r.next) || c.tlsJobs >= all {
