@@ -295,7 +295,7 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 			}
 			standby = nil
 		}
-	} else if refresh && r.doh {
+	} else if refresh && r.doh && !r.campus {
 		ips = candidates(ips, bootstrap(host, time.Now()))
 	}
 	m := &measurements{byAddress: map[netip.AddrPort]sample{}, failed: map[string]int{}}
@@ -304,6 +304,11 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 	stop()
 	if m.verified {
 		r.finishDiscovery(e)
+		// Desktop downloads collect real throughput as they run. Do not
+		// open a second set of successful probe sockets for every worker.
+		if r.campus {
+			return
+		}
 		// Only retest responsive endpoints. Missing a slow path must not
 		// consume all the slots needed by other hosts on a busy page.
 		var live []netip.Addr
@@ -326,7 +331,11 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 		}
 		retry, _ := r.retry(lookup, host, true)
 		stop()
-		ips = candidates(retry, bootstrap(host, time.Now()), ips, standby)
+		if r.campus {
+			ips = candidates(retry, ips)
+		} else {
+			ips = candidates(retry, bootstrap(host, time.Now()), ips, standby)
+		}
 	}
 	if ctx.Err() == nil {
 		r.batch(ctx, host, e, m, ips, 7*time.Second)

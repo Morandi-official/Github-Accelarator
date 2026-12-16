@@ -79,8 +79,8 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 		return r, false
 	}
 	r.IP = p.ip.String()
-	if len(ranked) > 1 && c.relay != nil && p.healthy(now) {
-		r.IP += fmt.Sprintf(" +%d", min(2, len(ranked)-1))
+	if c.relay != nil && len(relayPicks(ranked, now)) > 1 {
+		r.IP += fmt.Sprintf(" +%d", len(relayPicks(ranked, now))-1)
 	}
 	if p.latency > 0 {
 		r.Delay = fmt.Sprintf("%d ms", max(int64(1), p.latency.Milliseconds()))
@@ -150,6 +150,9 @@ func (c *cycle) view(now time.Time) pinview.State {
 		mode = "本机 443 不可用，已转公网 IP"
 	}
 	v.Detail = fmt.Sprintf("%s · %s · 已映射 %d 个域名", edge, mode, len(c.applied))
+	if v.Relay {
+		v.Detail += " · 用 SSH 请退回直连"
+	}
 	v.Problem = true
 	switch {
 	case !ok[web] && now.Sub(c.started) < 8*time.Second:

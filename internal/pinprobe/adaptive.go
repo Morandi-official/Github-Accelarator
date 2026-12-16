@@ -33,7 +33,7 @@ const (
 
 // Sample never contains a signed URL, response payload or transport error.
 // TCP and TLS are durations of individual stages. TTFB, First64 and Elapsed
-// are relative to the start. A zero First64 means fewer than 64 KiB arrived.
+// are relative to the start. Very short measurements may be below the timer resolution.
 // CSS, if present, is a validated path on github.githubassets.com only.
 type Sample struct {
 	TCP, TLS, TTFB, First64, Elapsed time.Duration
@@ -326,6 +326,13 @@ func (s *Sample) rate() {
 	if s.Bytes >= releaseSize {
 		duration -= s.TTFB
 	}
-	s.BPS = int64(s.Bytes) * int64(time.Second) / max(duration.Nanoseconds(), 1)
+	// A local transfer may complete in the same Windows clock tick.
+	if duration < time.Millisecond {
+		duration = s.Elapsed
+	}
+	if duration < time.Millisecond {
+		return
+	}
+	s.BPS = int64(s.Bytes) * int64(time.Second) / duration.Nanoseconds()
 	s.Slow = s.TTFB >= 1500*time.Millisecond || s.First64 > 8*time.Second || s.Bytes >= releaseSize && s.BPS < 20<<10
 }

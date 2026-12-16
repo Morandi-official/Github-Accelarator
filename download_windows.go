@@ -20,7 +20,7 @@ func openDownload() {
 		return
 	}
 	cmd := exec.Command(path, "download-window")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000, HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	if err = cmd.Run(); err != nil && cmd.Process == nil {
 		pinwin.ShowError(err)
 	}

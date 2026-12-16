@@ -175,14 +175,7 @@ func (c *cycle) mappings(now time.Time, public bool) (map[string]netip.Addr, map
 			continue
 		}
 		pins[host] = localWeb
-		for _, p := range ranked {
-			if !p.blocked.After(now) {
-				pool[host] = append(pool[host], p.ip)
-			}
-			if len(pool[host]) >= 3 {
-				break
-			}
-		}
+		pool[host] = relayPicks(ranked, now)
 	}
 	return pins, pool
 }
@@ -390,6 +383,7 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 						l.log(now, "手动退回公网 IP")
 					} else if p := c.groups[web].peers[c.applied[web]]; p != nil && len(c.groups[web].ranked(now, false)) > 1 {
 						p.blocked = now.Add(cooldown)
+						p.nextTLS = p.blocked
 					}
 				case "keep":
 					if c == nil || cfg.detect() != current || ctx.Err() != nil {

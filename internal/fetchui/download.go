@@ -48,7 +48,7 @@ func download(ctx context.Context, link, path string, report io.Writer) error {
 	if !release.ValidLink(link) {
 		return release.ErrLink
 	}
-	router := route.Manage("auto", 0, 0, true)
+	router := route.ManageCampusDownload()
 	defer router.Close()
 	client := release.Client(router)
 	defer client.CloseIdleConnections()

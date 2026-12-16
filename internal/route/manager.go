@@ -21,6 +21,7 @@ type Manager struct {
 	generation uint64
 	state      winproxy.State
 	detect     func() winproxy.State
+	campus     func(context.Context, string, bool) []Candidate
 	cancel     context.CancelFunc
 	listenPort int
 	doh        bool
@@ -49,6 +50,10 @@ func (m *Manager) Snapshot() (*Router, winproxy.State) {
 			m.cancel()
 		}
 		m.current = New(state.Mode, state.Port, m.doh && state.Mode == "direct")
+		if m.campus != nil && state.Mode == "direct" {
+			_, ipv6 := winproxy.CampusNetwork()
+			m.current.useCampus(ipv6, m.campus)
+		}
 		m.current.lifetime, m.cancel = context.WithCancel(context.Background())
 		m.current.detail = state.Detail
 		m.generation++

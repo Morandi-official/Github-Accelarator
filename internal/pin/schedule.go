@@ -120,8 +120,19 @@ func (c *cycle) receive(e event, now time.Time) {
 		switch e.kind {
 		case "TLS":
 			c.tlsJobs--
+			if g.rescue == p {
+				g.rescue = nil
+				if e.s.Status == "" && len(g.ranked(now, false)) == 0 {
+					p.blocked = time.Time{}
+					p.nextBody = now
+					c.log.log(now, "%s %s 独立 TLS 复测通过，重新加载正文", g.host, p.ip)
+				}
+			}
 		case "正文":
 			c.bodyJobs--
+			if e.s.Status == "" && g.host == raw && e.s.BPS > 0 && e.s.BPS < 20<<10 {
+				e.s.Slow = true
+			}
 			if e.s.Status == "" && g.host == web && e.s.CSS != "" {
 				c.css = e.s.CSS
 			}
@@ -136,6 +147,9 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		case "接力":
 			if e.s.Status == "" {
+				if g.lastWinner != p.ip {
+					c.log.log(now, "%s 接力选中 %s 用时 %d ms", g.host, p.ip, e.s.Elapsed.Milliseconds())
+				}
 				g.lastWinner = p.ip
 			}
 		}
@@ -197,9 +211,30 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			order = append(order, p)
 		}
 	}
+	// A brief campus-wide interruption can put every candidate in
+	// cooldown at once. Recheck only one peer at a time, at most once
+	// every 8 seconds. Keep hard trust failures and stalled bodies out.
+	if g.main && len(ready) == 0 && len(order) == 0 && active == 0 && g.rescue == nil && !now.Before(g.nextRescue) {
+		var retry *peer
+		for _, p := range g.peers {
+			if p.bodyBusy || !p.blocked.After(now) || now.Before(p.blocked.Add(8*time.Second-cooldown)) ||
+				p.pulse.Status == "证书失败" || p.body.Status == "证书失败" || p.body.Status == "内容不符" || p.body.Status == "正文停滞" {
+				continue
+			}
+			if retry == nil || p.blocked.Before(retry.blocked) {
+				retry = p
+			}
+		}
+		if retry != nil {
+			g.nextRescue = now.Add(8 * time.Second)
+			g.rescue = retry
+			c.startTLS(g, retry, now)
+		}
+		return
+	}
 	slices.SortFunc(order, func(a, b *peer) int {
 		priority := func(p *peer) int {
-			if p.healthy(now) {
+			if p.healthy(now) || !p.blocked.IsZero() && p.approved(now) {
 				return 0
 			}
 			if strings.Contains(p.source, "历史") {
@@ -223,7 +258,7 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	})
 	target, parallel := 2, 1
 	if g.main {
-		target, parallel = 3, 2
+		target, parallel = 4, 2
 	}
 	if g.host == web {
 		target, parallel = 5, 3
@@ -232,7 +267,7 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		if c.tlsJobs >= 12 || active >= parallel {
 			return
 		}
-		if !p.healthy(now) && len(ready)+active >= target {
+		if !p.approved(now) && len(ready)+active >= target {
 			continue
 		}
 		c.startTLS(g, p, now)

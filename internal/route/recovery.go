@@ -63,7 +63,7 @@ func (r *Router) failureSnapshot(host string) map[netip.AddrPort]bool {
 // Use addresses not already supplied by DNS. Do not fill the limited
 // rescue slots with known failures while untried alternatives are available.
 func (r *Router) backups(host string, used []netip.Addr, limit int) []netip.Addr {
-	if !coreHost(host) || !r.doh || r.mode != "direct" {
+	if !coreHost(host) || !r.doh || r.mode != "direct" || r.campus {
 		return nil
 	}
 	bad := r.failureSnapshot(host)

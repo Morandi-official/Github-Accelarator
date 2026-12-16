@@ -226,7 +226,18 @@ func (s *runnerSession) awaitReady() {
 		if state.Relay && !state.Busy && edge {
 			missing = runnerMissingEntry(t)
 		}
-		key := fmt.Sprintf("relay=%v busy=%v edge=%v missing=%q", state.Relay, state.Busy, edge, missing)
+		for _, host := range runnerHostsRequired {
+			verified := false
+			for _, row := range state.Rows {
+				if row.Host == host && (row.Status == "接力中" || row.Status == "传输慢") {
+					verified = true
+				}
+			}
+			if !verified {
+				missing += " " + host
+			}
+		}
+		key := fmt.Sprintf("relay=%v busy=%v edge=%v missing=%q status=%s", state.Relay, state.Busy, edge, missing, state.Detail)
 		if key != last {
 			t.Log("monitor", key)
 			last = key
@@ -238,6 +249,7 @@ func (s *runnerSession) awaitReady() {
 			t.Fatal("expected temporary hosts entries")
 		}
 		t.Log("PASS automatic relay and real Edge repository probe")
+		t.Log("PASS live content probes of HTML, CSS/JS, Release, Raw and avatar")
 		for _, name := range runnerHostsRequired {
 			runnerLookup(t, ctx, name)
 		}

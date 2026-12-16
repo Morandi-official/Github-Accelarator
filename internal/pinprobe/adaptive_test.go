@@ -85,7 +85,7 @@ func TestAdaptiveRepository(t *testing.T) {
 			t.Fatal(s)
 		}
 		if tc.valid {
-			if s.Status != "" || s.CSS != cssPath || s.BPS <= 0 || s.First64 <= 0 || s.First64 > s.Elapsed || s.TTFB > s.First64 {
+			if s.Status != "" || s.CSS != cssPath || (s.Elapsed >= time.Millisecond && s.BPS <= 0) || s.First64 < 0 || s.First64 > s.Elapsed || s.TTFB > s.First64 {
 				t.Fatal(s)
 			}
 		} else if s.Status != "内容不符" || s.CSS != "" {
@@ -124,7 +124,7 @@ func TestAdaptiveAssets(t *testing.T) {
 		return reply(200, "text/css", "body { color: blue; padding: 2rem; }"), nil
 	})
 	s := measure(context.Background(), tr, icons, Asset{}, cssPath)
-	if s.Status != "" || s.BPS <= 0 || s.First64 != 0 {
+	if s.Status != "" || (s.Elapsed >= time.Millisecond && s.BPS <= 0) || s.First64 != 0 {
 		t.Fatal(s)
 	}
 	if sampleBody(icons, cssPath, "text/html", []byte(prefix)) || sampleBody(icons, scriptPath, "text/javascript", []byte(prefix)) {
@@ -208,6 +208,8 @@ func TestAdaptiveSlow(t *testing.T) {
 		bps                  int64
 	}{
 		{1000, time.Millisecond, 0, time.Second, false, 1000},
+		{sampleLimit, 0, 0, 0, false, 0},
+		{sampleLimit, time.Second, time.Second, time.Second, false, sampleLimit},
 		{1000, 2 * time.Second, 0, 2 * time.Second, true, 500},
 		{sampleLimit, time.Second, 2 * time.Second, 3 * time.Second, false, sampleLimit / 2},
 		{sampleLimit, time.Second, 9 * time.Second, 11 * time.Second, true, sampleLimit / 10},

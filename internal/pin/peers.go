@@ -45,7 +45,7 @@ func (p *peer) approved(now time.Time) bool {
 	return !p.lastTLS.IsZero() && now.Sub(p.lastTLS) < staleLimit && resolve.Public(p.ip)
 }
 func (p *peer) healthy(now time.Time) bool {
-	return p.approved(now) && !p.blocked.After(now) && now.Sub(p.lastTLS) < freshness
+	return p.approved(now) && p.blocked.IsZero() && now.Sub(p.lastTLS) < freshness
 }
 func (p *peer) content(now time.Time) bool {
 	return p.healthy(now) && !p.lastBody.IsZero() && now.Sub(p.lastBody) < staleLimit && p.body.Status == "" && p.body.Bytes > 0
@@ -68,7 +68,7 @@ func (p *peer) score(now time.Time) float64 {
 	if p.misses > 0 {
 		score -= 22
 	}
-	if p.blocked.After(now) {
+	if !p.blocked.IsZero() {
 		score -= 1000
 	}
 	return score
@@ -99,6 +99,8 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 		if hard || p.misses >= 2 || kind == "接力" || kind == "正文" && s.Status == "正文停滞" {
 			p.blocked = now.Add(cooldown)
 			p.nextTLS = p.blocked
+			p.lastBody = time.Time{}
+			p.nextBody = p.blocked
 		} else {
 			p.nextTLS = now.Add(7 * time.Second)
 		}
@@ -111,6 +113,11 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 	// A ServerHello prefix alone does not authenticate the server and
 	// cannot extend the certificate lifetime or erase heartbeat failures.
 	if kind != "接力" {
+		if !p.blocked.After(now) {
+			// A timeout expiring only permits a new certificate check.
+			// ServerHello alone cannot readmit a quarantined address.
+			p.blocked = time.Time{}
+		}
 		p.lastTLS = now
 		p.misses = 0
 		if kind == "正文" {
@@ -133,13 +140,14 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 }
 
 type group struct {
-	host               string
-	main               bool
-	peers              map[netip.Addr]*peer
-	nextDNS, nextPulse time.Time
-	looking            bool
-	status             string
-	lastWinner, prior  netip.Addr
+	host                           string
+	main                           bool
+	peers                          map[netip.Addr]*peer
+	nextDNS, nextPulse, nextRescue time.Time
+	rescue                         *peer
+	looking                        bool
+	status                         string
+	lastWinner, prior              netip.Addr
 }
 
 func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
@@ -163,7 +171,7 @@ func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
 			g.peers[ip] = p
 		}
 		p.seen = now
-		if p.source != c.Source && strings.Contains(p.source, "历史") && !strings.Contains(c.Source, "历史") {
+		if strings.Contains(p.source, "历史") && !strings.Contains(c.Source, "历史") {
 			p.source = "历史、" + c.Source
 		} else {
 			p.source = c.Source
@@ -183,6 +191,13 @@ func (g *group) ranked(now time.Time, allowStale bool) []*peer {
 		ready = old
 	}
 	slices.SortFunc(ready, func(a, b *peer) int {
+		good := func(p *peer) bool { return p.content(now) && !p.body.Slow && p.misses == 0 }
+		if good(a) != good(b) {
+			if good(a) {
+				return -1
+			}
+			return 1
+		}
 		x, y := a.score(now), b.score(now)
 		if x > y {
 			return -1
@@ -193,6 +208,27 @@ func (g *group) ranked(now time.Time, allowStale bool) []*peer {
 		return a.ip.Compare(b.ip)
 	})
 	return ready
+}
+
+// Two good body samples take priority over a third address that wins
+// short handshakes but stalls on content. When there is only one working
+// sample, still allow a second authenticated IP as a rescue path.
+func relayPicks(ranked []*peer, now time.Time) []netip.Addr {
+	var good, backups []netip.Addr
+	for _, p := range ranked {
+		if !p.blocked.IsZero() {
+			continue
+		}
+		if p.content(now) && !p.body.Slow && p.misses == 0 {
+			good = append(good, p.ip)
+		} else {
+			backups = append(backups, p.ip)
+		}
+	}
+	if len(good) >= 2 {
+		return good[:min(3, len(good))]
+	}
+	return append(good, backups[:min(len(backups), 3-len(good))]...)
 }
 
 type timeline struct{ lines []string }
