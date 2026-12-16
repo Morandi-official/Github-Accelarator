@@ -65,6 +65,7 @@ var (
 )
 
 // Campus collects the OS answer alongside independent encrypted sources.
+// Gist is encrypted-only. A stale web snapshot disables Gist discovery.
 // Missing IPv6 routes suppress both AAAA and IPv6 bootstrap connections.
 func Campus(ctx context.Context, host string, ipv6 bool) []CampusBatch {
 	client := campus4
@@ -84,7 +85,7 @@ func primaryName(host string) bool {
 }
 
 func campus(parent context.Context, host string, ipv6 bool, system systemLookup, client *http.Client, now time.Time, budget time.Duration) []CampusBatch {
-	if parent.Err() != nil || !tunnel.Allowed(host) || host != strings.ToLower(host) {
+	if parent.Err() != nil || !tunnel.Allowed(host) || host != strings.ToLower(host) || host == "gist.github.com" && !webSnapshotCurrent(now) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
@@ -116,7 +117,7 @@ func campus(parent context.Context, host string, ipv6 bool, system systemLookup,
 				<-slots
 			case <-ctx.Done():
 			}
-			results <- answer{index, CampusBatch{label, publicBatch(ips)}}
+			results <- answer{index, CampusBatch{label, publicBatch(host, ips, now)}}
 		}()
 	}
 	askSystem := func(index int, family string) {
@@ -125,9 +126,11 @@ func campus(parent context.Context, host string, ipv6 bool, system systemLookup,
 			return ips
 		})
 	}
-	askSystem(0, "ip4")
-	if ipv6 {
-		askSystem(familySize, "ip6")
+	if host != "gist.github.com" {
+		askSystem(0, "ip4")
+		if ipv6 {
+			askSystem(familySize, "ip6")
+		}
 	}
 	ask := func(i int) {
 		p := campusProviders[i]
@@ -151,8 +154,12 @@ func campus(parent context.Context, host string, ipv6 bool, system systemLookup,
 			i += int(b)
 		}
 		i &= 3
-		ask(i)
 		second = (i + 1) % 2 // DNSPod for AliDNS/Google, AliDNS for DNSPod/Cloudflare
+		if host == "gist.github.com" {
+			// Prefer DNSPod and rotate the independent fallback.
+			i, second = 1, 2+i%2
+		}
+		ask(i)
 		backup = time.After(budget / 4)
 	}
 	startBackup := func() {
@@ -184,16 +191,13 @@ collect:
 	if parent.Err() != nil {
 		return nil
 	}
-	// Gist has repeatedly returned unrelated public IPs via campus DNS.
-	// Keep the OS fallback only for families without a usable DoH reply.
-	if host == "gist.github.com" {
+	// Keep www system answers as fallbacks after DoH in each family.
+	if host == "www.github.com" {
 		for base := 0; base < len(batches); base += familySize {
-			for _, encrypted := range batches[base+1 : base+familySize] {
-				if len(encrypted.IPs) != 0 {
-					batches[base] = CampusBatch{}
-					break
-				}
-			}
+			family := batches[base : base+familySize]
+			os := family[0]
+			copy(family, family[1:])
+			family[len(family)-1] = os
 		}
 	}
 	var out []CampusBatch
@@ -206,6 +210,11 @@ collect:
 		}
 	}
 	return out
+}
+
+// Encrypted reports whether this is one of the fixed DoH sources.
+func (b CampusBatch) Encrypted() bool {
+	return slices.ContainsFunc(campusProviders[:], func(provider campusProvider) bool { return provider.source == b.Source })
 }
 
 // Ranges already covered by netip.Addr classifications in Public; here
@@ -223,6 +232,9 @@ var privateV4 = [...]netip.Prefix{
 // only used for optional metadata, never to generate more candidate IPs.
 func PublicPrefix(p netip.Prefix) bool {
 	if !p.IsValid() || p.Addr().Is4In6() || !Public(p.Masked().Addr()) {
+		return false
+	}
+	if slices.ContainsFunc(bogusAnswers, p.Contains) {
 		return false
 	}
 	for _, blocked := range special {

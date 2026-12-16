@@ -130,6 +130,12 @@ func (c *cycle) receive(e event, now time.Time) {
 			c.nextEdge = now.Add(15 * time.Minute)
 		}
 		c.log.log(now, "临时浏览器 %s", c.edgeStatus)
+	case "下行":
+		if g != nil && g.host == web {
+			if p := g.peers[e.ip]; p != nil {
+				c.observeWeb(g, p, e.s.BPS, now)
+			}
+		}
 	case "首段":
 		if g != nil && g.host == web {
 			if p := g.peers[e.ip]; p != nil && p.bodyBusy && e.s.Bytes >= 64<<10 {
@@ -158,6 +164,9 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		case "正文":
 			c.bodyJobs--
+			if g.host == web && e.s.Status == "" {
+				e.s.Slow = slowWeb(e.s)
+			}
 			if e.s.Status == "" && g.host == raw && e.s.BPS > 0 && e.s.BPS < 20<<10 {
 				e.s.Slow = true
 			}
@@ -174,6 +183,7 @@ func (c *cycle) receive(e event, now time.Time) {
 				}
 			}
 		case "接力":
+			g.lastActivity = now
 			if e.s.Status == "" {
 				// The relay cannot see encrypted HTTP headers. Check active
 				// web routes independently, without replaying or cutting a
@@ -190,6 +200,9 @@ func (c *cycle) receive(e event, now time.Time) {
 		p.record(now, e.kind, e.s, c.cfg.fast)
 		if e.s.Status == "" && e.kind != "接力" {
 			g.lastHandshake = now
+			if e.kind == "TLS" {
+				c.wakeFiles(g.host, p.ip, now)
+			}
 			if e.kind == "正文" {
 				g.lastContent = now
 			}
@@ -221,7 +234,8 @@ func (c *cycle) receive(e event, now time.Time) {
 				label = "主站快测"
 			}
 		}
-		if e.kind != "接力" || e.s.Status != "" {
+		logSample := p.logSample(now, e.s.Status)
+		if logSample && (e.kind != "接力" || e.s.Status != "") {
 			c.log.log(now, "%s %s %s %s", label, e.host, p.ip, sampleReport(e.s))
 		}
 		if e.s.Status == "" && e.kind != "接力" {
@@ -244,7 +258,7 @@ func (c *cycle) receive(e event, now time.Time) {
 					g.nextDNS = minTime(g.nextDNS, now.Add(time.Minute))
 				}
 			}
-			if p.blocked.After(now) {
+			if logSample && p.blocked.After(now) {
 				c.log.log(now, "%s %s 暂停至 %s", g.host, p.ip, p.blocked.Format("15:04:05"))
 			}
 		}
@@ -307,7 +321,7 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	var order []*peer
 	// Once real page transfers work, give unused backups a rest.
 	// Reconsider them immediately if either of the top two degrades.
-	stable := g.host == web && !c.cfg.fast && len(ready) >= 2 && ready[0].content(now) && ready[1].content(now) && ready[0].misses+ready[1].misses == 0 && !ready[0].body.Slow && !ready[1].body.Slow
+	stable := g.host == web && !c.cfg.fast && len(ready) >= 2 && ready[0].preferred(now) && ready[1].preferred(now)
 
 	active := 0
 	for _, p := range g.peers {
@@ -359,6 +373,9 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 				return 1
 			}
 			if p.official {
+				return 2
+			}
+			if g.host == "www.github.com" && !strings.Contains(p.source, "系统") {
 				return 2
 			}
 			if strings.Contains(p.source, "系统") {
@@ -441,6 +458,13 @@ func (c *cycle) sampleBody(g *group, ready []*peer, now time.Time) {
 	if host == assetsHost && c.css == "" {
 		return
 	}
+	if host == web {
+		p := c.webSample(g, ready, now)
+		if p == nil {
+			return
+		}
+		ready = []*peer{p}
+	}
 	// Once two addresses can transfer a representative response, avoid
 	// continuously consuming bandwidth with third and fourth speed tests.
 	tested := 0
@@ -490,6 +514,7 @@ func (c *cycle) schedule(now time.Time) {
 		c.expandWeb(c.groups[web], now)
 	}
 	c.pollDemand(now)
+	sharedOutage := c.recoverFiles(now)
 	for _, h := range c.names {
 		g := c.groups[h]
 		if !g.looking && !now.Before(g.nextDNS) && (c.dnsJobs < 3 || g.main && c.dnsJobs < 7) {
@@ -498,7 +523,9 @@ func (c *cycle) schedule(now time.Time) {
 			go func() { c.send(event{kind: "DNS", host: h, dns: c.cfg.lookup(c.ctx, h, c.v6)}) }()
 		}
 		ready := g.ranked(now)
-		c.heartbeats(g, ready, now)
+		if !sharedOutage || !slices.Contains(fileHosts[:], h) {
+			c.heartbeats(g, ready, now)
+		}
 		if g.main {
 			c.sampleBody(g, ready, now)
 		}

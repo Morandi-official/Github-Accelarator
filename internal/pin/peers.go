@@ -43,6 +43,10 @@ type peer struct {
 	lastAttempt, blockedAt                              time.Time
 	transient, prefix                                   bool
 	seedOrder                                           int
+	activeAt, lastNoise                                 time.Time
+	activeBPS                                           int64
+	lastError                                           string
+	quietCount                                          int
 }
 
 func (p *peer) approved(now time.Time) bool {
@@ -56,7 +60,11 @@ func (p *peer) healthy(now time.Time) bool {
 	return p.approved(now) && p.blocked.IsZero() && now.Sub(p.lastTLS) < limit
 }
 func (p *peer) content(now time.Time) bool {
-	return p.healthy(now) && !p.lastBody.IsZero() && now.Sub(p.lastBody) < staleLimit && p.body.Status == "" && p.body.Bytes > 0
+	limit := staleLimit
+	if p.mainSite {
+		limit = 90 * time.Second
+	}
+	return p.healthy(now) && !p.lastBody.IsZero() && now.Sub(p.lastBody) < limit && p.body.Status == "" && p.body.Bytes > 0
 }
 func (p *peer) score(now time.Time) float64 {
 	ratio := float64(p.ok+1) / float64(p.ok+p.bad+2)
@@ -66,9 +74,21 @@ func (p *peer) score(now time.Time) float64 {
 		score += 2
 	}
 	if p.content(now) {
-		score += 20 + min(18, math.Log2(1+float64(max(p.body.BPS, 0))/20480)*4)
-		if p.body.Slow {
-			score -= 18
+		if p.mainSite {
+			// Reward high sustained rates but discount older observations.
+			speed := min(110, math.Log2(1+float64(max(p.rate(now), 0))/(60<<10))*20)
+			if !p.observed(now) && now.Sub(p.lastBody) >= time.Minute {
+				speed *= 0.4
+			}
+			score += 25 + speed - min(12, p.body.TTFB.Seconds()*3) - 10/(1+rtt)
+			if p.slow(now) {
+				score -= 24
+			}
+		} else {
+			score += 20 + min(18, math.Log2(1+float64(max(p.body.BPS, 0))/20480)*4)
+			if p.body.Slow {
+				score -= 18
+			}
 		}
 	} else if p.body.Status != "" {
 		score -= 30
@@ -89,6 +109,7 @@ func (p *peer) quarantine(now time.Time, d time.Duration, transient bool) {
 	if !p.transient && p.blocked.After(now) && transient {
 		return
 	}
+	p.activeAt, p.activeBPS = time.Time{}, 0
 	p.blockedAt, p.blocked, p.transient = now, now.Add(d), transient
 	p.nextTLS, p.nextBody, p.lastBody = p.blocked, p.blocked, time.Time{}
 }
@@ -101,8 +122,14 @@ func (p *peer) record(now time.Time, kind string, s pinprobe.Sample, fast bool) 
 		p.pulse = s
 	} else if kind == "正文" {
 		p.bodyBusy, p.prefix = false, false
+		if p.mainSite && s.Status == "" {
+			s.Slow = slowWeb(s)
+		}
 		p.body = s
 		p.nextBody = now.Add(5 * time.Minute)
+		if p.mainSite {
+			p.nextBody = now.Add(15 * time.Second)
+		}
 	}
 	if p.ok+p.bad >= 24 {
 		p.ok = (p.ok + 1) / 2
@@ -176,6 +203,7 @@ type group struct {
 	status                                               string
 	lastWinner, prior                                    netip.Addr
 	lastHandshake, lastContent, lastNoRoute, nextExplore time.Time
+	lastCompare, nextCompare, lastActivity               time.Time
 }
 
 func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
@@ -187,7 +215,7 @@ func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
 	}
 	for _, c := range list {
 		ip := c.IP.Unmap()
-		if !resolve.Public(ip) || !v6 && ip.Is6() {
+		if !resolve.PublicForHost(g.host, ip) || !v6 && ip.Is6() {
 			continue
 		}
 		p := g.peers[ip]
@@ -220,7 +248,7 @@ func (g *group) ranked(now time.Time) []*peer {
 		}
 	}
 	slices.SortFunc(ready, func(a, b *peer) int {
-		good := func(p *peer) bool { return p.content(now) && !p.body.Slow && p.misses == 0 }
+		good := func(p *peer) bool { return p.preferred(now) }
 		if good(a) != good(b) {
 			if good(a) {
 				return -1
@@ -248,7 +276,7 @@ func relayPicks(ranked []*peer, now time.Time) []netip.Addr {
 		if !p.healthy(now) {
 			continue
 		}
-		if p.content(now) && !p.body.Slow && p.misses == 0 {
+		if p.preferred(now) {
 			good = append(good, p.ip)
 		} else {
 			backups = append(backups, p.ip)
@@ -288,4 +316,15 @@ func sampleReport(s pinprobe.Sample) string {
 		}
 	}
 	return fmt.Sprintf("%s TCP=%d TLS=%d TTFB=%d 64KiB=%d 总计=%d ms 字节=%d 速率=%d B/s", status, s.TCP.Milliseconds(), s.TLS.Milliseconds(), s.TTFB.Milliseconds(), s.First64.Milliseconds(), s.Elapsed.Milliseconds(), s.Bytes, s.BPS)
+}
+
+// Keep counters and decisions on every event, but avoid letting repeated
+// failures on the same address evict transitions from the visible log.
+func (p *peer) logSample(now time.Time, status string) bool {
+	if status != "" && status == p.lastError && now.Sub(p.lastNoise) < time.Minute {
+		p.quietCount++
+		return false
+	}
+	p.lastError, p.lastNoise = status, now
+	return true
 }

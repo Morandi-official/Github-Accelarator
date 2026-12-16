@@ -23,6 +23,8 @@ func TestPublic(t *testing.T) {
 		"::", "::1", "fc00::1", "fe80::1%eth0", "ff02::1", "::ffff:127.0.0.1", "::ffff:198.18.0.1",
 		"64:ff9b::7f00:1", "2001:db8::1", "2001::1", "2002:7f00:1::1", "3fff::1", "2606:50c0::1%eth0",
 		"46.82.174.68", "159.106.121.75", "::ffff:46.82.174.68", "::ffff:159.106.121.75",
+		"37.61.54.158", "59.24.3.173", "203.98.7.65", "159.24.3.173",
+		"::ffff:37.61.54.158", "::ffff:59.24.3.173", "::ffff:203.98.7.65", "::ffff:159.24.3.173",
 	} {
 		if Public(netip.MustParseAddr(s)) {
 			t.Errorf("accepted %s", s)
@@ -68,7 +70,7 @@ const aReply = `{"Status":0,"Question":{"name":"GitHub.com.","type":1},"Answer":
 	{"name":"GitHub.com.","type":5,"data":"cdn.example."}
 ]}`
 const aaaaReply = `{"Status":0,"Question":[{"name":"github.com.","type":28}],"Answer":[
-	{"name":"github.com","type":28,"data":"2606:50c0:8000::154"},
+	{"name":"github.com","type":28,"data":"2606:50c0:8000::155"},
 	{"name":"github.com","type":28,"data":"::ffff:1.2.3.4"},
 	{"name":"github.com","type":28,"data":"1.2.3.4"},
 	{"name":"github.com","type":28,"data":"invalid"}
@@ -81,7 +83,7 @@ func TestAnswers(t *testing.T) {
 		want string
 	}{
 		{aReply, 1, "[140.82.113.4]"},
-		{aaaaReply, 28, "[2606:50c0:8000::154]"},
+		{aaaaReply, 28, "[2606:50c0:8000::155]"},
 		{aReply, 28, "[]"},
 		{strings.Replace(aReply, "GitHub.com", "other.example", 1), 1, "[]"},
 		{strings.Replace(aReply, "cdn.example.", "github.com.", 2), 1, "[]"},
@@ -125,7 +127,7 @@ func TestLookupMergesSources(t *testing.T) {
 	}
 	got, err = lookup(context.Background(), "GitHub.com", true, system, client)
 	slices.SortFunc(got, netip.Addr.Compare)
-	if err != nil || calls.Load() != 4 || fmt.Sprint(got) != "[140.82.113.3 140.82.113.4 2606:50c0:8000::154]" {
+	if err != nil || calls.Load() != 4 || fmt.Sprint(got) != "[140.82.113.3 140.82.113.4 2606:50c0:8000::155]" {
 		t.Fatalf("merged got %v, %v, %d requests", got, err, calls.Load())
 	}
 }
@@ -344,5 +346,72 @@ func TestBriefRetryKeepsCompletedAnswers(t *testing.T) {
 	ips, err := collect(ctx, "api.github.com", true, true, system, client)
 	if err != nil || len(ips) != 1 || ips[0].String() != "20.205.243.168" {
 		t.Fatal("usable answer discarded", ips, err)
+	}
+}
+
+func TestPublicForHostRestrictsExactResourceBackends(t *testing.T) {
+	for _, addr := range []string{"185.199.108.133", "::ffff:185.199.110.133", "185.199.111.215", "2606:50c0:8000::154", "2606:50c0:8003::215"} {
+		ip := netip.MustParseAddr(addr)
+		for _, h := range []string{"github.com", "GitHub.COM.", "www.github.com", "gist.github.com"} {
+			if PublicForHost(h, ip) {
+				t.Fatalf("%s accepted resource IP %s", h, ip)
+			}
+		}
+		for _, h := range []string{"raw.githubusercontent.com", "release-assets.githubusercontent.com", "github.githubassets.com", "avatars.githubusercontent.com", "gist.githubusercontent.com"} {
+			if !PublicForHost(h, ip) {
+				t.Fatalf("%s lost resource IP %s", h, ip)
+			}
+		}
+	}
+	for _, s := range []string{"185.199.110.134", "2606:50c0:8000::155", "140.82.116.3"} {
+		if !PublicForHost("github.com", netip.MustParseAddr(s)) {
+			t.Fatalf("unrelated address rejected %s", s)
+		}
+	}
+}
+
+func TestCollectWebAndGistSources(t *testing.T) {
+	var calls atomic.Int32
+	os := func(context.Context, string, string) ([]netip.Addr, error) {
+		calls.Add(1)
+		return []netip.Addr{netip.MustParseAddr("185.199.110.133"), netip.MustParseAddr("140.82.116.3")}, nil
+	}
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("type") != "A" {
+			return dnsPayload("{}"), nil
+		}
+		return dnsPayload(strings.ReplaceAll(aReply, "GitHub.com", r.URL.Query().Get("name"))), nil
+	})}
+	ips, err := lookup(context.Background(), "Gist.GitHub.com.", false, os, client)
+	if err == nil || len(ips) > 0 || calls.Load() != 0 {
+		t.Fatalf("resolved Gist through OS without DoH: %v %v", ips, err)
+	}
+	_, _ = lookup(context.Background(), "gist.github.com", true, os, client)
+	if calls.Load() != 0 {
+		t.Fatal("Gist should never query OS")
+	}
+	ips, err = lookup(context.Background(), "www.github.com", true, os, client)
+	if err != nil || fmt.Sprint(ips) != "[140.82.113.4 140.82.116.3]" {
+		t.Fatalf("www DoH and system: %v,%v", ips, err)
+	}
+	ips, err = lookup(context.Background(), "github.com", false, os, client)
+	if err != nil || fmt.Sprint(ips) != "[140.82.116.3]" {
+		t.Fatalf("web system-only: %v,%v", ips, err)
+	}
+}
+
+func TestBogusAnswersAreExact(t *testing.T) {
+	if len(bogusAnswers) != 6 {
+		t.Fatal("unexpected DNS exclusions")
+	}
+	for _, ip := range bogusAnswers {
+		if !IsBogusAnswer(ip) || !IsBogusAnswer(netip.AddrFrom16(ip.As16())) || IsBogusAnswer(ip.Next()) || PublicPrefix(netip.PrefixFrom(ip, 24).Masked()) {
+			t.Fatalf("incorrect address scope: %v", ip)
+		}
+	}
+	for _, s := range []string{"192.168.0.1", "127.0.0.1", "198.18.0.1", "0.0.0.0", "::1", "185.199.110.133", "140.82.116.3"} {
+		if IsBogusAnswer(netip.MustParseAddr(s)) {
+			t.Fatalf("incorrectly accepted as known anomaly: %s", s)
+		}
 	}
 }

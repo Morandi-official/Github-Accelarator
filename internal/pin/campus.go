@@ -94,6 +94,7 @@ type cycle struct {
 	edgeCancel                        context.CancelFunc
 	edgeSeq                           int
 	webStats                          webAttempts
+	cdn                               cdnRecovery
 	nextPoll, nextDemand, demandUntil time.Time
 	repairUntil                       time.Time
 	repairHost                        string
@@ -117,6 +118,9 @@ func (cfg campusConfig) begin(parent context.Context, state winproxy.State, dire
 		if !g.main {
 			g.nextDNS = now.Add(3 * time.Second)
 		}
+		if h == "gist.github.com" {
+			continue
+		} // Rebuild only from fresh encrypted DNS.
 		for _, ip := range cached[h] {
 			g.seed([]route.Candidate{{IP: ip, Source: "历史"}}, v6, now)
 		}
@@ -159,6 +163,14 @@ func (cfg campusConfig) begin(parent context.Context, state winproxy.State, dire
 			log.log(now, "本机 443 监听失败，使用公网地址")
 		} else {
 			c.relay = server
+			if observer, ok := server.(interface{ ObserveWeb(func(netip.Addr, int64)) }); ok {
+				observer.ObserveWeb(func(ip netip.Addr, bps int64) {
+					select {
+					case c.events <- event{kind: "下行", host: web, ip: ip, s: pinprobe.Sample{BPS: bps}}:
+					default:
+					}
+				})
+			}
 		}
 	}
 	return c
@@ -208,7 +220,7 @@ func (c *cycle) mappings(now time.Time, public bool) (map[string]netip.Addr, map
 		}
 		if ips := relayPicks(ranked, now); len(ips) > 0 {
 			pool[host] = ips
-			pins[host] = localWeb
+			pins[host] = hostfile.RelayAddr(host)
 		}
 	}
 	return pins, pool
@@ -221,7 +233,7 @@ func (c *cycle) commit(now time.Time) error {
 	before := c.routes()
 	if c.relay != nil {
 		for host, ip := range c.applied {
-			if ip == localWeb && len(before[host]) == 0 {
+			if ip == hostfile.RelayAddr(host) && len(before[host]) == 0 {
 				c.alertRoute(host, now)
 			}
 		}
@@ -236,7 +248,7 @@ func (c *cycle) commit(now time.Time) error {
 		if c.relay != nil {
 			staged := maps.Clone(pool)
 			for host, old := range before {
-				if len(staged[host]) == 0 && c.applied[host] == localWeb {
+				if len(staged[host]) == 0 && c.applied[host] == hostfile.RelayAddr(host) {
 					staged[host] = old
 				}
 			}
@@ -315,6 +327,8 @@ func (c *cycle) refresh(now time.Time, onlyWeb bool) {
 		}
 		g.nextDNS = now
 		g.nextPulse = now
+		g.nextCompare = time.Time{}
+		g.lastCompare = time.Time{}
 		for _, p := range g.peers {
 			p.nextTLS = now
 			p.nextBody = now

@@ -49,12 +49,15 @@ func TestCampusCandidatesSnapshotsExpireAndFamiliesFiltered(t *testing.T) {
 	}
 	batches := []resolve.CampusBatch{{Source: "系统 DNS", IPs: []netip.Addr{
 		netip.MustParseAddr("127.0.0.73"), netip.MustParseAddr("198.18.0.1"),
-		netip.MustParseAddr("10.8.8.8"), netip.MustParseAddr("2606:50c0:8000::154"),
+		netip.MustParseAddr("10.8.8.8"), netip.MustParseAddr("2606:50c0:8000::155"),
 	}}}
 	if got := campusCandidates("gist.github.com", false, batches, now); len(got) > 0 {
 		t.Fatalf("unexpected candidate %v", got)
 	}
-	if got := campusCandidates("gist.github.com", true, batches, now); len(got) != 1 || !got[0].IP.Is6() {
+	if got := campusCandidates("gist.github.com", true, batches, now); len(got) != 0 {
+		t.Fatalf("unexpected Gist OS candidate %v", got)
+	}
+	if got := campusCandidates("www.github.com", true, batches, now); len(got) != 1 || !got[0].IP.Is6() {
 		t.Fatalf("expected only global IPv6, got %v", got)
 	}
 }
@@ -69,5 +72,32 @@ func TestCampusCandidatesRejected(t *testing.T) {
 	cancel()
 	if got := CampusCandidates(ctx, "github.com", false); len(got) > 0 {
 		t.Fatalf("stale candidates: %v", got)
+	}
+}
+
+func TestCampusWebCandidatesSeparateGistAndAssetAnswers(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	os := netip.MustParseAddr("20.205.243.166")
+	trusted := netip.MustParseAddr("140.82.116.3")
+	resource := netip.MustParseAddr("185.199.110.133")
+	mapped := netip.MustParseAddr("::ffff:185.199.110.133")
+	outside := netip.MustParseAddr("8.7.198.45")
+	inputs := []resolve.CampusBatch{
+		{Source: "系统 DNS", IPs: []netip.Addr{os, resource}},
+		{Source: "历史", IPs: []netip.Addr{os}},
+		{Source: "AliDNS", IPs: []netip.Addr{mapped, outside}},
+		{Source: "DNSPod", IPs: []netip.Addr{trusted}},
+	}
+	if got := campusCandidates("gist.github.com", true, inputs, now); !slices.Equal(got, []Candidate{{trusted, "DNSPod"}}) {
+		t.Fatal("Gist accepted unwanted candidate", got)
+	}
+	if got := campusCandidates("gist.github.com", true, inputs, now.AddDate(1, 0, 0)); len(got) != 0 {
+		t.Fatal("stale Gist snapshot", got)
+	}
+	for _, host := range []string{"github.com", "www.github.com", "raw.githubusercontent.com"} {
+		got := campusCandidates(host, true, inputs, now)
+		if slices.ContainsFunc(got, func(c Candidate) bool { return c.IP == resource }) != (host == "raw.githubusercontent.com") {
+			t.Fatalf("%s resource routing: %v", host, got)
+		}
 	}
 }

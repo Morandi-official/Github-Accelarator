@@ -44,8 +44,11 @@ func campusCandidates(host string, ipv6 bool, batches []resolve.CampusBatch, now
 	// provider response still has the complete set of matching labels.
 	labels := map[netip.Addr][]string{}
 	for _, batch := range batches {
+		if host == "gist.github.com" && !batch.Encrypted() {
+			continue
+		}
 		for _, ip := range batch.IPs {
-			if !resolve.Public(ip) {
+			if !resolve.PublicForHost(host, ip) || host == "gist.github.com" && !resolve.InWebSnapshot(ip, now) {
 				continue
 			}
 			ip = ip.Unmap()

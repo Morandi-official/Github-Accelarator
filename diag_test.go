@@ -20,9 +20,9 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/winproxy"
 )
 
-const diagFixtureStatus = "github.com  hosts=127.0.0.73  候选=13  接力路由=无  最近TLS=12:10:11\r\n" +
-	"raw.githubusercontent.com  hosts=127.0.0.73  候选=4  接力路由=185.199.108.133,185.199.109.133  最近TLS=12:10:11\r\n" +
-	"github.com  hosts=127.0.0.73  候选=4  接力路由=10.0.0.4\r\n" +
+const diagFixtureStatus = "github.com  hosts=127.0.73.1  候选=13  接力路由=无  最近TLS=12:10:11\r\n" +
+	"raw.githubusercontent.com  hosts=127.0.73.13  候选=4  接力路由=185.199.108.133,185.199.109.133  最近TLS=12:10:11\r\n" +
+	"github.com  hosts=127.0.73.1  候选=4  接力路由=10.0.0.4\r\n" +
 	"unrelated private-data https://example.invalid/"
 
 func fakeDiag(t *testing.T) diagConfig {
@@ -35,7 +35,7 @@ func fakeDiag(t *testing.T) diagConfig {
 		network: func() (string, bool) { return "private-data", false },
 		pins: func() (map[string]netip.Addr, error) {
 			return map[string]netip.Addr{
-				"github.com": local, "raw.githubusercontent.com": local, "api.github.com": public, "private-data": local,
+				"github.com": local, "raw.githubusercontent.com": hostfile.RelayAddr("raw.githubusercontent.com"), "api.github.com": public, "private-data": local,
 			}, nil
 		},
 		lookup: func(_ context.Context, family, host string) ([]netip.Addr, error) {
@@ -302,5 +302,102 @@ func TestDiagCountsForUnmappedDomainsAndTrustedRowsOnly(t *testing.T) {
 	}
 	if got := r.render(true); !strings.Contains(got, "快照候选=13") || strings.Contains(got, "private-data") {
 		t.Fatal(got)
+	}
+}
+
+func TestDiagRequiresPerHostRelay(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		c := fakeDiag(t)
+		relay := hostfile.RelayAddr("github.com")
+		if old {
+			relay = netip.MustParseAddr("127.0.0.73")
+		}
+		c.pins = func() (map[string]netip.Addr, error) {
+			return map[string]netip.Addr{"github.com": relay, "raw.githubusercontent.com": relay}, nil
+		}
+		c.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			switch host {
+			case "github.com", "raw.githubusercontent.com":
+				return []netip.Addr{relay}, nil
+			case "avatars.githubusercontent.com":
+				return []netip.Addr{hostfile.RelayAddr("raw.githubusercontent.com")}, nil
+			case "api.github.com":
+				return []netip.Addr{hostfile.RelayAddr(host)}, nil
+			}
+			return nil, nil
+		}
+		c.relay = func(_ context.Context, host string) (pinprobe.Sample, int) {
+			if old || host != "github.com" {
+				t.Error("diagnostic contacted an unrelated relay", host)
+			}
+			return pinprobe.Sample{}, 200
+		}
+		var jsonOut, summary bytes.Buffer
+		if err := c.command(context.Background(), []string{"--json"}, &jsonOut); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.command(context.Background(), []string{"--summary"}, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(summary.String(), "HTTP/2") || !strings.Contains(summary.String(), "应为 127.0.73.13") {
+			t.Fatal(summary.String())
+		}
+		var r diagReport
+		if err := json.Unmarshal(jsonOut.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range r.Paths {
+			warn := p.Host == "github.com" && old || p.Host == "raw.githubusercontent.com" || p.Host == "avatars.githubusercontent.com"
+			if warn != strings.Contains(p.RelayWarning, "HTTP/2") || p.ExpectedRelay != hostfile.RelayAddr(p.Host).String() {
+				t.Fatal(p)
+			}
+			if warn && (p.Relay != nil || p.SnapshotPeers != nil) {
+				t.Fatal("foreign relay treated as active", p)
+			}
+			if p.Host == "api.github.com" && (!strings.Contains(p.Resolution, "未映射") || p.Relay != nil) {
+				t.Fatal("unmanaged stale relay", p)
+			}
+		}
+	}
+}
+
+func TestDiagDedicatedRelayForEveryName(t *testing.T) {
+	c := fakeDiag(t)
+	c.pins = func() (map[string]netip.Addr, error) {
+		m := map[string]netip.Addr{}
+		for _, host := range hostfile.AllHosts() {
+			m[host] = hostfile.RelayAddr(host)
+		}
+		return m, nil
+	}
+	c.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		return []netip.Addr{hostfile.RelayAddr(host)}, nil
+	}
+	c.relay = func(context.Context, string) (pinprobe.Sample, int) { return pinprobe.Sample{}, 200 }
+	r := c.collect(context.Background())
+	for _, p := range r.Paths {
+		if p.RelayWarning != "" || p.Relay == nil || p.Managed != hostfile.RelayAddr(p.Host).String() || p.Resolution != "本机接力地址" {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestDiagFlagsWebAddressOnAssetsOnly(t *testing.T) {
+	c := fakeDiag(t)
+	c.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("185.199.110.133")}, nil
+	}
+	c.snapshot = func() (string, time.Time, error) {
+		return "github.com  hosts=127.0.73.1  候选=1  接力路由=185.199.110.133", time.Now(), nil
+	}
+	c.summary = true
+	r := c.collect(context.Background())
+	if !strings.Contains(r.render(true), "Fastly") || r.Paths[0].BackendWarning == "" || r.Paths[0].RelayWarning != "" || r.Paths[0].SnapshotPeers != nil {
+		t.Fatal("accepted known web misroute", r.Paths[0])
+	}
+	for _, p := range r.Paths[1:] {
+		if p.BackendWarning != "" {
+			t.Fatal("shared public asset address is valid for asset hosts", p)
+		}
 	}
 }

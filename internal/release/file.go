@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
-
 	"github.com/Morandi-official/Github-Accelarator/internal/rawfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 )
@@ -45,8 +44,9 @@ func fileDial(ctx context.Context, host string, m *route.Manager, pins func() (m
 	}
 	r, state := m.Snapshot()
 	if state.Mode == "direct" {
-		if entries, err := pins(); err == nil && entries[host].String() == hostfile.RelayIP {
-			conn, err := connect(ctx, "tcp4", hostfile.RelayIP+":443")
+		target := hostfile.RelayAddr(host)
+		if entries, err := pins(); err == nil && target.IsValid() && entries[host] == target {
+			conn, err := connect(ctx, "tcp4", target.String()+":443")
 			if err == nil {
 				if current, _ := m.Snapshot(); current == r && ctx.Err() == nil {
 					return conn, nil

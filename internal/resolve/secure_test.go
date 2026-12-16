@@ -114,7 +114,7 @@ func TestSecurePublicDiverseOrderAndNoReuse(t *testing.T) {
 	})}
 	var hints hintBudget
 	ips, err := hints.lookup(context.Background(), "github.com", client, pinDate)
-	if err != nil || len(ips) != maxCandidates || fmt.Sprint(ips[:5]) != "[140.82.112.1 20.247.166.64 140.82.113.4 20.27.163.208 2606:50c0:8000::154]" {
+	if err != nil || len(ips) != maxCandidates || fmt.Sprint(ips[:5]) != "[140.82.112.1 20.247.166.64 140.82.113.4 20.27.163.208 2606:50c0:8000::155]" {
 		t.Fatal("unexpected source order", ips, err)
 	}
 	for i, ip := range ips {

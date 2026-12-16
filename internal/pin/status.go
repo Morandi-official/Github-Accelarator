@@ -102,7 +102,7 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 		if c.relay != nil {
 			r.Status = "接力中"
 		}
-		if p.body.Slow {
+		if p.slow(now) {
 			r.Status = "传输慢"
 		}
 		if p.misses > 0 {
@@ -184,6 +184,9 @@ func (c *cycle) view(now time.Time) pinview.State {
 		if !c.top(web, now).IsValid() && now.Sub(c.started) > 20*time.Second {
 			v.Detail = edge + " · 主站暂无可用地址，正在重试。急用时可开启 FlClash。"
 		}
+	case c.cdn.outage:
+		v.Title = "仓库正文可达 · 文件服务器连接超时"
+		v.Detail = "Raw、Release、头像正在合并复测 · " + edge + " · " + mode
 	case missing != "":
 		v.Title = "仓库正文可达 · 部分资源不可用"
 		if edge == "Edge 超时" {
@@ -225,15 +228,20 @@ func (c *cycle) view(now time.Time) pinview.State {
 			}
 		}
 	}
+	if ok[web] && c.applied[web].IsValid() {
+		ip := c.applied[web]
+		if routes := c.routes()[web]; len(routes) > 0 {
+			ip = routes[0]
+		}
+		if p := g.peers[ip]; p != nil && p.bodyBusy && !c.cdn.outage && missing == "" {
+			v.Title = "主站正文复测中 · 上次验证通过"
+		}
+	}
 	if now.Before(c.repairUntil) {
 		v.Title, v.Problem = "已处理 hosts 映射与接力路由不一致", true
 		v.Detail = c.repairHost + " · " + c.domainState(c.repairHost, now)
 	}
-	service := fmt.Sprintf("上游 %d", len(c.routes()[web]))
-	if !v.Relay {
-		service = "公网直连"
-	}
-	v.WebSummary = fmt.Sprintf("主站候选 %d · %s · 最近 TLS %s · 正文 %s", len(g.peers), service, lastTime(g.lastHandshake), lastTime(g.lastContent))
+	v.WebSummary = c.webSummary(now)
 	v.DomainReport = c.domains(now)
 	v.Diagnostic = c.report(v, now)
 	return v
@@ -250,7 +258,7 @@ func edgeText(c *cycle) string {
 func (c *cycle) report(v pinview.State, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Github-Accelarator · %s\r\n%s\r\n%s\r\n%s\r\nIPv6=%t · 临时 Edge 不代表日常窗口\r\n", v.Route, v.Title, v.Detail, c.cfg.policy, c.v6)
-	fmt.Fprint(&b, c.cfg.modeName(), " · ", c.webStats.summary(), "\r\n临时 Edge（不加载图片） · ", edgeText(c), "\r\n")
+	fmt.Fprint(&b, v.WebSummary, "\r\n", c.cfg.modeName(), " · ", c.webStats.summary(), "\r\n临时 Edge（不加载图片） · ", edgeText(c), "\r\n")
 	if c.log.recorder == nil {
 		b.WriteString("本地诊断文件未启用，仅保留本次内存记录。\r\n")
 	}
@@ -287,7 +295,13 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 			if p.partial {
 				state += " · 半通待复核"
 			}
-			fmt.Fprintf(&b, "  %s %s %s 成功=%d 失败=%d 抖动=%d ms\r\n", p.ip, p.source, state, p.ok, p.bad, p.jitter.Milliseconds())
+			fmt.Fprintf(&b, "  %s %s %s 成功=%d 失败=%d 抖动=%d ms 最近正文=%s\r\n", p.ip, p.source, state, p.ok, p.bad, p.jitter.Milliseconds(), lastTime(p.lastBody))
+			if p.quietCount > 0 {
+				fmt.Fprintf(&b, "    相同失败已合并 %d 次\r\n", p.quietCount)
+			}
+			if p.observed(now) {
+				fmt.Fprintf(&b, "    近 30 秒活跃下行估计 %s\r\n", rateText(p.activeBPS))
+			}
 			if p.pulse.Elapsed != 0 {
 				fmt.Fprintf(&b, "    握手 %s\r\n", sampleReport(p.pulse))
 			}

@@ -32,15 +32,44 @@ func AllHosts() []string { return slices.Clone(managed) }
 
 var managed = tunnel.Hosts()
 
+// RelayAddr returns the dedicated IPv4 loopback address for an exact
+// GitHub host. Distinct destinations keep browsers from pooling HTTP/2
+// connections across origins covered by the same certificate. Entries
+// in tunnel.Hosts must remain append-only across upgrades because hosts
+// and browser caches can outlive the program.
+func RelayAddr(host string) netip.Addr {
+	return relayAddrAt(slices.Index(managed, host))
+}
+
+func relayAddrAt(index int) netip.Addr {
+	if index < 0 || index >= len(managed) || index >= 254 {
+		return netip.Addr{}
+	}
+	return netip.AddrFrom4([4]byte{127, 0, 73, byte(index + 1)})
+}
+
+// IsRelayAddr recognizes managed loopback addresses, including the shared
+// address in legacy diagnostics. For writing or forwarding, always check
+// the exact domain's RelayAddr instead.
+func IsRelayAddr(ip netip.Addr) bool {
+	if !ip.Is4() {
+		return false
+	}
+	return ip == legacyRelay || ip == relayAddrAt(int(ip.As4()[3])-1)
+}
+
 const (
-	// RelayIP is the only permitted non-public address. It is valid only
-	// for an exact name in the relay's allowlist.
-	RelayIP = "127.0.0.73"
+	// RelayIP is reserved for github.com. Other domains use RelayAddr.
+	RelayIP = "127.0.73.1"
 
 	begin    = "# BEGIN Github-Accelarator"
 	end      = "# END Github-Accelarator"
 	maxBytes = 16 << 20
 )
+
+// Accept the old shared address only in an intact block for removal
+// or migration. It must never be written or left behind at exit.
+var legacyRelay = netip.MustParseAddr("127.0.0.73")
 
 var (
 	errMarker = errors.New("hosts 中的 Github-Accelarator 标记或内容已被修改，请先检查该段，原文件未改动")
@@ -55,8 +84,8 @@ type image struct {
 }
 
 func valid(host string, addr netip.Addr) bool {
-	return slices.Contains(managed, host) &&
-		(addr == netip.MustParseAddr(RelayIP) || resolve.Public(addr) && !addr.Is4In6())
+	relay := RelayAddr(host)
+	return relay.IsValid() && (addr == relay || resolve.PublicForHost(host, addr) && !addr.Is4In6())
 }
 
 // The digest catches accidental edits within the section. It is not an
@@ -89,10 +118,28 @@ func inspect(src []byte) (string, error) {
 	}
 	rows := lines[1 : len(lines)-1]
 	seen := make(map[string]bool)
+	var legacy, dedicated bool
 	for _, row := range rows {
 		ip, name, _ := strings.Cut(row, "\t")
 		addr, err := netip.ParseAddr(ip)
-		if err != nil || !valid(name, addr) || addr.String() != ip || seen[name] {
+		if err != nil || addr.String() != ip || seen[name] {
+			return "", errMarker
+		}
+		relay := RelayAddr(name)
+		if !relay.IsValid() || addr.Is4In6() {
+			return "", errMarker
+		}
+		switch {
+		case addr == legacyRelay:
+			legacy = true
+		case addr == relay:
+			dedicated = true
+		// DNS exclusions can grow over time. A valid old block must
+		// still be removable when a public endpoint is later excluded.
+		case !resolve.Public(addr) && !resolve.IsBogusAnswer(addr):
+			return "", errMarker
+		}
+		if legacy && dedicated {
 			return "", errMarker
 		}
 		seen[name] = true
@@ -104,7 +151,7 @@ func inspect(src []byte) (string, error) {
 	return mode, nil
 }
 
-// Remove only a complete section that this version could have produced.
+// Remove only a complete section from a supported version.
 // Refuse duplicates, hand-edited rows, nested blocks and incomplete markers.
 func strip(old image) (image, error) {
 	src := old.data
@@ -140,16 +187,20 @@ func strip(old image) (image, error) {
 	return image{data: plain, exists: mode != "created" || len(plain) != 0}, nil
 }
 
-// strip validates the complete block, including its digest, canonical IP
-// spelling and exact domain names. RelayIP is the only nonpublic address
-// valid in that block. Ignore unrelated user entries outside it.
+// Check every managed row, including legacy loopbacks. An unrelated
+// manual mapping never affects whether we can keep public pins on exit.
 func verifyPublic(current image) error {
-	if _, err := strip(current); err != nil {
+	pins, err := managedPins(current)
+	if err != nil {
 		return err
 	}
-	first, last := bytes.Index(current.data, []byte(begin)), bytes.Index(current.data, []byte(end))
-	if first < 0 || bytes.Contains(current.data[first:last], []byte("\n"+RelayIP+"\t")) {
+	if len(pins) == 0 {
 		return errors.New("未能确认 hosts 管理段仅包含公网 IP")
+	}
+	for name, ip := range pins {
+		if !resolve.PublicForHost(name, ip) {
+			return errors.New("不能保留含本机接力地址或异常公网 IP 的 hosts 管理段")
+		}
 	}
 	return nil
 }

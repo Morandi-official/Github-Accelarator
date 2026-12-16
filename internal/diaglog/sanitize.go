@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/resolve"
 )
 
@@ -43,7 +44,7 @@ func safeLine(s string) string {
 				continue
 			}
 		}
-		if !resolve.Public(ip) && ip.String() != "127.0.0.73" {
+		if !resolve.Public(ip) && !hostfile.IsRelayAddr(ip) {
 			return redacted
 		}
 	}

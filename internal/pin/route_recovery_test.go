@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 )
@@ -24,7 +25,7 @@ func TestOnlyOneTLSWindowThenOutage(t *testing.T) {
 		beat := f.cfg.beat
 		// Demand can now schedule a fresh short check as well as a long one.
 		// Simulate a real outage on both paths after the first handshake.
-		var recovered,initial atomic.Bool
+		var recovered, initial atomic.Bool
 		f.cfg.beat = func(ctx context.Context, h string, ip netip.Addr) pinprobe.Sample {
 			if h == web && ip == extra && (!initial.Swap(true) || recovered.Load()) {
 				return pinprobe.Sample{TLS: time.Millisecond}
@@ -49,12 +50,12 @@ func TestOnlyOneTLSWindowThenOutage(t *testing.T) {
 			return measure(ctx, h, ip, a, css)
 		}
 		f.start(false)
-		f.until(func() bool { return f.pins()[web] == localWeb && f.pins()[api] == localWeb })
+		f.until(func() bool { return f.pins()[web] == localWeb && f.pins()[api] == hostfile.RelayAddr(api) })
 		f.current.Load().report(web, extra, time.Second, false)
 		f.settle()
 		f.tick()
 		for range 25 {
-			if f.pins()[web].IsValid() || f.panel.CanEdge || len(f.current.Load().pick(web)) != 0 || f.pins()[api] != localWeb || f.pins()[release] != localWeb {
+			if f.pins()[web].IsValid() || f.panel.CanEdge || len(f.current.Load().pick(web)) != 0 || f.pins()[api] != hostfile.RelayAddr(api) || f.pins()[release] != hostfile.RelayAddr(release) {
 				t.Fatal("empty web route must not retain hosts or disable independently verified services", f.pins())
 			}
 			f.tick()

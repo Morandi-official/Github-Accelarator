@@ -7,11 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"strings"
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
-	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
 )
 
 // RelayDiagnostic checks a managed loopback row independently of the OS
@@ -19,7 +17,7 @@ import (
 // Use a fixed repository GET for github.com and a single HEAD elsewhere.
 // A non-2xx HEAD still confirms HTTPS reachability, not usable content.
 func RelayDiagnostic(ctx context.Context, host string) (Sample, int) {
-	if !tunnel.Allowed(host) || host != strings.ToLower(host) {
+	if !hostfile.RelayAddr(host).IsValid() {
 		return Sample{Status: "目标无效"}, 0
 	}
 	limit := 16 * time.Second
@@ -34,16 +32,17 @@ func RelayDiagnostic(ctx context.Context, host string) (Sample, int) {
 }
 
 func relayTransport(ctx context.Context, host string, dial tcpDial) *http.Transport {
+	target := hostfile.RelayAddr(host)
 	handshake := 7 * time.Second
 	if host == web {
 		handshake = 16 * time.Second
 	}
 	return &http.Transport{
 		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
-			if network != "tcp" || addr != host+":443" {
+			if !target.IsValid() || network != "tcp" || addr != host+":443" {
 				return nil, errTarget
 			}
-			return dial(ctx, "tcp4", hostfile.RelayIP+":443")
+			return dial(ctx, "tcp4", target.String()+":443")
 		},
 		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2: true, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10,

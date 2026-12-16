@@ -178,7 +178,7 @@ func TestPoolGitHubSlowDialAndServerHello(t *testing.T) {
 					}
 					return
 				}
-				time.Sleep(4 * time.Second)
+				time.Sleep(4*time.Second - webLead)
 				if _, err := a.remote.Write([]byte{22, 3, 3, 0, 4, 2}); err != nil {
 					t.Fatal(err)
 				}
@@ -189,6 +189,73 @@ func TestPoolGitHubSlowDialAndServerHello(t *testing.T) {
 				v.conn.Close()
 				if elapsed := events.check(t, host, peers[2], true); elapsed != 11650*time.Millisecond {
 					t.Fatal("incorrect winning duration", elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestRankedWebLead(t *testing.T) {
+	for _, mode := range []string{"preferred wins", "first fails", "both fail", "fallback timer"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const name = "github.com"
+				peers := candidates(verified)
+				out, events := make(attempts, 4), make(reports, 4)
+				s := &Server{pick: func(string) []netip.Addr { return peers }, report: events.record}
+				hello := []byte("test hello")
+				result := make(chan response, 1)
+				go func() { result <- s.race(context.Background(), name, peers, hello, out.dial) }()
+				initial := out.receive(t, hello)
+				time.Sleep(webLead - time.Nanosecond)
+				synctest.Wait()
+				if initial.target != netip.AddrPortFrom(peers[0], 443).String() || len(out) != 0 {
+					t.Fatal("first endpoint didn't get its lead")
+				}
+				chosen := initial
+				if mode != "preferred wins" {
+					if mode == "fallback timer" {
+						time.Sleep(time.Nanosecond)
+					} else {
+						initial.remote.Close()
+					}
+					synctest.Wait()
+					if len(out) != 1 {
+						t.Fatal("fallback not launched on time", len(out))
+					}
+					if mode != "fallback timer" {
+						events.check(t, name, peers[0], false)
+					}
+					chosen = out.receive(t, hello)
+					if chosen.target != netip.AddrPortFrom(peers[1], 443).String() {
+						t.Fatal("wrong first fallback")
+					}
+					if mode == "both fail" {
+						chosen.remote.Close()
+						synctest.Wait()
+						if len(out) != 1 {
+							t.Fatal("third endpoint delayed after failure")
+						}
+						events.check(t, name, peers[1], false)
+						chosen = out.receive(t, hello)
+					}
+				}
+				if _, err := chosen.remote.Write([]byte{22, 3, 3, 0, 4, 2}); err != nil {
+					t.Fatal(err)
+				}
+				v := <-result
+				if v.conn == nil {
+					t.Fatal("winner missing")
+				}
+				v.conn.Close()
+				if v.peerIP != netip.MustParseAddrPort(chosen.target).Addr() {
+					t.Fatal("reported traffic for wrong peer")
+				}
+				events.check(t, name, v.peerIP, true)
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if len(events) != 0 || len(out) != 0 {
+					t.Fatal("excess dial or event")
 				}
 			})
 		})

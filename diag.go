@@ -41,6 +41,11 @@ type diagReport struct {
 	Candidates   []route.DirectSample `json:"candidates"`
 }
 
+const (
+	wrongRelay   = "接力地址共享或错配，浏览器可能误复用 HTTP/2 连接"
+	wrongBackend = "网页域名指向已知资源服务器，可能出现 Fastly 域名错误"
+)
+
 type diagPath struct {
 	Host               string     `json:"host"`
 	Checked            string     `json:"checkedUtc,omitempty"`
@@ -48,6 +53,9 @@ type diagPath struct {
 	HostsChanged       bool       `json:"hostsChanged"`
 	Managed            string     `json:"managedIp,omitempty"`
 	System             []string   `json:"systemIps,omitempty"`
+	ExpectedRelay      string     `json:"expectedRelayIp"`
+	RelayWarning       string     `json:"relayWarning,omitempty"`
+	BackendWarning     string     `json:"backendWarning,omitempty"`
 	Resolution         string     `json:"resolution"`
 	SnapshotCandidates *int       `json:"snapshotCandidateCount,omitempty"`
 	SnapshotPeers      *int       `json:"snapshotRelayCount,omitempty"`
@@ -140,9 +148,9 @@ func (c diagConfig) collect(parent context.Context) diagReport {
 		}
 	}
 	for _, h := range names {
-		p := diagPath{Host: h, Resolution: "未检测", Status: "未检测"}
+		p := diagPath{Host: h, ExpectedRelay: hostfile.RelayAddr(h).String(), Resolution: "未检测", Status: "未检测"}
 		if ip := pins[h]; ip.IsValid() {
-			p.Managed = ip.String()
+			p.Managed = p.diagnosticIP(ip)
 		}
 		r.Paths = append(r.Paths, p)
 	}
@@ -230,6 +238,23 @@ func (c diagConfig) collect(parent context.Context) diagReport {
 	return r
 }
 
+// Only application-owned loopbacks and public addresses may appear in
+// diagnostics. Identify stale and cross-origin destinations, but never
+// use a DNS answer as the target of a local relay probe.
+func (p *diagPath) diagnosticIP(ip netip.Addr) string {
+	switch {
+	case hostfile.IsRelayAddr(ip):
+		if ip != hostfile.RelayAddr(p.Host) {
+			p.RelayWarning = wrongRelay
+		}
+	case !resolve.Public(ip):
+		return ""
+	case !resolve.PublicForHost(p.Host, ip):
+		p.BackendWarning = wrongBackend
+	}
+	return ip.String()
+}
+
 func (c diagConfig) checkPath(ctx context.Context, p *diagPath, v6 bool) {
 	defer func() {
 		p.Checked = time.Now().UTC().Format(time.RFC3339Nano)
@@ -238,6 +263,7 @@ func (c diagConfig) checkPath(ctx context.Context, p *diagPath, v6 bool) {
 			p.Status = "采样中断"
 		}
 	}()
+	target := hostfile.RelayAddr(p.Host)
 	family := "ip4"
 	if v6 {
 		family = "ip"
@@ -256,8 +282,8 @@ func (c diagConfig) checkPath(ctx context.Context, p *diagPath, v6 bool) {
 			if !ip.IsValid() || ip.Is6() && !v6 {
 				continue
 			}
-			value := ip.String()
-			if value != hostfile.RelayIP && !resolve.Public(ip) {
+			value := p.diagnosticIP(ip)
+			if value == "" {
 				value = excluded
 			}
 			if !slices.Contains(p.System, value) {
@@ -266,9 +292,15 @@ func (c diagConfig) checkPath(ctx context.Context, p *diagPath, v6 bool) {
 		}
 		switch {
 		case len(p.System) == 0:
+		case p.RelayWarning != "":
+			p.Resolution = "非本域接力地址"
+		case p.BackendWarning != "":
+			p.Resolution = "域名与服务不符"
 		case p.Managed != "" && (len(p.System) != 1 || p.System[0] != p.Managed):
 			p.Resolution = "与管理段不符"
-		case len(p.System) == 1 && p.System[0] == hostfile.RelayIP:
+		case p.Managed == "" && slices.Contains(p.System, target.String()):
+			p.Resolution = "系统仍指向未映射的接力地址"
+		case len(p.System) == 1 && p.System[0] == target.String():
 			p.Resolution = "本机接力地址"
 		case p.Managed != "":
 			p.Resolution = "已选公网 IP"
@@ -278,13 +310,13 @@ func (c diagConfig) checkPath(ctx context.Context, p *diagPath, v6 bool) {
 			p.Resolution = "系统解析"
 		}
 	}
-	if p.Managed != hostfile.RelayIP || ctx.Err() != nil {
+	if !target.IsValid() || p.Managed != target.String() || ctx.Err() != nil {
 		return
 	}
 	// A route or hosts change during the command must not turn an old
 	// loopback address into a new probe target.
 	active, e := c.pins()
-	if e != nil || active[p.Host].String() != hostfile.RelayIP {
+	if e != nil || active[p.Host] != target {
 		p.HostsChanged = true
 		return
 	}
@@ -327,7 +359,7 @@ func (r *diagReport) addCounts(text string) {
 		if value != "无" {
 			for _, s := range strings.Split(value, ",") {
 				ip, err := netip.ParseAddr(s)
-				if err != nil || !resolve.Public(ip) {
+				if err != nil || !resolve.PublicForHost(host, ip) {
 					n = -1
 					break
 				}
@@ -344,7 +376,7 @@ func (r *diagReport) addCounts(text string) {
 			}
 			candidates := int(count)
 			row.SnapshotCandidates = &candidates
-			if row.Managed == hostfile.RelayIP {
+			if row.Managed == hostfile.RelayAddr(row.Host).String() {
 				row.SnapshotPeers = &n
 			}
 			break
@@ -393,6 +425,12 @@ func (r diagReport) render(summary bool) string {
 		fmt.Fprintf(&b, "%s  hosts=%s  %s  %s  %s", p.Host, diagDefault(p.Managed, "—"), checked, p.Status, p.Resolution)
 		if len(p.System) > 0 && !(summary && len(p.System) == 1 && p.System[0] == p.Managed) {
 			fmt.Fprintf(&b, " %s", strings.Join(p.System, ","))
+		}
+		if p.RelayWarning != "" {
+			fmt.Fprintf(&b, "  应为 %s · %s", p.ExpectedRelay, p.RelayWarning)
+		}
+		if p.BackendWarning != "" {
+			fmt.Fprintf(&b, "  %s", p.BackendWarning)
 		}
 		if p.SnapshotCandidates != nil {
 			fmt.Fprintf(&b, "  快照候选=%d", *p.SnapshotCandidates)

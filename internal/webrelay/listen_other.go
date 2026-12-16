@@ -7,8 +7,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 )
 
-func listen(context.Context) (net.Listener, error) {
+func listen(context.Context, netip.Addr) (net.Listener, error) {
 	return nil, errors.ErrUnsupported
 }

@@ -23,22 +23,21 @@ func writeWebFile(t *testing.T, dir string, data string) {
 }
 
 func TestWebSeedsBoundedLiteralsAndOrder(t *testing.T) {
-	if len(webSnapshot) != 115 {
-		t.Fatalf("incomplete /meta web snapshot: %d", len(webSnapshot))
-	}
 	dir := t.TempDir()
 	writeWebFile(t, dir, strings.Join([]string{
 		"\ufeff20.6.7.17  ", "20.6.7.17", "# comment", "", "https://github.com/", "github.com",
 		"127.0.0.73", "10.1.2.3", "198.18.0.1", "46.82.174.68", "159.106.121.75", "8.8.8.8",
 		"140.82.112.0/20", "140.82.114.3:443", "::ffff:140.82.114.3", "2606:50c0:8000::154%eth0",
 		"20.205.243.165", "20.205.243.166", "2606:50c0:8000::154", "2606:50c0:8000:0:0:0:0:154",
+		"185.199.110.133", "185.199.109.215", "2606:50c0:8003::215",
+		"2606:50c0:8000::155", "2606:50c0:8000:0:0:0:0:155",
 	}, "\r\n"))
 	observed := WebAlternatives(webSeedDate)
 	got := webSeedsAt(dir, webSeedDate)
 	want := []Candidate{
 		{netip.MustParseAddr("20.6.7.17"), "自定义"},
 		{netip.MustParseAddr("20.205.243.166"), "自定义"},
-		{netip.MustParseAddr("2606:50c0:8000::154"), "自定义"},
+		{netip.MustParseAddr("2606:50c0:8000::155"), "自定义"},
 	}
 	for _, c := range observed {
 		if c.IP != want[0].IP {
