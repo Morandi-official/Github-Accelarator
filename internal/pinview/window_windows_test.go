@@ -22,10 +22,10 @@ func TestNativeWindow(t *testing.T) {
 	states := make(chan State, 1)
 	actions := make(chan string, 16)
 	fixture := State{
-		Title:      "仓库与附件可用 · 7 个常用域名已接力",
+		Title:      "网页和附件可达 · 部分传输偏慢",
 		Detail:     "界面示例 · 以下均为模拟数据。已为 30 个 GitHub 域名按连接优选，头像传输较慢。",
 		Adaptive:   true,
-		Route:      "校园网直连  /  FlClash 未启用",
+		Route:      "直连 · FlClash 未接管",
 		Diagnostic: "模拟诊断\ngithub.com 192.0.2.34",
 		Download:   true,
 		CanKeep:    true,
@@ -34,11 +34,11 @@ func TestNativeWindow(t *testing.T) {
 		CanSwitch:  true,
 		Rows: []Row{
 			{"github.com", "192.0.2.34 +2", "接力中", "356 ms", "820 KiB/s"},
-			{"api.github.com", "192.0.2.114 +1", "已验证", "514 ms", "321 KiB/s"},
-			{"raw.githubusercontent.com", "2001:db8:100::154 +3", "接力中", "218 ms", "674 KiB/s"},
+			{"api.github.com", "192.0.2.114 +1", "接力中", "514 ms", "321 KiB/s"},
+			{"raw.githubusercontent.com", "2001:db8:100::154 +2", "接力中", "218 ms", "674 KiB/s"},
 			{"release-assets.githubusercontent.com", "198.51.100.42 +2", "接力中", "256 ms", "1.2 MiB/s"},
-			{"github.githubassets.com", "203.0.113.26 +2", "已验证", "271 ms", "719 KiB/s"},
-			{"codeload.github.com", "192.0.2.203 +1", "已验证", "619 ms", "525 KiB/s"},
+			{"github.githubassets.com", "203.0.113.26 +2", "接力中", "271 ms", "719 KiB/s"},
+			{"codeload.github.com", "192.0.2.203 +1", "接力中", "619 ms", "525 KiB/s"},
 			{"avatars.githubusercontent.com", "2001:db8:100::133", "传输慢", "308 ms", "25 KiB/s"},
 		},
 	}

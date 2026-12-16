@@ -230,7 +230,12 @@ func TestHTTPSNameAndChain(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"resources":{"core":{"limit":60}}}`)
 	}))
-	s.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	// Keep the trusted loopback stages distinguishable even on Windows
+	// where an entire local handshake can complete in one clock tick.
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		time.Sleep(20 * time.Millisecond)
+		return nil, nil
+	}}
 	s.StartTLS()
 	defer s.Close()
 	for _, test := range []string{"untrusted", "mismatch", "trusted"} {
@@ -247,6 +252,7 @@ func TestHTTPSNameAndChain(t *testing.T) {
 			}
 			defer tr.CloseIdleConnections()
 			tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				time.Sleep(20 * time.Millisecond)
 				return (&net.Dialer{}).DialContext(ctx, "tcp", s.Listener.Addr().String())
 			}
 			tr.TLSClientConfig.RootCAs = x509.NewCertPool()

@@ -59,6 +59,15 @@ func bootstrap(host string, now time.Time) []netip.Addr {
 	return ips
 }
 
+// CampusCandidates already merged the family-filtered backups. Readding
+// the legacy snapshot here could reintroduce IPv6 on an IPv4-only route.
+func (r *Router) probeHints(host string) []netip.Addr {
+	if r.campus {
+		return nil
+	}
+	return bootstrap(host, time.Now())
+}
+
 // Interleave independently sourced answers so a long list from a single
 // resolver cannot crowd out all the others on the recovery pass.
 func candidates(groups ...[]netip.Addr) []netip.Addr {
@@ -295,8 +304,8 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 			}
 			standby = nil
 		}
-	} else if refresh && r.doh && !r.campus {
-		ips = candidates(ips, bootstrap(host, time.Now()))
+	} else if refresh && r.doh {
+		ips = candidates(ips, r.probeHints(host))
 	}
 	m := &measurements{byAddress: map[netip.AddrPort]sample{}, failed: map[string]int{}}
 	first, stop := context.WithTimeout(ctx, 4*time.Second)
@@ -305,7 +314,7 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 	if m.verified {
 		r.finishDiscovery(e)
 		// Desktop downloads collect real throughput as they run. Do not
-		// open a second set of successful probe sockets for every worker.
+		// retest every verified address after discovery.
 		if r.campus {
 			return
 		}
@@ -331,11 +340,7 @@ func (r *Router) measure(host string, e *entry, refresh bool) {
 		}
 		retry, _ := r.retry(lookup, host, true)
 		stop()
-		if r.campus {
-			ips = candidates(retry, ips)
-		} else {
-			ips = candidates(retry, bootstrap(host, time.Now()), ips, standby)
-		}
+		ips = candidates(retry, r.probeHints(host), ips, standby)
 	}
 	if ctx.Err() == nil {
 		r.batch(ctx, host, e, m, ips, 7*time.Second)

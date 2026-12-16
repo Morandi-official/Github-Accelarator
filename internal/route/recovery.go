@@ -63,7 +63,7 @@ func (r *Router) failureSnapshot(host string) map[netip.AddrPort]bool {
 // Use addresses not already supplied by DNS. Do not fill the limited
 // rescue slots with known failures while untried alternatives are available.
 func (r *Router) backups(host string, used []netip.Addr, limit int) []netip.Addr {
-	if !coreHost(host) || !r.doh || r.mode != "direct" || r.campus {
+	if !coreHost(host) || !r.doh || r.mode != "direct" {
 		return nil
 	}
 	bad := r.failureSnapshot(host)
@@ -72,7 +72,7 @@ func (r *Router) backups(host string, used []netip.Addr, limit int) []netip.Addr
 		seen[a.Unmap()] = true
 	}
 	var fresh, stale []netip.Addr
-	for _, a := range candidates(bootstrap(host, time.Now())) {
+	for _, a := range candidates(r.probeHints(host)) {
 		if seen[a] {
 			continue
 		}
@@ -94,7 +94,7 @@ func (c *meteredConn) CanRetryHello() bool {
 		return false
 	}
 	// With no alternative, preserve the client's existing read timeout.
-	if r.doh && len(bootstrap(c.host, time.Now())) > 1 {
+	if r.doh && len(r.probeHints(c.host)) > 1 {
 		return true
 	}
 	r.mu.Lock()
