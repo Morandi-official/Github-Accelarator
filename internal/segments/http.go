@@ -13,6 +13,12 @@ import (
 )
 
 var (
+	// Only these fixed messages may cross the signed URL boundary. The
+	// original transport error and its url.Error wrapper stay private.
+	ErrTicket       = errors.New("未能从 GitHub API 获取有效的 Release 附件下载链接，请检查附件或稍后重试")
+	ErrAssetTimeout = errors.New("已获取下载链接，但 Release 附件服务器 TCP 连接超时。可等待网络恢复、启用 FlClash，或另行下载源码")
+	ErrAsset        = errors.New("已获取下载链接，但 Release 附件服务器连接失败。可稍后重试、检查代理设置，或另行下载源码")
+
 	errRequest = errors.New("无法连接 GitHub 下载服务，请重试")
 	errChanged = errors.New("附件标识或大小已变化，已停止拼接，请重新下载")
 	errRange   = errors.New("下载服务器返回的分段范围不正确")
@@ -131,6 +137,11 @@ func (t *transfer) request(ctx context.Context, target string, s span, tag strin
 		cancel()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		for _, known := range []error{ErrTicket, ErrAssetTimeout, ErrAsset} {
+			if errors.Is(err, known) {
+				return nil, known
+			}
 		}
 		return nil, errRequest
 	}

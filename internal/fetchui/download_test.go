@@ -81,3 +81,25 @@ func TestSourceScopeBeforeIO(t *testing.T) {
 		}
 	}
 }
+
+func TestFileScopeBeforeIO(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, link := range []string{
+		"https://github.com/acme/demo/blob/main/README.md",
+		"https://raw.githubusercontent.com/acme/demo/main/README.md",
+	} {
+		if err := downloadFile(ctx, link, "", nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("file cancellation %q: %v", link, err)
+		}
+	}
+	for _, link := range []string{
+		"https://example.com/acme/demo/blob/main/README.md",
+		"https://github.com/acme/demo/releases/download/v1/demo.zip",
+		"https://raw.githubusercontent.com/acme/demo/main/README.md?token=secret",
+	} {
+		if err := downloadFile(ctx, link, "", nil); err == nil || errors.Is(err, context.Canceled) {
+			t.Fatalf("invalid file link accepted: %q", link)
+		}
+	}
+}

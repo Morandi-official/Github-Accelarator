@@ -14,7 +14,7 @@ import (
 )
 
 func (cfg campusConfig) inactive(s winproxy.State, paused bool, l *timeline) pinview.State {
-	v := pinview.State{Adaptive: true, Paused: paused, Download: cfg.download != nil, Detail: s.Detail}
+	v := pinview.State{Adaptive: true, Gentle: !cfg.fast, Paused: paused, Download: cfg.download != nil, Detail: s.Detail}
 	v.Title = "已暂停系统优选"
 	switch s.Mode {
 	case "flclash":
@@ -40,7 +40,7 @@ func (cfg campusConfig) inactive(s winproxy.State, paused bool, l *timeline) pin
 	for _, h := range hostfile.Hosts() {
 		v.Rows = append(v.Rows, dataRow(h, "已暂停", choice{}))
 	}
-	v.Diagnostic = strings.Join(append([]string{v.Route, v.Detail, cfg.policy}, l.lines...), "\r\n")
+	v.Diagnostic = strings.Join(append([]string{v.Route, v.Detail, cfg.policy}, l.recent()...), "\r\n")
 	return v
 }
 func rateText(bps int64) string {
@@ -109,6 +109,8 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 			r.Status = "波动"
 		}
 		return r, p.misses == 0
+	case p.bodyBusy && p.prefix:
+		r.Status, r.Speed = "正文已开始", "已读 64 KiB"
 	case p.bodyBusy:
 		r.Status, r.Speed = "仅握手", "测速中"
 	case p.body.Status != "":
@@ -123,8 +125,24 @@ func (c *cycle) row(host string, now time.Time) (pinview.Row, bool) {
 	return r, false
 }
 
+func (l *timeline) recent() []string { return l.lines[max(0, len(l.lines)-100):] }
+
+func (c *cycle) missing(now time.Time) string {
+	var failed []string
+	for _, h := range []string{raw, avatarHost, assetsHost, release} {
+		g := c.groups[h]
+		if slices.Contains(c.skipped, h) {
+			continue
+		}
+		if !c.applied[h].IsValid() && (g.lastFailure(now) != "" || g.emptyDNS && len(g.peers) == 0) {
+			failed = append(failed, serviceLabel[h])
+		}
+	}
+	return strings.Join(failed, "、")
+}
+
 func (c *cycle) view(now time.Time) pinview.State {
-	v := pinview.State{Adaptive: true, Relay: c.relay != nil, Route: "直连 · FlClash 未接管", Download: c.cfg.download != nil}
+	v := pinview.State{Adaptive: true, Gentle: !c.cfg.fast, Relay: c.relay != nil, Route: "直连 · FlClash 未接管", Download: c.cfg.download != nil}
 	v.CanSwitch = v.Relay || len(c.groups[web].ranked(now)) > 1 && c.applied[web].IsValid()
 	v.CanRetry = !v.Relay && !c.applied[web].IsValid()
 	v.CanEdge = c.cfg.edge != nil && !c.edgeBusy && c.applied[web].IsValid()
@@ -140,12 +158,11 @@ func (c *cycle) view(now time.Time) pinview.State {
 			slow = true
 		}
 	}
-	edge := c.edgeStatus
-	if c.edgeBusy {
-		edge = "Edge 检测中"
-	} else if edge == "" {
-		edge = "Edge 未实测"
+	edge := edgeText(c)
+	if edge == "Edge 通过" {
+		edge = "Edge 通过（不载图）"
 	}
+	missing := c.missing(now)
 	v.Busy = c.edgeBusy || now.Sub(c.started) < 3*time.Second && len(c.applied) == 0
 	mode := "公网 IP"
 	if v.Relay {
@@ -153,7 +170,7 @@ func (c *cycle) view(now time.Time) pinview.State {
 	} else if c.unavailable {
 		mode = "本机 443 不可用，已转公网 IP"
 	}
-	v.Detail = fmt.Sprintf("%s · %s · 已映射 %d 个域名", edge, mode, len(c.applied))
+	v.Detail = edge + " · " + mode
 	if v.Relay {
 		v.Detail += " · 用 SSH 请退回直连"
 	}
@@ -167,6 +184,12 @@ func (c *cycle) view(now time.Time) pinview.State {
 		if !c.top(web, now).IsValid() && now.Sub(c.started) > 20*time.Second {
 			v.Detail = edge + " · 主站暂无可用地址，正在重试。急用时可开启 FlClash。"
 		}
+	case missing != "":
+		v.Title = "仓库正文可达 · 部分资源不可用"
+		if edge == "Edge 超时" {
+			edge = "Edge 页面超时"
+		}
+		v.Detail = missing + " 未映射 · " + edge + " · " + mode
 	case !ok[release]:
 		v.Title = "仓库正文可达 · Release 下载待验证"
 	case !ok[raw] || !ok[avatarHost] || !ok[assetsHost]:
@@ -193,6 +216,15 @@ func (c *cycle) view(now time.Time) pinview.State {
 			v.Detail = "可点「仓库与下载」用 API 读取公开内容。登录和 HTTPS Git 仍需主站可用。"
 		}
 	}
+	if !ok[web] && c.applied[web].IsValid() {
+		for _, p := range g.peers {
+			if p.bodyBusy && p.prefix && p.healthy(now) {
+				v.Title = "主站已收到 64 KiB · 正在验证正文"
+				v.Busy, v.Problem = true, false
+				break
+			}
+		}
+	}
 	if now.Before(c.repairUntil) {
 		v.Title, v.Problem = "已处理 hosts 映射与接力路由不一致", true
 		v.Detail = c.repairHost + " · " + c.domainState(c.repairHost, now)
@@ -206,10 +238,19 @@ func (c *cycle) view(now time.Time) pinview.State {
 	v.Diagnostic = c.report(v, now)
 	return v
 }
+func edgeText(c *cycle) string {
+	if c.edgeBusy {
+		return "Edge 检测中"
+	}
+	if c.edgeStatus == "" {
+		return "Edge 未实测"
+	}
+	return c.edgeStatus
+}
 func (c *cycle) report(v pinview.State, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Github-Accelarator · %s\r\n%s\r\n%s\r\n%s\r\nIPv6=%t · 临时 Edge 不代表日常窗口\r\n", v.Route, v.Title, v.Detail, c.cfg.policy, c.v6)
-	fmt.Fprint(&b, c.webStats.summary(), "\r\n")
+	fmt.Fprint(&b, c.cfg.modeName(), " · ", c.webStats.summary(), "\r\n临时 Edge（不加载图片） · ", edgeText(c), "\r\n")
 	if c.log.recorder == nil {
 		b.WriteString("本地诊断文件未启用，仅保留本次内存记录。\r\n")
 	}
@@ -225,7 +266,7 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 		if g.lastWinner.IsValid() {
 			fmt.Fprintf(&b, "  最近接力=%s", g.lastWinner)
 		}
-		fmt.Fprintf(&b, "  %s\r\n", c.domainState(h, now))
+		fmt.Fprintf(&b, "  %s  下次=%s\r\n", c.domainState(h, now), c.nextCheck(h, now))
 		for _, p := range g.peers {
 			state := "未通过"
 			if p.ok+p.bad == 0 {
@@ -255,7 +296,7 @@ func (c *cycle) report(v pinview.State, now time.Time) string {
 			}
 		}
 	}
-	b.WriteString("最近事件（耗时单位为毫秒）\r\n")
-	b.WriteString(strings.Join(c.log.lines, "\r\n"))
+	b.WriteString("最近事件（最多 100 条，耗时单位为毫秒）\r\n")
+	b.WriteString(strings.Join(c.log.recent(), "\r\n"))
 	return b.String()
 }

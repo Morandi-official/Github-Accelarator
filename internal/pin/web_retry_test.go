@@ -52,9 +52,9 @@ func failingWeb(t *testing.T) *campusFixture {
 		select {
 		case <-ctx.Done():
 			return pinprobe.Sample{Status: "已取消"}
-		case <-time.After(8 * time.Second):
+		case <-time.After(4 * time.Second):
 		}
-		return pinprobe.Sample{Status: "连接超时", TCP: 8 * time.Second, Elapsed: 8 * time.Second}
+		return pinprobe.Sample{Status: "连接超时", TCP: 4 * time.Second, Elapsed: 4 * time.Second}
 	}
 	return f
 }
@@ -126,7 +126,7 @@ func TestWebOutageIsNotSuccessfulRelay(t *testing.T) {
 		if !strings.Contains(f.panel.Detail, "仓库与下载") || !f.panel.Problem || f.panel.CanEdge || f.pins()[web].IsValid() || len(f.current.Load().pick(web)) > 0 {
 			t.Fatal(f.panel.Title, f.panel.Detail)
 		}
-		f.until(func() bool { return strings.Contains(f.panel.Diagnostic, "TCP=8000") })
+		f.until(func() bool { return strings.Contains(f.panel.Diagnostic, "TCP=4000") })
 		f.mode.Store(winproxy.State{Mode: "tun"})
 		f.until(func() bool { return f.current.Load() == nil })
 		if len(f.pins()) != 0 {

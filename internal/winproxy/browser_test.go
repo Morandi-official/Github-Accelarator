@@ -167,3 +167,110 @@ func TestBrowserInconclusive(t *testing.T) {
 		t.Fatal("flow limit not enforced")
 	}
 }
+
+func TestWebDemandOwnerScope(t *testing.T) {
+	for _, addr := range []string{"20.247.166.64", "2606:50c0:8000::154"} {
+		ip := netip.MustParseAddr(addr)
+		targets := []netip.Addr{ip.Next(), ip, ip}
+		for _, tc := range []struct {
+			name string
+			want bool
+		}{
+			{"msedge.exe", true}, {"CHROME.EXE", true}, {"Firefox.exe", true},
+			{"git-remote-https.exe", true}, {"GIT.EXE", true},
+			{"", false}, {"ga.exe", false}, {"FlClash.exe", false}, {"curl.exe", false},
+			{"msedgewebview2.exe", false}, {"git-remote-http.exe", false}, {"other-git.exe", false},
+			{"git-remote-https.exe ", false}, {"git-remote-httpſ.exe", false},
+		} {
+			reads, lookups := 0, 0
+			read := func(ipv6 bool) []byte {
+				reads++
+				if ipv6 != ip.Is6() {
+					t.Fatal("wrong address family")
+				}
+				return browserTable(browserRow(ip, 3, 12, 54020, 443))
+			}
+			owner := func(pid uint32) string {
+				if pid != 12 {
+					t.Fatal("unrelated owner inspected")
+				}
+				lookups++
+				return tc.name
+			}
+			if got := webDemand(targets, read, owner); got != tc.want || reads != 1 || lookups != 1 {
+				t.Fatalf("%s owner %q demand=%v reads=%d lookups=%d", ip, tc.name, got, reads, lookups)
+			}
+			if gitName(tc.name) && browserRows(ip, read(ip.Is6()), owner) != (BrowserState{}) {
+				t.Fatal("Git must not participate in BrowserTCP")
+			}
+		}
+	}
+}
+
+func TestWebDemandSingleSnapshot(t *testing.T) {
+	v4 := netip.MustParseAddr("20.247.166.64")
+	v6 := netip.MustParseAddr("2606:50c0:8000::154")
+	garbage := []netip.Addr{{}, netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("127.0.0.73"),
+		netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("fe80::1%2"), netip.MustParseAddr("46.82.174.68")}
+	if webDemand(garbage, nil, nil) || WebDemand(garbage) {
+		t.Fatal("invalid targets should not read a table")
+	}
+	targets := append(garbage, netip.MustParseAddr("::ffff:20.247.166.64"), v6, v6.Next(), v6)
+	if runtime.GOOS != "windows" && WebDemand(targets) {
+		t.Fatal("unsupported platform reported demand")
+	}
+	tables := map[bool][]byte{}
+	for _, ip := range []netip.Addr{v4, v6} {
+		rows := [][]byte{
+			browserRow(ip, 5, 1, 50001, 443), // established
+			browserRow(ip, 3, 2, 50002, 80),
+			browserRow(ip, 3, 3, 0, 443),
+			browserRow(ip, 3, 0, 50003, 443),
+			browserRow(ip.Prev(), 3, 4, 50004, 443),
+			browserRow(ip, 3, 5, 50005, 443),
+			browserRow(ip, 3, 5, 50006, 443),
+		}
+		if ip.Is4() {
+			rows = append(rows, browserRow(garbage[2], 3, 6, 50007, 443))
+		} else {
+			rows = append(rows, browserRow(ip.Next(), 3, 7, 50008, 443))
+		}
+		tables[ip.Is6()] = browserTable(rows...)
+	}
+	reads := map[bool]int{}
+	lookups := map[uint32]int{}
+	read := func(ipv6 bool) []byte {
+		reads[ipv6]++
+		return tables[ipv6]
+	}
+	owner := func(pid uint32) string {
+		lookups[pid]++
+		switch pid {
+		case 5:
+			return "ga.exe"
+		case 7:
+			return "git-remote-https.exe"
+		default:
+			t.Fatal("non-candidate, established or invalid row triggered lookup")
+			return ""
+		}
+	}
+	if !webDemand(targets, read, owner) || reads[true] != 1 || reads[false] != 1 || lookups[5] != 1 || lookups[7] != 1 {
+		t.Fatalf("unexpected table or owner lookups: %v %v", reads, lookups)
+	}
+	for _, b := range tables {
+		if !bytes.Equal(b, make([]byte, len(b))) {
+			t.Fatal("TCP snapshot retained after use")
+		}
+	}
+}
+
+func TestWebDemandInvalidSnapshot(t *testing.T) {
+	ip := netip.MustParseAddr("20.247.166.64")
+	row := browserRow(ip, 3, 21, 50001, 443)
+	for _, bad := range [][]byte{nil, browserTable(row)[:len(row)], {255, 255, 255, 255}, browserTable(browserRow(ip, 5, 21, 50001, 443))} {
+		if webDemand([]netip.Addr{ip}, func(bool) []byte { return bad }, nil) {
+			t.Fatal("invalid or established table reported demand")
+		}
+	}
+}

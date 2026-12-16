@@ -42,7 +42,7 @@ func obtain(ctx context.Context, host string, ip netip.Addr) (Asset, error) {
 	open, limit := transport, maxTime
 	if host == web {
 		// Avoid cutting a retried connection off just after its TCP handshake.
-		open, limit = adaptiveTransport, webTCPWait+webTLSWait+webHeadWait
+		open, limit = adaptiveTransport, webTCPWait+webTLSWait+headerWait
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

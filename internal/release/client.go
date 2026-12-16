@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
+	"github.com/Morandi-official/Github-Accelarator/internal/segments"
 )
 
 const (
@@ -113,9 +114,20 @@ func (t restricted) RoundTrip(req *http.Request) (*http.Response, error) {
 	clean.Header.Set("Accept-Encoding", "identity")
 	clean.Header.Set("User-Agent", "Github-Accelarator")
 	if strings.EqualFold(clean.URL.Host, GitHub) {
-		return t.download(clean)
+		resp, err := t.download(clean)
+		if errors.Is(err, errAPI) {
+			return nil, segments.ErrTicket
+		}
+		return resp, err
 	}
-	return t.RoundTripper.RoundTrip(clean)
+	resp, err := t.RoundTripper.RoundTrip(clean)
+	if err == nil || clean.Context().Err() != nil {
+		return resp, err
+	}
+	if errors.Is(err, route.ErrReleaseTCPTimeout) {
+		return nil, segments.ErrAssetTimeout
+	}
+	return nil, segments.ErrAsset
 }
 
 func Client(router *route.Manager) *http.Client {

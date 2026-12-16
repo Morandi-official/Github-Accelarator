@@ -184,6 +184,18 @@ collect:
 	if parent.Err() != nil {
 		return nil
 	}
+	// Gist has repeatedly returned unrelated public IPs via campus DNS.
+	// Keep the OS fallback only for families without a usable DoH reply.
+	if host == "gist.github.com" {
+		for base := 0; base < len(batches); base += familySize {
+			for _, encrypted := range batches[base+1 : base+familySize] {
+				if len(encrypted.IPs) != 0 {
+					batches[base] = CampusBatch{}
+					break
+				}
+			}
+		}
+	}
 	var out []CampusBatch
 	for _, batch := range append(batches[:], CampusBatch{"内置", auxiliary(host, now)}) {
 		if !ipv6 {

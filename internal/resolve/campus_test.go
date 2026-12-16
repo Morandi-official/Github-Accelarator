@@ -115,8 +115,40 @@ func TestCampusExtensionRetriesEmptyEncryptedAnswer(t *testing.T) {
 		return dnsPayload(strings.ReplaceAll(aReply, "GitHub.com", "gist.github.com")), nil
 	})}
 	got := campus(context.Background(), "gist.github.com", false, os, client, campusDate, time.Second)
-	if len(got) != 2 || got[0].Source != "系统 DNS" || attempts.Load() != 2 {
-		t.Fatalf("expected OS + secondary DoH, got %v", got)
+	if len(got) != 1 || got[0].Source == "系统 DNS" || attempts.Load() != 2 {
+		t.Fatalf("expected only secondary DoH for Gist, got %v", got)
+	}
+}
+
+func TestCampusGistFallbackAndRejectedAnswers(t *testing.T) {
+	const host = "gist.github.com"
+	os4 := netip.MustParseAddr("20.205.243.166")
+	v6 := netip.MustParseAddr("2606:50c0:8000::154")
+	os := func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+		if family == "ip6" {
+			return []netip.Addr{v6}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("46.82.174.68"), os4}, nil
+	}
+	for _, blocked := range []bool{false, true} {
+		client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Query().Get("type") == "AAAA" {
+				return dnsPayload("{}"), nil
+			}
+			reply := strings.ReplaceAll(aReply, "GitHub.com", host)
+			if blocked {
+				reply = strings.Replace(reply, "140.82.113.4", "159.106.121.75", 1)
+			}
+			return dnsPayload(reply), nil
+		})}
+		got := campus(context.Background(), host, true, os, client, campusDate, time.Second)
+		want := netip.MustParseAddr("140.82.113.4")
+		if blocked {
+			want = os4
+		}
+		if len(got) != 2 || !slices.Equal(got[0].IPs, []netip.Addr{want}) || !slices.Equal(got[1].IPs, []netip.Addr{v6}) {
+			t.Fatalf("blocked=%t, unexpected answers: %v", blocked, got)
+		}
 	}
 }
 

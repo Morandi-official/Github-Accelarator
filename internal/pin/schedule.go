@@ -64,8 +64,14 @@ func (c *cycle) receive(e event, now time.Time) {
 	case "DNS":
 		c.dnsJobs--
 		g.looking = false
+		var added []route.Candidate
+		for _, d := range e.dns {
+			if g.peers[d.IP.Unmap()] == nil {
+				added = append(added, d)
+			}
+		}
 		g.seed(e.dns, c.v6, now)
-		if g.host == web {
+		if g.host == web && (!c.webStats.expanded || now.Sub(c.started) > 5*time.Second) {
 			c.expandWeb(g, now)
 		}
 		c.official(g)
@@ -74,7 +80,9 @@ func (c *cycle) receive(e event, now time.Time) {
 			g.nextDNS = now.Add(3 * time.Minute)
 		}
 		if len(e.dns) == 0 {
-			c.log.log(now, "%s 没有新增 DNS 候选", e.host)
+			if !g.emptyDNS && e.host != "objects.github.com" {
+				c.log.log(now, "%s 没有新增 DNS 候选", e.host)
+			}
 			if g.main {
 				g.nextDNS = now.Add(20 * time.Second)
 			}
@@ -83,11 +91,12 @@ func (c *cycle) receive(e event, now time.Time) {
 			switch g.host {
 			case web:
 				g.nextDNS = now.Add(12 * time.Second)
-			case "www.github.com", "objects.github.com", "gist.github.com":
+			case "www.github.com", "gist.github.com":
 				g.nextDNS = now.Add(time.Minute)
 			}
 		}
-		for _, d := range e.dns {
+		g.emptyDNS = len(e.dns) == 0
+		for _, d := range added {
 			c.log.log(now, "来源 %s %s %s", e.host, d.IP, d.Source)
 		}
 	case "meta":
@@ -121,6 +130,13 @@ func (c *cycle) receive(e event, now time.Time) {
 			c.nextEdge = now.Add(15 * time.Minute)
 		}
 		c.log.log(now, "临时浏览器 %s", c.edgeStatus)
+	case "首段":
+		if g != nil && g.host == web {
+			if p := g.peers[e.ip]; p != nil && p.bodyBusy && e.s.Bytes >= 64<<10 {
+				p.prefix = true
+				c.log.log(now, "主站 %s 已收到 64 KiB，标题和页面结构匹配，继续验证完整正文", e.ip)
+			}
+		}
 	case "TLS", "正文", "接力":
 		if g == nil {
 			return
@@ -171,7 +187,7 @@ func (c *cycle) receive(e event, now time.Time) {
 				g.lastWinner = p.ip
 			}
 		}
-		p.sample(now, e.kind, e.s)
+		p.record(now, e.kind, e.s, c.cfg.fast)
 		if e.s.Status == "" && e.kind != "接力" {
 			g.lastHandshake = now
 			if e.kind == "正文" {
@@ -224,7 +240,7 @@ func (c *cycle) receive(e event, now time.Time) {
 					g.nextDNS = minTime(g.nextDNS, now.Add(12*time.Second))
 				case g.main:
 					g.nextDNS = minTime(g.nextDNS, now.Add(15*time.Second))
-				case g.host == "www.github.com" || g.host == "objects.github.com" || g.host == "gist.github.com":
+				case g.host == "www.github.com" || g.host == "gist.github.com":
 					g.nextDNS = minTime(g.nextDNS, now.Add(time.Minute))
 				}
 			}
@@ -262,7 +278,8 @@ func (c *cycle) startTLS(g *group, p *peer, now time.Time) {
 // A heartbeat can displace an old best address, but does not by itself
 // report a working web page. Revalidate backups at a lower frequency.
 func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
-	if c.tlsJobs >= 12 {
+	all, webMax, longMax := c.limits(now)
+	if c.tlsJobs >= all {
 		return
 	}
 	longActive := 0
@@ -273,37 +290,47 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			}
 		}
 	}
+	pulse := 15 * time.Second
+	if c.cfg.fast {
+		pulse = 8 * time.Second
+	}
 	if g.main && len(ready) > 0 && !now.Before(g.nextPulse) {
 		p := ready[0]
-		if !p.tlsBusy && !p.bodyBusy && now.Sub(p.lastTLS) >= 8*time.Second && (!p.longWeb || longActive < 2) {
+		if !p.tlsBusy && !p.bodyBusy && now.Sub(p.lastTLS) >= pulse && (!p.longWeb || longActive < longMax) {
 			c.startTLS(g, p, now)
 			if p.longWeb {
 				longActive++
 			}
-			g.nextPulse = now.Add(8 * time.Second)
+			g.nextPulse = now.Add(pulse)
 		}
 	}
 	var order []*peer
+	// Once real page transfers work, give unused backups a rest.
+	// Reconsider them immediately if either of the top two degrades.
+	stable := g.host == web && !c.cfg.fast && len(ready) >= 2 && ready[0].content(now) && ready[1].content(now) && ready[0].misses+ready[1].misses == 0 && !ready[0].body.Slow && !ready[1].body.Slow
+
 	active := 0
 	for _, p := range g.peers {
 		if p.tlsBusy {
 			active++
 		}
 		if !p.tlsBusy && !p.bodyBusy && !now.Before(p.blocked) && !now.Before(p.nextTLS) {
+			if stable && !slices.Contains(ready[:min(3, len(ready))], p) && now.Sub(p.lastAttempt) < 3*time.Minute {
+				continue
+			}
 			order = append(order, p)
 		}
 	}
 	// A brief campus-wide interruption can put every candidate in
 	// cooldown at once. Recheck only one peer at a time, at most once
 	// every 8 seconds. Keep hard trust failures and stalled bodies out.
-	if g.main && len(ready) == 0 && g.rescue == nil && !now.Before(g.nextRescue) && (g.host == web && active < 3 || active == 0 && len(order) == 0) {
+	if g.main && len(ready) == 0 && g.rescue == nil && !now.Before(g.nextRescue) && (g.host == web && active < webMax || active == 0 && len(order) == 0) {
 		var retry *peer
 		for _, p := range g.peers {
 			if (active > 0 || len(order) > 0) && !p.approved(now) {
 				continue
 			}
-			if p.tlsBusy || p.longWeb && longActive >= 2 || p.bodyBusy || !p.blocked.After(now) || now.Before(p.blocked.Add(8*time.Second-cooldown)) ||
-				p.pulse.Status == "证书失败" || p.body.Status == "证书失败" || p.body.Status == "内容不符" || p.body.Status == "正文停滞" || p.body.Status == pinprobe.NoWebHeaders {
+			if p.tlsBusy || p.longWeb && longActive >= longMax || p.bodyBusy || !p.blocked.After(now) || !p.transient || now.Sub(p.blockedAt) < 8*time.Second {
 				continue
 			}
 			if retry == nil || p.blocked.Before(retry.blocked) {
@@ -320,6 +347,9 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	slices.SortFunc(order, func(a, b *peer) int {
 		priority := func(p *peer) int {
 			if p.healthy(now) || !p.blocked.IsZero() && p.approved(now) {
+				return 0
+			}
+			if p.source == "自定义" {
 				return 0
 			}
 			if p.partial {
@@ -348,6 +378,9 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		if g.host == web && !a.lastAttempt.Equal(b.lastAttempt) {
 			return a.lastAttempt.Compare(b.lastAttempt)
 		}
+		if a.seedOrder != b.seedOrder {
+			return a.seedOrder - b.seedOrder
+		}
 		if a.bad != b.bad {
 			return a.bad - b.bad
 		}
@@ -358,14 +391,14 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		target, parallel = 4, 2
 	}
 	if g.host == web {
-		target, parallel = 5, 3
+		target, parallel = 5, min(webMax, 3)
 		if len(ready) == 0 && c.cfg.recheck != nil {
 			c.retryWeb(g, order, active, longActive, now)
 			return
 		}
 	}
 	for _, p := range order {
-		if c.tlsJobs >= 12 || active >= parallel {
+		if c.tlsJobs >= all || active >= parallel {
 			return
 		}
 		explore := !p.approved(now) && len(ready)+active >= target
@@ -373,13 +406,16 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			continue
 		}
 		if p.longWeb {
-			if longActive >= 2 {
+			if longActive >= longMax {
 				continue
 			}
 			longActive++
 		}
 		if explore {
 			g.nextExplore = now.Add(12 * time.Second)
+			if !c.cfg.fast {
+				g.nextExplore = now.Add(30 * time.Second)
+			}
 		}
 		c.startTLS(g, p, now)
 		active++
@@ -436,13 +472,24 @@ func (c *cycle) sampleBody(g *group, ready []*peer, now time.Time) {
 		c.bodyJobs++
 		ip, asset, css := p.ip, c.asset, c.css
 		go func() {
-			c.send(event{kind: "正文", host: host, ip: ip, s: c.cfg.measure(c.ctx, host, ip, asset, css)})
+			var result pinprobe.Sample
+			if host == web && c.cfg.progress != nil {
+				result = c.cfg.progress(c.ctx, host, ip, asset, css, func(s pinprobe.Sample) { c.send(event{kind: "首段", host: host, ip: ip, s: s}) })
+			} else {
+				result = c.cfg.measure(c.ctx, host, ip, asset, css)
+			}
+			c.send(event{kind: "正文", host: host, ip: ip, s: result})
 		}()
 		return
 	}
 }
 
 func (c *cycle) schedule(now time.Time) {
+	// Start the first web TLS checks without waiting on slow DNS answers.
+	if !c.webStats.expanded && c.cfg.alternatives != nil {
+		c.expandWeb(c.groups[web], now)
+	}
+	c.pollDemand(now)
 	for _, h := range c.names {
 		g := c.groups[h]
 		if !g.looking && !now.Before(g.nextDNS) && (c.dnsJobs < 3 || g.main && c.dnsJobs < 7) {

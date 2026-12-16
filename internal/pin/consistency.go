@@ -37,8 +37,8 @@ func (c *cycle) routeMiss(g *group, now time.Time) {
 	}
 	// Never remove a certificate or content quarantine on client demand.
 	// A cached client may prompt an earlier refresh, but cannot flood DNS.
-	if g.host == web && len(g.ranked(now)) == 0 && g.nextDNS.After(now.Add(12*time.Second)) {
-		g.nextDNS = now.Add(12 * time.Second)
+	if g.host == web {
+		c.requestWeb(now)
 	}
 }
 
@@ -69,17 +69,67 @@ func (c *cycle) domainState(h string, now time.Time) string {
 		}
 		return "未映射 · 无可用 DNS 地址"
 	}
-	if g.status != "" {
-		return "未映射 · " + g.status
+	if reason := g.lastFailure(now); reason != "" {
+		return "未映射 · " + reason
 	}
 	return "未映射 · 正在验证"
 }
 
+var serviceLabel = map[string]string{web: "主站", api: "API", raw: "Raw", release: "Release", avatarHost: "头像", assetsHost: "页面资源", codeHost: "源码"}
+
+// Earliest eligible probe. The global worker budget and new traffic
+// can move the actual start time, so this is an estimate.
+func (c *cycle) nextCheck(h string, now time.Time) string {
+	if slices.Contains(c.skipped, h) {
+		return "手动记录"
+	}
+	g := c.groups[h]
+	if g.looking {
+		return "查询中"
+	}
+	next := g.nextDNS
+	for _, p := range g.peers {
+		if p.tlsBusy || p.bodyBusy {
+			return "检测中"
+		}
+		t := p.nextTLS
+		if p.blocked.After(t) {
+			t = p.blocked
+		}
+		if p.transient && p.blocked.After(now) && g.main && len(g.ranked(now)) == 0 {
+			rescue := p.blockedAt.Add(8 * time.Second)
+			if g.nextRescue.After(rescue) {
+				rescue = g.nextRescue
+			}
+			t = minTime(t, rescue)
+		}
+		next = minTime(next, t)
+	}
+	if ready := g.ranked(now); g.main && len(ready) > 0 {
+		pulse := 15 * time.Second
+		if c.cfg.fast {
+			pulse = 8 * time.Second
+		}
+		t := ready[0].lastTLS.Add(pulse)
+		if g.nextPulse.After(t) {
+			t = g.nextPulse
+		}
+		next = minTime(next, t)
+	}
+	if !next.After(now) {
+		return "排队中"
+	}
+	return "约 " + lastTime(next)
+}
 func (c *cycle) domains(now time.Time) string {
 	var b strings.Builder
 	for _, h := range c.names {
 		g := c.groups[h]
-		fmt.Fprintf(&b, "%s    %s    候选 %d    最近 TLS %s\r\n", h, c.domainState(h, now), len(g.peers), lastTime(g.lastHandshake))
+		label := h
+		if g.main {
+			label = serviceLabel[h] + " · " + h
+		}
+		fmt.Fprintf(&b, "%s    %s    候选 %d    下次 %s    最近 TLS %s\r\n", label, c.domainState(h, now), len(g.peers), c.nextCheck(h, now), lastTime(g.lastHandshake))
 	}
 	return b.String()
 }

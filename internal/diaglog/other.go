@@ -3,5 +3,5 @@
 
 package diaglog
 
-func Directory() string              { return "" }
-func openFiles(bool) (*files, error) { return nil, errUnavailable }
+func Directory() string                  { return "" }
+func openFiles(openMode) (*files, error) { return nil, errUnavailable }

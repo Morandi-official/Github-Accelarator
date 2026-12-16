@@ -192,7 +192,7 @@ func TestAdaptiveStalledBody(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		var s Sample
 		body := io.MultiReader(strings.NewReader(partial), stalledReader{ctx})
-		_, status := s.consume(ctx, cancel, body, time.Now(), 30*time.Millisecond)
+		_, status := s.consume(ctx, cancel, body, time.Now(), 30*time.Millisecond, nil)
 		cancel()
 		if status != "正文停滞" || s.Bytes != len(partial) {
 			t.Fatalf("got %q after %d bytes", status, s.Bytes)
@@ -242,5 +242,48 @@ func TestAdaptivePartialAndTransient(t *testing.T) {
 	if sampleBody(avatars, "", "image/png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")) ||
 		sampleBody(code, "", "application/zip", []byte("PK\x03\x04Github-Accelarator-0.3.1/")) {
 		t.Fatal("partial file accepted")
+	}
+}
+
+func TestRepositoryFirst64Progress(t *testing.T) {
+	const html = "text/html; charset=utf-8"
+	middle := strings.Repeat("x", 120<<10)
+	complete := prefix + middle + "</body></html>"
+	for _, tc := range []struct {
+		name, host, kind, body string
+		status                 int
+		progress, valid        bool
+	}{
+		{"complete", web, html, complete, 200, true, true},
+		{"truncated", web, html, prefix + middle, 200, true, false},
+		{"short", web, html, prefix + "</body></html>", 200, false, true},
+		{"wrong title", web, html, strings.Replace(complete, repo, "login", 1), 200, false, false},
+		{"title only", web, html, "<title>" + repo + "</title>" + middle, 200, false, false},
+		{"not HTML", web, "text/plain", complete, 200, false, false},
+		{"server error", web, html, complete, 503, false, false},
+		{"other host", api, html, complete, 200, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := strings.NewReader(tc.body)
+			tr := responseFunc(func(*http.Request) (*http.Response, error) {
+				resp := reply(tc.status, tc.kind, "")
+				resp.ContentLength = int64(len(tc.body))
+				resp.Body = io.NopCloser(r)
+				return resp, nil
+			})
+			count := 0
+			s := measureProgress(context.Background(), tr, tc.host, Asset{}, "", func(p Sample) {
+				count++
+				if p.Bytes != 64<<10 || len(tc.body)-r.Len() != p.Bytes || p.CSS != "" || p.TTFB > p.First64 || p.First64 > p.Elapsed {
+					t.Fatal("partial sample was late, leaked details, or had inconsistent timings", p)
+				}
+			})
+			if (s.Status == "") != tc.valid || (count == 1) != tc.progress || count > 1 {
+				t.Fatal(count, s)
+			}
+			if tc.progress && (s.Bytes != len(tc.body) || (s.CSS == cssPath) != tc.valid) {
+				t.Fatal("final check was skipped or accepted a partial page", s)
+			}
+		})
 	}
 }

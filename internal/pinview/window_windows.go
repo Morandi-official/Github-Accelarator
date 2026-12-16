@@ -44,6 +44,7 @@ const (
 	buttonDownload
 	buttonDomains
 	buttonProxy
+	buttonMode
 	buttonCount
 )
 
@@ -207,7 +208,7 @@ func (v *window) run(driver func(*window) error) error {
 		}
 	}()
 	v.createFonts()
-	for _, i := range append([]int{buttonDomains, buttonProxy}, buttonOrder[:]...) {
+	for _, i := range append([]int{buttonMode, buttonDomains, buttonProxy}, buttonOrder[:]...) {
 		label := v.labels()[i]
 		const style = 0x40000000 | 0x10000000 | 0x00010000 | 0x0000000b // child, visible, tab stop, owner-drawn button
 		control, _, err := create.Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide(label))),
@@ -293,6 +294,15 @@ func (v *window) siteButton() (label, action string, enabled bool) {
 	}
 }
 
+// The button shows the mode acknowledged by the controller. Sending the
+// target mode explicitly also makes two rapid clicks idempotent.
+func (v *window) probeMode() (current, target string) {
+	if v.state.Gentle {
+		return "温和模式", "fast"
+	}
+	return "快速模式", "gentle"
+}
+
 func (v *window) labels() [buttonCount]string {
 	pause := "暂停并恢复"
 	if v.state.Paused {
@@ -311,7 +321,8 @@ func (v *window) labels() [buttonCount]string {
 	if v.snapshot != "" {
 		domains = "返回列表"
 	}
-	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "仓库与下载", domains, "切到 FlClash"}
+	mode, _ := v.probeMode()
+	return [buttonCount]string{"重新优选", "复测 Edge", change, pause, exit, copyLabel, "仓库与下载", domains, "切到 FlClash", mode + " ⇄"}
 }
 
 func (v *window) enabled(i int) bool {
@@ -329,6 +340,8 @@ func (v *window) enabled(i int) bool {
 		return v.state.DomainReport != "" || v.snapshot != ""
 	case buttonProxy:
 		return v.onProxy != nil
+	case buttonMode:
+		return v.state.Adaptive
 	case buttonDownload:
 		return v.state.Download
 	case buttonPause, buttonExit:
@@ -359,6 +372,8 @@ func (v *window) activate(i int) {
 		action = "edge"
 	case buttonSwitch:
 		_, action, _ = v.siteButton()
+	case buttonMode:
+		_, action = v.probeMode()
 	case buttonDomains:
 		v.toggleReport()
 		return
@@ -416,7 +431,12 @@ func (v *window) activate(i int) {
 // same measurements. Network status and controls continue updating.
 func (v *window) toggleReport() {
 	if v.snapshot == "" {
-		report := "域名快照  " + time.Now().Format("15:04:05") + "    " + v.state.WebSummary + "\r\n\r\n" + v.state.DomainReport
+		report := "域名快照  " + time.Now().Format("15:04:05")
+		if v.state.Adaptive {
+			mode, _ := v.probeMode()
+			report += "    " + mode
+		}
+		report += "    " + v.state.WebSummary + "\r\n\r\n" + v.state.DomainReport
 		if v.state.Diagnostic != "" {
 			report += "\r\n\r\n候选与检测记录\r\n" + v.state.Diagnostic
 		}
@@ -463,7 +483,7 @@ func (v *window) consume() (changed bool) {
 				v.states = nil
 				return changed
 			}
-			reflow := (s.Diagnostic == "") != (v.state.Diagnostic == "") || (s.DomainReport == "") != (v.state.DomainReport == "") || s.Download != v.state.Download
+			reflow := (s.Diagnostic == "") != (v.state.Diagnostic == "") || (s.DomainReport == "") != (v.state.DomainReport == "") || s.Download != v.state.Download || s.Adaptive != v.state.Adaptive
 			v.state = s
 			if reflow {
 				v.layoutButtons()
@@ -478,14 +498,14 @@ func (v *window) consume() (changed bool) {
 
 func (v *window) updateControls() {
 	enable := user.NewProc("EnableWindow")
-	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch, buttonDiagnostic, buttonDownload, buttonDomains, buttonProxy} {
+	for _, i := range []int{buttonRefresh, buttonEdge, buttonSwitch, buttonDiagnostic, buttonDownload, buttonDomains, buttonProxy, buttonMode} {
 		var enabled uintptr
 		if v.enabled(i) {
 			enabled = 1
 		}
 		enable.Call(v.buttons[i], enabled)
 	}
-	for _, i := range []int{buttonSwitch, buttonPause, buttonDiagnostic, buttonExit, buttonDomains} {
+	for _, i := range []int{buttonSwitch, buttonPause, buttonDiagnostic, buttonExit, buttonDomains, buttonMode} {
 		user.NewProc("SetWindowTextW").Call(v.buttons[i], uintptr(unsafe.Pointer(wide(v.labels()[i]))))
 	}
 	for _, b := range v.buttons {
@@ -508,7 +528,7 @@ func (v *window) layoutButtons() {
 			continue
 		}
 		user.NewProc("MoveWindow").Call(b, uintptr(area.left), uintptr(area.top), uintptr(area.right-area.left), uintptr(area.bottom-area.top), 1)
-		if i == buttonDiagnostic || i == buttonDownload || i == buttonDomains || i == buttonProxy {
+		if i == buttonDiagnostic || i == buttonDownload || i == buttonDomains || i == buttonProxy || i == buttonMode {
 			user.NewProc("ShowWindow").Call(b, 8) // SW_SHOWNA
 		}
 	}

@@ -54,7 +54,13 @@ func (v *dialog) controls() {
 	_, sourceErr := release.SourceName(link)
 	v.enable(sourceID, idle && sourceErr == nil)
 	v.enable(assetID, idle && link == v.source && len(v.assets) > 0)
-	v.enable(startID, idle && v.selected(link) != "")
+	_, fileErr := release.FileName(link)
+	if fileErr == nil {
+		v.text(startID, "通过 API 下载文件")
+	} else {
+		v.text(startID, "下载附件…")
+	}
+	v.enable(startID, idle && (fileErr == nil || v.selected(link) != ""))
 }
 
 func (v *dialog) clearPreview() {
@@ -74,7 +80,11 @@ func (v *dialog) edited() {
 		return
 	}
 	v.clearPreview()
-	switch link := v.link(); {
+	link := v.link()
+	_, fileErr := release.FileName(link)
+	switch {
+	case fileErr == nil:
+		v.status("点击「通过 API 下载文件」选择保存位置。只读访问公开文件（最多 10 MiB），保存后不会自动打开或执行。")
 	case release.ValidRepository(link):
 		if _, err := release.SourceName(link); err == nil {
 			v.status("可直接下载" + sourceLabel(link) + "源码，或点击「读取仓库」查看 README、发布说明和附件。")
@@ -85,12 +95,12 @@ func (v *dialog) edited() {
 		v.status("点击「下载附件」并选择保存位置。优先通过 GitHub API 获取附件，最多使用 4 路连接。")
 	case link == "":
 		if n, _, _ := v.user.NewProc("GetWindowTextLengthW").Call(v.item(linkID)); n > 4096 {
-			v.status("链接过长。请粘贴不含参数的公开仓库、Release 页面或附件直链。")
+			v.status("链接过长。请粘贴不含参数的公开仓库、Release、Raw 或 blob 链接。")
 		} else {
 			v.status(guide)
 		}
 	default:
-		v.status("请输入 https://github.com/所有者/仓库、Release 页面或公开附件直链，不含参数或锚点。")
+		v.status("请粘贴公开仓库、Release 页面、附件直链或 Raw、blob 文件链接，不含参数或锚点。")
 	}
 	v.controls()
 }

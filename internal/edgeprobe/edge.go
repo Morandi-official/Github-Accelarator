@@ -48,7 +48,9 @@ func arguments(profile string) []string {
 		"--headless=new", "--user-data-dir=" + profile, "--inprivate",
 		"--no-first-run", "--no-default-browser-check", "--disable-extensions",
 		"--disable-sync", "--disable-background-networking", "--disable-component-update",
-		"--disable-quic", "--dump-dom", target,
+		// This probe checks the repository file list. Images have their
+		// own health check and must not delay DOM capture.
+		"--disable-quic", "--blink-settings=imagesEnabled=false", "--dump-dom", target,
 	}
 }
 

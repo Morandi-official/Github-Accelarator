@@ -24,27 +24,42 @@ const (
 var directNames = [...]string{directWeb, directAPI, "raw.githubusercontent.com", directRelease,
 	"avatars.githubusercontent.com", "codeload.github.com", directAssets}
 
-// DirectSample records two independent connections to the same public IP.
-// ProbeStatus is empty only on successful TLS verification. Status is empty
-// only if a second request verified the actual response body. Do not expose
+// DirectAttempt records the optional longer TLS recheck separately so
+// that a second attempt can never overwrite a quick probe timeout.
+type DirectAttempt struct {
+	Status    string `json:"status"`
+	TCPMS     int64  `json:"tcpMs"`
+	TLSMS     int64  `json:"tlsMs"`
+	ElapsedMS int64  `json:"elapsedMs"`
+}
+
+// DirectSample records independent connections to the same public IP.
+// ProbeStatus is empty only on successful quick TLS verification. Status is
+// empty only if a fresh request verified the actual response body. Do not expose
 // the asset ticket, page resource URL, browser data or raw transport errors.
 type DirectSample struct {
-	Host           string     `json:"host"`
-	IP             netip.Addr `json:"ip"`
-	Source         string     `json:"source"`
-	ProbeStatus    string     `json:"probeStatus"`
-	ProbeTCPMS     int64      `json:"probeTcpMs"`
-	ProbeTLSMS     int64      `json:"probeTlsMs"`
-	ProbeElapsedMS int64      `json:"probeElapsedMs"`
-	TCPMS          int64      `json:"tcpMs"`
-	TLSMS          int64      `json:"tlsMs"`
-	TTFBMS         int64      `json:"ttfbMs"`
-	First64MS      int64      `json:"first64Ms"`
-	ElapsedMS      int64      `json:"elapsedMs"`
-	Bytes          int        `json:"bytes"`
-	BPS            int64      `json:"bps"`
-	Status         string     `json:"status"`
-	Slow           bool       `json:"slow"`
+	Host           string         `json:"host"`
+	IP             netip.Addr     `json:"ip"`
+	Source         string         `json:"source"`
+	ProbeStatus    string         `json:"probeStatus"`
+	ProbeTCPMS     int64          `json:"probeTcpMs"`
+	ProbeTLSMS     int64          `json:"probeTlsMs"`
+	ProbeElapsedMS int64          `json:"probeElapsedMs"`
+	Recheck        *DirectAttempt `json:"recheck,omitempty"`
+	TCPMS          int64          `json:"tcpMs"`
+	TLSMS          int64          `json:"tlsMs"`
+	TTFBMS         int64          `json:"ttfbMs"`
+	First64MS      int64          `json:"first64Ms"`
+	ElapsedMS      int64          `json:"elapsedMs"`
+	Bytes          int            `json:"bytes"`
+	BPS            int64          `json:"bps"`
+	Status         string         `json:"status"`
+	Slow           bool           `json:"slow"`
+}
+
+// TLSVerified covers either a quick success or a successful extended retry.
+func (s DirectSample) TLSVerified() bool {
+	return s.ProbeStatus == "" || s.Recheck != nil && s.Recheck.Status == ""
 }
 
 type directSurvey struct {
@@ -52,6 +67,7 @@ type directSurvey struct {
 	lookup    func(context.Context, string, bool) []Candidate
 	extra     []Candidate
 	probe     func(context.Context, string, netip.Addr) pinprobe.Sample
+	recheck   func(context.Context, netip.Addr) pinprobe.Sample
 	measure   func(context.Context, string, netip.Addr, pinprobe.Asset, string) pinprobe.Sample
 	ticket    func(context.Context, netip.Addr) (pinprobe.Asset, error)
 	apiTicket func(context.Context, netip.Addr) (pinprobe.Asset, error)
@@ -64,19 +80,17 @@ func directIPv6() bool {
 
 func newDirectSurvey(doh bool) directSurvey {
 	d := directSurvey{
-		ipv6:   directIPv6,
-		lookup: CampusCandidates, extra: WebAlternatives(time.Now()),
-		probe: func(ctx context.Context, host string, ip netip.Addr) pinprobe.Sample {
-			if host == directWeb {
-				return pinprobe.RecheckWeb(ctx, ip)
-			}
-			return pinprobe.Heartbeat(ctx, host, ip)
-		},
-		measure: pinprobe.Measure, ticket: pinprobe.Ticket, apiTicket: pinprobe.APITicket,
+		ipv6:      directIPv6,
+		lookup:    systemDirect,
+		probe:     pinprobe.Heartbeat,
+		recheck:   pinprobe.RecheckWeb,
+		measure:   pinprobe.Measure,
+		ticket:    pinprobe.Ticket,
+		apiTicket: pinprobe.APITicket,
 	}
-	if !doh {
-		d.lookup = systemDirect
-		d.extra = nil
+	if doh {
+		d.lookup = CampusCandidates
+		d.extra = WebSeeds(time.Now())
 	}
 	return d
 }
@@ -195,7 +209,7 @@ func (d directSurvey) collect(ctx context.Context, hosts []string) []DirectSampl
 	var css string
 	var once sync.Once
 	body := func(row *DirectSample, path string) {
-		if ctx.Err() != nil || row.ProbeStatus != "" {
+		if ctx.Err() != nil || !row.TLSVerified() {
 			return
 		}
 		if row.IP.Is6() && !d.ipv6() {
@@ -218,15 +232,35 @@ func (d directSurvey) collect(ctx context.Context, hosts []string) []DirectSampl
 		s := d.probe(ctx, row.Host, row.IP)
 		row.ProbeStatus = s.Status
 		row.ProbeTCPMS, row.ProbeTLSMS, row.ProbeElapsedMS = s.TCP.Milliseconds(), s.TLS.Milliseconds(), s.Elapsed.Milliseconds()
-		if row.Host != directRelease && row.Host != directAssets {
-			body(row, "")
+	})
+
+	// Complete quick checks across the pool first; slow bodies and retries
+	// must not starve later candidates. Give verified peers first priority.
+	// Only transient web handshake failures get one extended retry.
+	var ready, retries []*DirectSample
+	for _, row := range queue {
+		if row.TLSVerified() && row.Host != directRelease && row.Host != directAssets {
+			ready = append(ready, row)
+		} else if row.Host == directWeb && d.recheck != nil && pinprobe.Transient(row.ProbeStatus) {
+			retries = append(retries, row)
 		}
+	}
+	directPass(ctx, append(ready, retries...), func(row *DirectSample) {
+		if !row.TLSVerified() {
+			if row.IP.Is6() && !d.ipv6() {
+				row.Status = "IPv6 路由变化"
+				return
+			}
+			s := d.recheck(ctx, row.IP)
+			row.Recheck = &DirectAttempt{Status: s.Status, TCPMS: s.TCP.Milliseconds(), TLSMS: s.TLS.Milliseconds(), ElapsedMS: s.Elapsed.Milliseconds()}
+		}
+		body(row, "")
 	})
 	// Only a valid repository page can name a CSS/JS fixture. One short-
 	// lived redirect is sufficient for all Release peers.
 	var remaining []*DirectSample
 	for _, row := range queue {
-		if row.ProbeStatus == "" && (row.Host == directRelease || row.Host == directAssets) {
+		if row.TLSVerified() && (row.Host == directRelease || row.Host == directAssets) {
 			remaining = append(remaining, row)
 		}
 	}
@@ -242,7 +276,7 @@ func (d directSurvey) attachment(ctx context.Context, queue []*DirectSample) pin
 	// try a working API first instead of waiting for the web timeout.
 	best := map[string]*DirectSample{}
 	for _, r := range queue {
-		if r.ProbeStatus != "" || r.Host != directWeb && r.Host != directAPI {
+		if !r.TLSVerified() || r.Host != directWeb && r.Host != directAPI {
 			continue
 		}
 		prev := best[r.Host]

@@ -185,3 +185,122 @@ func TestDiagNoCustomInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiagPreservesUnchangedPaths(t *testing.T) {
+	c := fakeDiag(t)
+	pins := c.pins
+	var reads atomic.Int32
+	c.pins = func() (map[string]netip.Addr, error) {
+		managed, err := pins()
+		if reads.Add(1) > 1 {
+			delete(managed, "raw.githubusercontent.com")
+		}
+		return managed, err
+	}
+	r := c.collect(context.Background())
+	if !r.HostsChanged || r.RouteChanged || !strings.Contains(r.text(), "未变化域名的采样仍可参考") {
+		t.Fatal("missing scoped update")
+	}
+	for _, p := range r.Paths {
+		at, err := time.Parse(time.RFC3339Nano, p.Checked)
+		if err != nil || at.Before(r.Started) || at.Location() != time.UTC {
+			t.Fatal("missing UTC sample", p.Host, p.Checked)
+		}
+		if p.Host == "raw.githubusercontent.com" {
+			if !p.HostsChanged || p.Relay != nil || p.SnapshotPeers != nil || !strings.Contains(p.Status, "映射变化") {
+				t.Fatal("stale route reused", p)
+			}
+			continue
+		}
+		if p.HostsChanged || p.Status != "已采样" {
+			t.Fatal("discarded another sample", p)
+		}
+		if p.Host == "github.com" && (p.Relay == nil || p.SnapshotPeers == nil || *p.SnapshotPeers != 0) {
+			t.Fatal("lost unchanged route", p)
+		}
+	}
+}
+
+func TestDiagChecksActivePinEvenIfReinstated(t *testing.T) {
+	c := fakeDiag(t)
+	pins := c.pins
+	var reads atomic.Int32
+	c.pins = func() (map[string]netip.Addr, error) {
+		switch reads.Add(1) {
+		case 2, 3:
+			return nil, nil
+		default:
+			return pins()
+		}
+	}
+	c.relay = nil
+	r := c.collect(context.Background())
+	if !r.HostsChanged || !r.Paths[0].HostsChanged || r.Paths[0].SnapshotPeers != nil {
+		t.Fatal("missed temporary change")
+	}
+}
+
+func TestDiagSummarySkipsFullSurvey(t *testing.T) {
+	c := fakeDiag(t)
+	c.direct = nil
+	var b bytes.Buffer
+	if err := c.command(context.Background(), []string{"--summary"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(b.String(), "  hosts=") != len(hostfile.Hosts()) || strings.Contains(b.String(), "gist.github.com") || !strings.Contains(b.String(), "HTTP 301") || !strings.Contains(b.String(), "快照上游=2") {
+		t.Fatal(b.String())
+	}
+	for _, args := range [][]string{{"--summary", "--json"}, {"--summary", "private-data"}, {"--summary=private-data"}} {
+		if err := (diagConfig{}).command(context.Background(), args, io.Discard); err == nil || strings.Contains(err.Error(), "private-data") {
+			t.Fatal("unexpected argument handling")
+		}
+	}
+}
+
+func TestDiagExcludedDNSAndSeparateRetry(t *testing.T) {
+	c := fakeDiag(t)
+	lookup := c.lookup
+	c.lookup = func(ctx context.Context, family, host string) ([]netip.Addr, error) {
+		if host == "gist.github.com" {
+			return []netip.Addr{netip.MustParseAddr("46.82.174.68")}, nil
+		}
+		return lookup(ctx, family, host)
+	}
+	r := c.collect(context.Background())
+	r.Candidates[0].ProbeStatus = "连接超时"
+	r.Candidates[0].Recheck = &route.DirectAttempt{TCPMS: 123, TLSMS: 456}
+	got := r.text()
+	if !strings.Contains(got, "系统解析含不可用地址") || strings.Contains(got, "46.82.174.68") || !strings.Contains(got, "延时复测 TCP=123 TLS=456 通过") || !strings.Contains(got, "读取正文 TCP=844 TLS=251") {
+		t.Fatal(got)
+	}
+}
+
+func TestDiagCountsForUnmappedDomainsAndTrustedRowsOnly(t *testing.T) {
+	c := fakeDiag(t)
+	c.snapshot = func() (string, time.Time, error) {
+		return diagFixtureStatus + "\r\n" +
+			"release-assets.githubusercontent.com  hosts=无映射  候选=4  接力路由=无  最近TLS=暂无\r\n" +
+			"api.github.com  hosts=无映射  候选=1  接力路由=无\r\n" +
+			"avatars.githubusercontent.com  hosts=无映射  候选=private-data  接力路由=无\r\n", time.Now(), nil
+	}
+	r := c.collect(context.Background())
+	for _, p := range r.Paths {
+		switch p.Host {
+		case "release-assets.githubusercontent.com":
+			if p.SnapshotCandidates == nil || *p.SnapshotCandidates != 4 || p.SnapshotPeers != nil {
+				t.Fatal("unmapped count unavailable", p)
+			}
+		case "github.com":
+			if p.SnapshotCandidates == nil || *p.SnapshotCandidates != 13 {
+				t.Fatal("trusted counts missing", p)
+			}
+		case "api.github.com", "avatars.githubusercontent.com":
+			if p.SnapshotCandidates != nil {
+				t.Fatal("untrusted counts accepted", p)
+			}
+		}
+	}
+	if got := r.render(true); !strings.Contains(got, "快照候选=13") || strings.Contains(got, "private-data") {
+		t.Fatal(got)
+	}
+}

@@ -22,6 +22,7 @@ func TestPublic(t *testing.T) {
 		"198.19.255.255", "198.51.100.3", "203.0.113.1", "224.0.0.1", "240.0.0.1", "255.255.255.255",
 		"::", "::1", "fc00::1", "fe80::1%eth0", "ff02::1", "::ffff:127.0.0.1", "::ffff:198.18.0.1",
 		"64:ff9b::7f00:1", "2001:db8::1", "2001::1", "2002:7f00:1::1", "3fff::1", "2606:50c0::1%eth0",
+		"46.82.174.68", "159.106.121.75", "::ffff:46.82.174.68", "::ffff:159.106.121.75",
 	} {
 		if Public(netip.MustParseAddr(s)) {
 			t.Errorf("accepted %s", s)
@@ -30,7 +31,7 @@ func TestPublic(t *testing.T) {
 	if Public(netip.Addr{}) {
 		t.Error("accepted invalid address")
 	}
-	for _, s := range []string{"140.82.113.4", "::ffff:140.82.113.4", "2606:50c0:8000::154"} {
+	for _, s := range []string{"140.82.113.4", "::ffff:140.82.113.4", "2606:50c0:8000::154", "46.82.174.69", "159.106.121.76"} {
 		if !Public(netip.MustParseAddr(s)) {
 			t.Errorf("rejected %s", s)
 		}

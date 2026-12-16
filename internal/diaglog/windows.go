@@ -108,7 +108,7 @@ func protected(h syscall.Handle, want string) bool {
 
 // OPEN_ALWAYS creates a new file or opens an existing object without
 // truncation. The writer denies delete and other writers. A second process
-// reading status.txt must share the original writer's existing write access.
+// reading snapshots or events must share the original writer's existing write access.
 func checked(path string, isDir, writer bool, sa *syscall.SecurityAttributes, expected string) (*os.File, error) {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
@@ -142,7 +142,8 @@ func checked(path string, isDir, writer bool, sa *syscall.SecurityAttributes, ex
 	return os.NewFile(uintptr(h), path), nil
 }
 
-func openFiles(writer bool) (*files, error) {
+func openFiles(mode openMode) (*files, error) {
+	writer := mode == writeAll
 	dir, sid, err := location()
 	if err != nil {
 		return nil, errUnavailable
@@ -187,11 +188,11 @@ func openFiles(writer bool) (*files, error) {
 	}
 	f.dir = append(f.dir, d)
 	for i := range f.slots {
+		if (mode == readStatus && i != status) || (mode == readEvents && i == status) {
+			continue
+		}
 		name := "status.txt"
 		if i != status {
-			if !writer {
-				continue
-			}
 			name = fmt.Sprintf("events-%d.log", i)
 		}
 		file, err := checked(filepath.Join(dir, name), false, writer, sa, expected)

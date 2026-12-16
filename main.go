@@ -33,7 +33,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.6.2"
+var version = "0.6.3"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
@@ -76,6 +76,8 @@ ga download -j 4 -o FILE URL  指定并发数和输出文件
 ga git -port 17891 pull       使用已启动的本机服务
 ga check                      直连时分阶段测试候选，代理模式检查 TLS
 ga diag [-json]               检查系统解析、接力和主站直连候选
+ga diag --summary             10 秒内检查七个常用域名的当前路径
+ga logs --tail 200            最近 200 条本地事件
 ga check --json               同 ga diag -json
 ga warp -csv result.csv       查看已有 WARP 测速结果的前十个端点
 ga hosts                      查看优选和兼容模式的域名列表
@@ -114,6 +116,8 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("请直接双击 ga.exe 启动优选")
 		}
 		return systemPin(ctx, "pin", args[0], direct)
+	case "logs":
+		return runLogs(ctx, args)
 	case "diag":
 		return runDiag(ctx, args)
 	case "pin", "restore", "scan":

@@ -29,11 +29,15 @@ var special = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"), // 6to4
 	netip.MustParsePrefix("3fff::/20"),
+	// Known bogus GitHub answers. Exclude only the observed addresses,
+	// even when they arrive through DoH or a previously cached candidate.
+	netip.MustParsePrefix("46.82.174.68/32"),
+	netip.MustParsePrefix("159.106.121.75/32"),
 }
 
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
 
-// Public conservatively excludes local and special-use DNS answers.
+// Public excludes local, special-use and known bogus GitHub DNS answers.
 func Public(ip netip.Addr) bool {
 	if ip.Zone() != "" {
 		return false

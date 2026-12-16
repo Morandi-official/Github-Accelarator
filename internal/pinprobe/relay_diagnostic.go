@@ -47,7 +47,7 @@ func relayTransport(ctx context.Context, host string, dial tcpDial) *http.Transp
 		},
 		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2: true, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10,
-		TLSHandshakeTimeout: handshake, ResponseHeaderTimeout: webHeadWait,
+		TLSHandshakeTimeout: handshake, ResponseHeaderTimeout: headerWait,
 	}
 }
 

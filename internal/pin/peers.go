@@ -40,7 +40,9 @@ type peer struct {
 	ok, bad, misses                                     int
 	tlsBusy, bodyBusy, official                         bool
 	longWeb, alternate, mainSite, partial               bool
-	lastAttempt                                         time.Time
+	lastAttempt, blockedAt                              time.Time
+	transient, prefix                                   bool
+	seedOrder                                           int
 }
 
 func (p *peer) approved(now time.Time) bool {
@@ -82,12 +84,23 @@ func (p *peer) score(now time.Time) float64 {
 	}
 	return score
 }
+func (p *peer) quarantine(now time.Time, d time.Duration, transient bool) {
+	// Never let an in-flight relay error shorten a trust/content quarantine.
+	if !p.transient && p.blocked.After(now) && transient {
+		return
+	}
+	p.blockedAt, p.blocked, p.transient = now, now.Add(d), transient
+	p.nextTLS, p.nextBody, p.lastBody = p.blocked, p.blocked, time.Time{}
+}
 func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
+	p.record(now, kind, s, false)
+}
+func (p *peer) record(now time.Time, kind string, s pinprobe.Sample, fast bool) {
 	if kind == "TLS" {
 		p.tlsBusy = false
 		p.pulse = s
 	} else if kind == "正文" {
-		p.bodyBusy = false
+		p.bodyBusy, p.prefix = false, false
 		p.body = s
 		p.nextBody = now.Add(5 * time.Minute)
 	}
@@ -105,16 +118,21 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 		}
 		// A failed race excludes only this peer. Canceled losing sockets
 		// do not constitute failures. Never stop existing data transfers.
-		if hard || p.misses >= 2 || kind == "接力" || kind == "正文" && (s.Status == "正文停滞" || s.Status == pinprobe.NoWebHeaders) {
-			p.blocked = now.Add(cooldown)
-			p.nextTLS = p.blocked
-			p.lastBody = time.Time{}
-			p.nextBody = p.blocked
+		stalled := s.Status == "正文停滞" || s.Status == pinprobe.NoWebHeaders
+		if hard || p.misses >= 2 || kind == "接力" || stalled {
+			delay := cooldown
+			if !hard && !stalled {
+				delay = 30 * time.Second
+				if fast {
+					delay = 15 * time.Second
+				}
+			}
+			p.quarantine(now, delay, !hard && !stalled)
 		} else {
 			p.nextTLS = now.Add(7 * time.Second)
-		}
-		if kind == "正文" {
-			p.nextBody = now.Add(45 * time.Second)
+			if kind == "正文" {
+				p.nextBody = now.Add(15 * time.Second)
+			}
 		}
 		return
 	}
@@ -125,7 +143,7 @@ func (p *peer) sample(now time.Time, kind string, s pinprobe.Sample) {
 		if !p.blocked.After(now) {
 			// A timeout expiring only permits a new certificate check.
 			// ServerHello alone cannot readmit a quarantined address.
-			p.blocked = time.Time{}
+			p.blocked, p.blockedAt, p.transient = time.Time{}, time.Time{}, false
 		}
 		p.lastTLS = now
 		p.misses = 0
@@ -154,7 +172,7 @@ type group struct {
 	peers                                                map[netip.Addr]*peer
 	nextDNS, nextPulse, nextRescue                       time.Time
 	rescue                                               *peer
-	looking                                              bool
+	looking, emptyDNS                                    bool
 	status                                               string
 	lastWinner, prior                                    netip.Addr
 	lastHandshake, lastContent, lastNoRoute, nextExplore time.Time
@@ -176,9 +194,9 @@ func (g *group) seed(list []route.Candidate, v6 bool, now time.Time) {
 		if p == nil {
 			capacity := 32
 			if g.host == web {
-				// Up to 12 cached + 12 current + 10 supplemental addresses,
+				// Up to 12 cached + 12 current + 15 supplemental + 8 custom addresses,
 				// and room for some subsequent DNS rotation.
-				capacity = 40
+				capacity = 56
 			}
 			if len(g.peers) >= capacity {
 				continue
