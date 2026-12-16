@@ -50,6 +50,41 @@ func TestWebThroughputTakesPriorityAndExpires(t *testing.T) {
 		t.Fatal("certificate heartbeat prolonged old body")
 	}
 }
+func TestWebHeartbeatMissKeepsProvenRoute(t *testing.T) {
+	c, p, now := peerCase(t)
+	g := c.groups[web]
+	// The proven fast address just completed a full body transfer.
+	p.sample(now, "正文", pinprobe.Sample{Bytes: 332 << 10, BPS: 319 << 10, TTFB: time.Second, TLS: 500 * time.Millisecond})
+	// Two other addresses have older but still preferred body samples.
+	older := &peer{mainSite: true, ip: netip.MustParseAddr("140.82.121.4")}
+	older.sample(now.Add(-40*time.Second), "正文", pinprobe.Sample{Bytes: 332 << 10, BPS: 200 << 10})
+	other := &peer{mainSite: true, ip: netip.MustParseAddr("4.163.8.144")}
+	other.sample(now.Add(-42*time.Second), "正文", pinprobe.Sample{Bytes: 332 << 10, BPS: 180 << 10})
+	g.peers[older.ip] = older
+	g.peers[other.ip] = other
+
+	// One 2s TCP heartbeat timeout must not demote the address that just
+	// carried data while newer handshakes are intermittently dropped.
+	at := now.Add(17 * time.Second)
+	p.sample(at, "TLS", pinprobe.Sample{Status: "连接超时", TCP: 2 * time.Second})
+	if !p.healthy(at) || !p.preferred(at) {
+		t.Fatal("single heartbeat miss revoked a recently proven web address")
+	}
+	pins, pool := c.mappings(at, false)
+	if pins[web] != hostfile.RelayAddr(web) || !slices.Contains(pool[web], p.ip) {
+		t.Fatalf("proven address dropped from relay routes: %v", pool[web])
+	}
+
+	// A second consecutive miss still quarantines the address.
+	p.sample(at.Add(time.Second), "TLS", pinprobe.Sample{Status: "连接超时", TCP: 2 * time.Second})
+	if p.healthy(at.Add(time.Second)) {
+		t.Fatal("repeated heartbeat misses kept an unreachable address")
+	}
+	if _, pool = c.mappings(at.Add(time.Second), false); slices.Contains(pool[web], p.ip) {
+		t.Fatalf("quarantined address stayed in relay routes: %v", pool[web])
+	}
+}
+
 func TestWebSampleCadence(t *testing.T) {
 	c, p, now := peerCase(t)
 	g := c.groups[web]

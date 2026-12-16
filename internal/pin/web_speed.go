@@ -34,12 +34,16 @@ func (p *peer) rate(now time.Time) int64 {
 	return p.body.BPS
 }
 func (p *peer) preferred(now time.Time) bool {
-	if !p.content(now) || p.misses > 0 || p.slow(now) {
+	if !p.content(now) || p.slow(now) {
 		return false
 	}
 	if !p.mainSite {
-		return true
+		return p.misses == 0
 	}
+	// A failed main-site heartbeat only means one new handshake did not
+	// complete; it does not invalidate the last full body transfer. Keep
+	// the address preferred until a body sample fails or a second miss
+	// quarantines it.
 	return (now.Sub(p.lastBody) < time.Minute || p.observed(now)) && p.ok*2 >= p.bad
 }
 func (p *peer) recentSpeed(now time.Time) string {
