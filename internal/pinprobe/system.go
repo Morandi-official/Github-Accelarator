@@ -2,6 +2,7 @@ package pinprobe
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -44,29 +46,73 @@ func Home(parent context.Context, ip netip.Addr) (time.Duration, error) {
 	return p.read(ctx, tr, false)
 }
 
-// SystemPage checks the result of pinning, using the OS resolver and a fresh
-// connection by name. Delay includes the whole page transfer, excluding the
-// initial wait for the OS to notice a changed hosts file.
+// SystemPage checks the result of pinning by name using the OS resolver.
+// Delay measures the successful full page transfer, excluding DNS propagation
+// and any failed attempt.
 func SystemPage(parent context.Context, expected netip.Addr) (time.Duration, string) {
+	return systemPage(parent, expected, ConfirmResolution, func(ctx context.Context, tr *http.Transport) (time.Duration, string) {
+		var p pageProbe
+		delay, err := p.read(ctx, tr, true)
+		return delay, p.status(err)
+	})
+}
+
+type resolutionCheck func(context.Context, netip.Addr) string
+type systemRead func(context.Context, *http.Transport) (time.Duration, string)
+
+func systemPage(parent context.Context, expected netip.Addr, confirm resolutionCheck, read systemRead) (time.Duration, string) {
+	// Keep a single deadline for DNS, both connections and the entire body.
+	// A slow first download can still use the full budget.
 	ctx, cancel := context.WithTimeout(parent, 18*time.Second)
 	defer cancel()
-	tr, err := transport(ctx, web, expected)
-	if err != nil {
+	if !resolve.Public(expected) {
 		return 0, Mismatch
 	}
-	defer tr.CloseIdleConnections()
 	expected = expected.Unmap()
-	if status := awaitResolution(ctx, expected, net.DefaultResolver.LookupNetIP, 250*time.Millisecond); status != "" {
+	once := func() (time.Duration, string) {
+		tr, err := transport(ctx, web, expected)
+		if err != nil {
+			return 0, Mismatch
+		}
+		defer tr.CloseIdleConnections()
+		if status := confirm(ctx, expected); status != "" {
+			return 0, status
+		}
+		dialer := systemDialer(expected)
+		tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			// Transport may detach its dial context from request cancellation.
+			return namedConnection(ctx, expected, dialer.DialContext, network, addr)
+		}
+		return read(ctx, tr)
+	}
+
+	delay, status := once()
+	if ctx.Err() == context.Canceled {
+		return 0, "已取消"
+	}
+	if !Transient(status) || ctx.Err() != nil {
+		return delay, status
+	}
+	// Only retry the anonymous GET. Revalidate the hosts mapping and open
+	// a fresh connection even when the first attempt reached the body.
+	select {
+	case <-ctx.Done():
+		if ctx.Err() == context.Canceled {
+			return 0, "已取消"
+		}
 		return 0, status
+	case <-time.After(200 * time.Millisecond):
+		return once()
 	}
-	dialer := systemDialer(expected)
-	tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-		// Transport may detach its dial context from request cancellation.
-		return namedConnection(ctx, expected, dialer.DialContext, network, addr)
+}
+
+// ConfirmResolution waits briefly for the Windows resolver to observe a
+// hosts update. Only an exact match to the single expected public IP passes.
+func ConfirmResolution(ctx context.Context, expected netip.Addr) string {
+	if !resolve.Public(expected) {
+		return Mismatch
 	}
-	var p pageProbe
-	delay, err := p.read(ctx, tr, true)
-	return delay, p.status(err)
+	return awaitResolution(ctx, expected.Unmap(), net.DefaultResolver.LookupNetIP, 250*time.Millisecond)
 }
 
 type systemLookup func(context.Context, string, string) ([]netip.Addr, error)
@@ -161,6 +207,18 @@ const (
 	stageBody
 )
 
+var (
+	pageTimeouts      = [...]string{"连接超时", "握手超时", "响应超时", "传输超时"}
+	pageInterruptions = [...]string{"连接失败", "握手失败", "响应中断", "传输中断"}
+)
+
+// Transient reports whether a SystemPage status describes a network error.
+// Unrecognised labels, cancellation, DNS, certificate and content errors
+// must never qualify an address for recovery as a temporary network failure.
+func Transient(status string) bool {
+	return slices.Contains(pageTimeouts[:], status) || slices.Contains(pageInterruptions[:], status)
+}
+
 type pageProbe struct {
 	stage atomic.Uint32
 }
@@ -180,9 +238,9 @@ func (p *pageProbe) status(err error) string {
 	case context.Canceled:
 		return "已取消"
 	case context.DeadlineExceeded, errTimeout:
-		return [...]string{"连接超时", "握手超时", "响应超时", "传输超时"}[p.stage.Load()]
+		return pageTimeouts[p.stage.Load()]
 	default:
-		return [...]string{"连接失败", "握手失败", "响应中断", "传输中断"}[p.stage.Load()]
+		return pageInterruptions[p.stage.Load()]
 	}
 }
 
@@ -211,6 +269,8 @@ func (p *pageProbe) read(ctx context.Context, tr http.RoundTripper, whole bool) 
 			return 0, errPeer
 		case errors.As(err, &dns):
 			return 0, errDNS
+		case errors.Is(err, context.Canceled):
+			return 0, context.Canceled
 		default:
 			return 0, safeError(ctx, err)
 		}
@@ -219,10 +279,15 @@ func (p *pageProbe) read(ctx context.Context, tr http.RoundTripper, whole bool) 
 	p.stage.Store(stageBody)
 	headers := time.Since(start)
 	if err := validateHome(resp, whole); err != nil {
-		if err == errContent {
-			return 0, err
+		var corrupt flate.CorruptInputError
+		switch {
+		case err == errContent, errors.Is(err, gzip.ErrHeader), errors.Is(err, gzip.ErrChecksum), errors.As(err, &corrupt):
+			return 0, errContent
+		case errors.Is(err, context.Canceled):
+			return 0, context.Canceled
+		default:
+			return 0, safeError(ctx, err)
 		}
-		return 0, safeError(ctx, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err

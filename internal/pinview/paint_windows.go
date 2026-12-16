@@ -274,7 +274,7 @@ func statusColors(status string) (fg, bg int) {
 		return 0xa13a2a, 0xffeee8
 	case status == "Edge 检测", status == "待验证", strings.HasSuffix(status, "中"):
 		return 0x1a619a, 0xe9f3ff
-	case status == "仅系统", status == "暂无备用", strings.HasPrefix(status, "待重试"):
+	case status == "仅系统", status == "暂无备用", status == "等待重试", strings.HasPrefix(status, "待重试"):
 		return 0x865005, 0xfff4dc
 	}
 	return muted, 0xf0f4f7

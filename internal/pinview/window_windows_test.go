@@ -21,23 +21,22 @@ func TestNativeWindow(t *testing.T) {
 	states := make(chan State, 1)
 	actions := make(chan string, 8)
 	fixture := State{
-		Title:     "Edge 已读到仓库 · 已锁定 5 / 7",
-		Detail:    "界面示例 · 以下地址和测速结果均为模拟数据。",
-		Problem:   true,
-		CanEdge:   true,
-		CanSwitch: true,
+		Title:    "主站等待重试 · 已锁定 6 / 7",
+		Detail:   "界面示例 · 以下均为模拟数据。可点「重试主站」单独检测 github.com。",
+		Problem:  true,
+		CanRetry: true,
 		Rows: []Row{
-			{"github.com", "192.0.2.106", "Edge 通过", "362 ms", ""},
+			{"github.com", "", "请求超时", "", ""},
 			{"api.github.com", "192.0.2.114", "已锁定", "514 ms", ""},
 			{"raw.githubusercontent.com", "2001:db8:100::154", "已锁定", "218 ms", "674 KiB/s"},
 			{"release-assets.githubusercontent.com", "198.51.100.42", "已锁定", "256 ms", "1.2 MiB/s"},
 			{"github.githubassets.com", "203.0.113.26", "已锁定", "271 ms", ""},
-			{"codeload.github.com", "", "待重试", "", ""},
-			{"avatars.githubusercontent.com", "", "已跳过", "", ""},
+			{"codeload.github.com", "192.0.2.203", "已锁定", "619 ms", ""},
+			{"avatars.githubusercontent.com", "2001:db8:100::133", "已锁定", "308 ms", ""},
 		},
 	}
 	states <- fixture
-	v := &window{ctx: ctx, version: "0.5.0", states: states, actions: actions}
+	v := &window{ctx: ctx, version: "0.5.1", states: states, actions: actions}
 	err := v.run(func(v *window) error {
 		label := func(i int) string {
 			var buf [32]uint16
@@ -48,12 +47,12 @@ func TestNativeWindow(t *testing.T) {
 			ok, _, _ := user.NewProc("IsWindowEnabled").Call(v.buttons[i])
 			return ok != 0
 		}
-		for n, want := range []string{"重新优选", "复测 Edge", "换主站 IP", "暂停并恢复", "恢复并退出"} {
+		for n, want := range []string{"重新优选", "复测 Edge", "重试主站", "暂停并恢复", "恢复并退出"} {
 			b := v.buttons[n]
 			if id, _, _ := user.NewProc("GetDlgCtrlID").Call(b); id != uintptr(buttonBase+n) {
 				return errors.New("missing control")
 			}
-			if label(n) != want || !enabled(n) {
+			if label(n) != want || enabled(n) != (n != buttonEdge) {
 				return errors.New("button not ready: " + want)
 			}
 		}
@@ -62,6 +61,13 @@ func TestNativeWindow(t *testing.T) {
 		}
 		click := func(i int) { send.Call(v.hwnd, wmCommand, uintptr(buttonBase+i), v.buttons[i]) } // BN_CLICKED
 		wake := func() { send.Call(v.hwnd, wmTimer, 1, 0) }
+		click(buttonSwitch)
+		states <- State{CanEdge: true, CanSwitch: true}
+		wake()
+		if label(buttonSwitch) != "换主站 IP" || !enabled(buttonSwitch) || !enabled(buttonEdge) {
+			return errors.New("switch and Edge must be available after recovery")
+		}
+		click(buttonSwitch)
 		click(buttonRefresh)
 		states <- State{Busy: true, CanEdge: true}
 		wake()
@@ -69,7 +75,7 @@ func TestNativeWindow(t *testing.T) {
 			return errors.New("Edge availability must follow CanEdge independently")
 		}
 		click(buttonEdge)
-		states <- State{Busy: true, CanSwitch: true, Relay: true}
+		states <- State{Busy: true, CanSwitch: true, CanRetry: true, Relay: true}
 		wake()
 		if label(buttonSwitch) != "退回直连" {
 			return errors.New("relay mode must offer a direct-only switch")
@@ -108,7 +114,7 @@ func TestNativeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(actions)
-	for _, want := range []string{"refresh", "edge", "switch", "pause", "resume"} {
+	for _, want := range []string{"retry", "switch", "refresh", "edge", "switch", "pause", "resume"} {
 		if got := <-actions; got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
@@ -123,7 +129,8 @@ func TestVerificationStatus(t *testing.T) {
 		"已验证": teal, "已锁定": teal, "Edge 通过": teal, "接力通过": teal,
 		"Edge 检测": 0x1a619a, "仅系统": 0x865005,
 		"Edge 失败": 0xa13a2a, "Edge 超时": 0xa13a2a,
-		"复核中": 0x1a619a, "待验证": 0x1a619a,
+		"复核中": 0x1a619a, "待验证": 0x1a619a, "复测中": 0x1a619a, "换址中": 0x1a619a,
+		"等待重试": 0x865005, "请求超时": 0xa13a2a,
 		"解析不符": 0xa13a2a, "网页超时": 0xa13a2a, "验证失败": 0xa13a2a,
 		"暂无备用": 0x865005, "已暂停": muted,
 	} {
@@ -187,7 +194,11 @@ func renderExample(v *window) error {
 	r := bounds(0, 0, width, height)
 	v.draw(mem, r)
 	for i := range v.buttons {
-		v.drawButton(mem, v.layout(r).button(i), i, 0)
+		var state uint32
+		if !v.enabled(i) {
+			state = 4 // ODS_DISABLED
+		}
+		v.drawButton(mem, v.layout(r).button(i), i, state)
 	}
 	gdi.NewProc("GdiFlush").Call()
 	src := unsafe.Slice(pixels, width*height*4)

@@ -9,6 +9,7 @@ type State struct {
 	Relay                 bool // The switch button can return to public addressing.
 	CanEdge               bool // The controller can start an isolated Edge check.
 	CanSwitch             bool // A replacement for github.com is available, even during checks.
+	CanRetry              bool // Retry github.com alone when no mapping is active.
 	Rows                  []Row
 }
 

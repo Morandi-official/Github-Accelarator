@@ -22,11 +22,12 @@ const (
 )
 
 type choice struct {
-	ip     netip.Addr
-	delay  time.Duration
-	speed  int64
-	asset  pinprobe.Asset
-	status string
+	ip      netip.Addr
+	delay   time.Duration
+	speed   int64
+	asset   pinprobe.Asset
+	status  string
+	retried bool
 }
 
 type survey map[string]choice
@@ -90,11 +91,63 @@ func (x *examiner) enter(ctx context.Context) bool {
 func (x *examiner) leave() { <-x.slots }
 
 func (x *examiner) test(ctx context.Context, host string, ip netip.Addr, asset pinprobe.Asset, samples int) choice {
+	if host == web && samples == 1 {
+		// Keep both web health reads within the original 2 x 9s budget.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 18*time.Second)
+		defer cancel()
+	}
+	return x.testReserved(ctx, host, ip, asset, samples, nil)
+}
+
+// selectHost reserves one per-host slot before launching a candidate.
+// A transient web failure yields both slots during backoff. This lets
+// untested addresses and other hosts advance before retrying that IP.
+func (x *examiner) testReserved(ctx context.Context, host string, ip netip.Addr, asset pinprobe.Asset, samples int, permits chan struct{}) choice {
+	local, global := permits != nil, false
+	release := func() {
+		if global {
+			x.leave()
+			global = false
+		}
+		if local {
+			<-permits
+			local = false
+		}
+	}
+	defer release()
 	if !resolve.Public(ip) || !x.enter(ctx) {
 		return choice{}
 	}
-	defer x.leave()
+	global = true
 	c := choice{ip: ip, asset: asset}
+	retry := func(err error) bool {
+		if host != web || err == nil || ctx.Err() != nil {
+			return false
+		}
+		switch pinprobe.Failure(err) {
+		case "连接失败", "请求超时":
+		default:
+			return false
+		}
+		release()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(x.spacing):
+		}
+		if permits != nil {
+			select {
+			case <-ctx.Done():
+				return false
+			case permits <- struct{}{}:
+				local = true
+			}
+		}
+		global = x.enter(ctx)
+		c.retried = true
+		return global
+	}
 	// Use the slowest of the independent samples. A single unusually
 	// quick response must not promote an otherwise flaky address.
 	for i := 0; i < samples; i++ {
@@ -109,6 +162,9 @@ func (x *examiner) test(ctx context.Context, host string, ip netip.Addr, asset p
 		// A health check only repeats the repository and Git reads.
 		if host == web && i == 1 {
 			delay, err := x.home(ctx, ip)
+			if retry(err) {
+				delay, err = x.home(ctx, ip)
+			}
 			if ctx.Err() != nil {
 				return choice{}
 			}
@@ -119,6 +175,9 @@ func (x *examiner) test(ctx context.Context, host string, ip netip.Addr, asset p
 			continue
 		}
 		result, err := x.check(ctx, host, ip, c.asset)
+		if retry(err) {
+			result, err = x.check(ctx, host, ip, c.asset)
+		}
 		if ctx.Err() != nil {
 			return choice{}
 		}
@@ -137,8 +196,14 @@ func (x *examiner) test(ctx context.Context, host string, ip netip.Addr, asset p
 		}
 	}
 	// The repository web page and smart Git HTTPS share the same hostname.
-	if host == web && x.git(ctx, ip) != nil {
-		return choice{status: "Git 未通过"}
+	if host == web {
+		err := x.git(ctx, ip)
+		if retry(err) {
+			err = x.git(ctx, ip)
+		}
+		if err != nil && ctx.Err() == nil {
+			return choice{status: "Git 未通过"}
+		}
 	}
 	if ctx.Err() != nil {
 		return choice{}
@@ -152,6 +217,10 @@ func prefer(host string, c, best choice, incumbent netip.Addr) bool {
 	}
 	if !best.ip.IsValid() {
 		return true
+	}
+	// A fast retry must not displace a peer that passed every first attempt.
+	if host == web && c.retried != best.retried {
+		return !c.retried
 	}
 	// Prefer small-sample transfer rate for file hosts, time-to-headers
 	// for interactive pages. Give the current IP a 15% stability margin.
@@ -210,14 +279,18 @@ func (x *examiner) selectHost(parent context.Context, host string, old choice, a
 	// happened to finish last. Never hide a failed Git check behind IPv6.
 	stages := []string{"未通过", "连接失败", "请求超时", "证书失败", "内容不符", "复测失败", "首页未通过", "Git 未通过"}
 	var deadline <-chan time.Time
+	permits := make(chan struct{}, parallel)
 	for len(ips) > 0 || active > 0 {
-		for len(ips) > 0 && active < parallel && ctx.Err() == nil {
+		var admit chan struct{}
+		if len(ips) > 0 {
+			admit = permits
+		}
+		select {
+		case admit <- struct{}{}:
 			ip := ips[0]
 			ips = ips[1:]
 			active++
-			go func() { done <- x.test(ctx, host, ip, asset, 2) }()
-		}
-		select {
+			go func() { done <- x.testReserved(ctx, host, ip, asset, 2, permits) }()
 		case <-ctx.Done():
 			return best
 		case <-deadline:
