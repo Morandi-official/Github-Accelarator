@@ -111,7 +111,7 @@ func TestFileEdgeLiveObservationDemotesSlowEdge(t *testing.T) {
 func TestFileBodyProbeSlowThresholdOnlyForLargeSamples(t *testing.T) {
 	for _, tc := range []struct {
 		host  string
-		bytes int64
+		bytes int
 		bps   int64
 		slow  bool
 	}{
