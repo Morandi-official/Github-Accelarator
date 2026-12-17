@@ -34,6 +34,12 @@ func (b directBody) Close() error {
 // A malformed manifest, digest or redirect is final.
 func (t restricted) download(r *http.Request) (*http.Response, error) {
 	if t.preferAPI {
+		if tr, ok := t.RoundTripper.(*http.Transport); ok {
+			// The signed redirect always lands on the asset host. Open one
+			// TLS connection there while the API metadata requests run so
+			// following the redirect reuses it from the idle pool.
+			go warmAsset(r.Context(), tr)
+		}
 		resp, err := t.apiRedirect(r)
 		if err != errAPI || r.Context().Err() != nil {
 			return resp, err

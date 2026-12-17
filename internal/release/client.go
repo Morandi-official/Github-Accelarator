@@ -7,6 +7,7 @@ package release
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -172,4 +173,29 @@ func downloadClient(router *route.Manager, preferAPI bool) *http.Client {
 		req.Header.Del("Referer")
 		return nil
 	}}
+}
+
+// warmAsset opens a connection to the asset host through tr and leaves it in
+// the transport's idle pool. The signed redirect GET then reuses it instead
+// of paying another TCP and TLS handshake. Failures are ignored because the
+// download itself reports connection errors.
+func warmAsset(ctx context.Context, tr http.RoundTripper) {
+	warmURL(ctx, tr, "https://"+assets+"/")
+}
+
+func warmURL(ctx context.Context, tr http.RoundTripper, target string) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("User-Agent", "Github-Accelarator")
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
 }
