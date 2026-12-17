@@ -67,6 +67,16 @@ func (m *Manager) Snapshot() (*Router, winproxy.State) {
 // this counter, never adapter details or local addresses, goes to the UI.
 func (r *Router) Generation() uint64 { return r.generation }
 
+// Prewarm starts candidate discovery for host on the current route when
+// direct, overlapping it with work that precedes the first connection.
+// The next Dial to the same host reuses the in-flight or finished result.
+func (m *Manager) Prewarm(host string) {
+	r, state := m.Snapshot()
+	if state.Mode == "direct" {
+		r.Prewarm(host)
+	}
+}
+
 func (m *Manager) Dial(ctx context.Context, host string) (net.Conn, error) {
 	r, _ := m.Snapshot()
 	conn, err := r.Dial(ctx, host)

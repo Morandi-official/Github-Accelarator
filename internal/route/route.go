@@ -88,3 +88,13 @@ func (r *Router) Dial(ctx context.Context, host string) (net.Conn, error) {
 	}
 	return r.dialDirect(ctx, host)
 }
+
+// Prewarm starts candidate discovery for host in the background so a later
+// Dial does not wait for DNS and certificate probes. Only direct mode can
+// use the result; other modes return immediately.
+func (r *Router) Prewarm(host string) {
+	if r.mode != "direct" || !tunnel.Allowed(host) {
+		return
+	}
+	r.selection(host, nil)
+}

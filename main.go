@@ -33,7 +33,7 @@ import (
 
 const app = "Github-Accelarator"
 
-var version = "0.6.10"
+var version = "0.6.11"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "pin-guard" {
