@@ -1,0 +1,1 @@
+ce40395f4ddad9d82ddb89262b3b6149465d0b34d9d17e65730a84ece228a22c  Github-Accelarator-v0.6.11-windows-amd64.zip
