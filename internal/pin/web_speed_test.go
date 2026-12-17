@@ -41,7 +41,7 @@ func TestWebThroughputTakesPriorityAndExpires(t *testing.T) {
 		t.Fatal("stale passive reading")
 	}
 	b.sample(at, "正文", pinprobe.Sample{Status: "正文停滞"})
-	c.observeWeb(g, b, 2<<20, at.Add(time.Second))
+	c.observe(g, b, 2<<20, at.Add(time.Second))
 	if b.content(at) || b.observed(at.Add(time.Second)) || b.healthy(at) {
 		t.Fatal("quarantine overwritten by old flow")
 	}

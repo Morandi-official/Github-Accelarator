@@ -7,12 +7,17 @@ import (
 	"time"
 )
 
-type trafficObserver func(netip.Addr, int64)
+const (
+	streamWindow = 3 * time.Second
+	streamMin    = 8 << 10
+)
 
-// ObserveWeb receives approximate active download bytes/s for github.com
-// sessions. Install before publishing routes. Calls may overlap across
-// sessions and must return promptly. A nil callback disables observations.
-func (s *Server) ObserveWeb(fn func(netip.Addr, int64)) {
+type trafficObserver func(string, netip.Addr, int64)
+
+// Observe receives approximate active download bytes/s for relayed sessions.
+// Install before publishing routes. Calls may overlap across sessions and
+// must return promptly. A nil callback disables observations.
+func (s *Server) Observe(fn func(host string, ip netip.Addr, bps int64)) {
 	if fn == nil {
 		s.observe.Store(nil)
 		return
@@ -22,8 +27,8 @@ func (s *Server) ObserveWeb(fn func(netip.Addr, int64)) {
 }
 
 func (s *Server) download(host string, ip netip.Addr, client, upstream net.Conn) {
-	if host == "github.com" && s.observe.Load() != nil {
-		upstream = &webStream{Conn: upstream, server: s, peer: ip}
+	if s.observe.Load() != nil {
+		upstream = &webStream{Conn: upstream, server: s, host: host, peer: ip}
 	}
 	// Wrap only the source. forward still half-closes the original client,
 	// and the reverse direction keeps the original upstream socket.
@@ -35,6 +40,7 @@ func (s *Server) download(host string, ip netip.Addr, client, upstream net.Conn)
 type webStream struct {
 	net.Conn
 	server *Server
+	host   string
 	peer   netip.Addr
 	start  time.Time
 	last   time.Time
@@ -61,25 +67,25 @@ func (w *webStream) sample(before, now time.Time, n int) {
 	if w.start.IsZero() {
 		// Exclude the handshake and the initial burst whose start time
 		// cannot be inferred from encrypted traffic.
-		if w.bytes >= 8<<10 {
+		if w.bytes >= streamMin {
 			w.start, w.bytes = now, 0
 		}
 		return
 	}
 	elapsed := now.Sub(w.start)
-	if elapsed < 3*time.Second {
+	if elapsed < streamWindow {
 		return
 	}
-	if w.bytes < 64<<10 {
-		// Don't accumulate tiny messages on long-lived HTTP/2 streams.
-		if elapsed >= 10*time.Second {
-			w.start, w.bytes = now, 0
-		}
-		return
-	}
-	bps := int64(float64(w.bytes) / elapsed.Seconds())
+	bytes := w.bytes
 	w.start, w.bytes = now, 0
+	// Too little traffic across a whole window is an idle notification,
+	// not a download. Report every real transfer, including a slow
+	// trickle, so a stalled edge is demoted after a page load.
+	if bytes < streamMin {
+		return
+	}
+	bps := int64(float64(bytes) / elapsed.Seconds())
 	if observe := w.server.observe.Load(); observe != nil {
-		(*observe)(w.peer, bps)
+		(*observe)(w.host, w.peer, bps)
 	}
 }

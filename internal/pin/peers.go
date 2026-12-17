@@ -26,7 +26,7 @@ const (
 var primaryNames = []string{web, raw, release, avatarHost, assetsHost, api, codeHost}
 
 func essential(host string) bool {
-	return host == web || host == release || host == raw || host == avatarHost
+	return host == web || host == release || host == raw || host == avatarHost || host == assetsHost
 }
 
 // All mutable ratings belong to the controller. A relay gets only an
@@ -43,7 +43,7 @@ type peer struct {
 	lastAttempt, blockedAt                              time.Time
 	transient, prefix                                   bool
 	seedOrder                                           int
-	activeAt, lastNoise                                 time.Time
+	activeAt, lastNoise, demoted                        time.Time
 	activeBPS                                           int64
 	lastError                                           string
 	quietCount                                          int
@@ -85,13 +85,25 @@ func (p *peer) score(now time.Time) float64 {
 				score -= 24
 			}
 		} else {
-			score += 20 + min(18, math.Log2(1+float64(max(p.body.BPS, 0))/20480)*4)
-			if p.body.Slow {
+			// File edges can differ by more than an order of magnitude
+			// (58 KiB/s to 3.2 MiB/s observed on one campus network).
+			// Keep that difference visible so a fast edge is not tied
+			// with a much slower one at the same bonus cap.
+			score += 20 + min(48, math.Log2(1+float64(max(p.rate(now), 0))/(32<<10))*8)
+			if p.slow(now) {
 				score -= 18
 			}
 		}
 	} else if p.body.Status != "" {
 		score -= 30
+	}
+	if p.observed(now) && !p.content(now) && !p.mainSite {
+		// Hosts without a verified body sample still benefit from live
+		// throughput estimates when ordering backup endpoints.
+		score += min(30, math.Log2(1+float64(max(p.activeBPS, 0))/(32<<10))*6)
+		if p.activeBPS < slowEdgeBPS {
+			score -= 12
+		}
 	}
 	if p.partial {
 		score -= 16
@@ -110,6 +122,7 @@ func (p *peer) quarantine(now time.Time, d time.Duration, transient bool) {
 		return
 	}
 	p.activeAt, p.activeBPS = time.Time{}, 0
+	p.demoted = time.Time{}
 	p.blockedAt, p.blocked, p.transient = now, now.Add(d), transient
 	p.nextTLS, p.nextBody, p.lastBody = p.blocked, p.blocked, time.Time{}
 }

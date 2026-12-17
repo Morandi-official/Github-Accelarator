@@ -163,10 +163,10 @@ func (cfg campusConfig) begin(parent context.Context, state winproxy.State, dire
 			log.log(now, "本机 443 监听失败，使用公网地址")
 		} else {
 			c.relay = server
-			if observer, ok := server.(interface{ ObserveWeb(func(netip.Addr, int64)) }); ok {
-				observer.ObserveWeb(func(ip netip.Addr, bps int64) {
+			if observer, ok := server.(interface{ Observe(func(string, netip.Addr, int64)) }); ok {
+				observer.Observe(func(host string, ip netip.Addr, bps int64) {
 					select {
-					case c.events <- event{kind: "下行", host: web, ip: ip, s: pinprobe.Sample{BPS: bps}}:
+					case c.events <- event{kind: "下行", host: host, ip: ip, s: pinprobe.Sample{BPS: bps}}:
 					default:
 					}
 				})

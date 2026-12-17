@@ -13,7 +13,7 @@ import (
 )
 
 func TestPoolThirdAttemptTimingAndFailureReports(t *testing.T) {
-	for _, mode := range []string{"first pair wins", "persistent delay", "early failure"} {
+	for _, mode := range []string{"preferred wins", "persistent delay", "early failure"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				out := make(attempts, 4)
@@ -24,33 +24,65 @@ func TestPoolThirdAttemptTimingAndFailureReports(t *testing.T) {
 				const name = "raw.githubusercontent.com"
 				go func() { result <- s.race(context.Background(), name, candidates(verified), hello, out.dial) }()
 				synctest.Wait()
-				if len(out) != 2 {
-					t.Fatal("expected immediate pair, got", len(out))
+				if len(out) != 1 {
+					t.Fatal("expected only the first choice before its lead", len(out))
 				}
-				one, two := out.receive(t, hello), out.receive(t, hello)
+				first := out.receive(t, hello)
+				if mode == "early failure" {
+					time.Sleep(25 * time.Millisecond)
+					first.remote.Close()
+					synctest.Wait()
+					if elapsed := events.check(t, name, netip.MustParseAddrPort(first.target).Addr(), false); elapsed != 25*time.Millisecond {
+						t.Fatalf("bad failure timing %s", elapsed)
+					}
+					if len(out) != 1 {
+						t.Fatal("next peer was not launched after early failure")
+					}
+					winner := out.receive(t, hello)
+					if winner.target != "20.27.177.113:443" {
+						t.Fatal("incorrect fallback peer", winner.target)
+					}
+					if _, err := winner.remote.Write([]byte{22, 3, 3, 0, 4, 2}); err != nil {
+						t.Fatal(err)
+					}
+					v := <-result
+					if v.conn == nil {
+						t.Fatal("no winning connection")
+					}
+					v.conn.Close()
+					events.check(t, name, netip.MustParseAddrPort(winner.target).Addr(), true)
+					time.Sleep(time.Second)
+					synctest.Wait()
+					if len(out) != 0 || len(events) != 0 {
+						t.Fatal("extra attempt or spurious outcome")
+					}
+					return
+				}
+				time.Sleep(peerLead - time.Nanosecond)
+				synctest.Wait()
+				if len(out) != 0 {
+					t.Fatal("second attempt launched before the lead ended")
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				if len(out) != 1 {
+					t.Fatal("second attempt missing after the lead")
+				}
+				second := out.receive(t, hello)
 				time.Sleep(25 * time.Millisecond)
 				synctest.Wait()
 				if len(out) != 0 {
 					t.Fatal("started third attempt too early")
 				}
-				winner := one
-				switch mode {
-				case "persistent delay":
-					time.Sleep(325*time.Millisecond - time.Nanosecond)
+				winner := first
+				if mode == "persistent delay" {
+					time.Sleep(thirdDelay(name) - peerLead - 25*time.Millisecond - time.Nanosecond)
 					synctest.Wait()
 					if len(out) != 0 {
 						t.Fatal("third was early")
 					}
 					time.Sleep(time.Nanosecond)
 					synctest.Wait()
-				case "early failure":
-					one.remote.Close()
-					synctest.Wait()
-					if elapsed := events.check(t, name, netip.MustParseAddrPort(one.target).Addr(), false); elapsed != 25*time.Millisecond {
-						t.Fatalf("bad failure timing %s", elapsed)
-					}
-				}
-				if mode != "first pair wins" {
 					if len(out) != 1 {
 						t.Fatal("missing third peer")
 					}
@@ -68,9 +100,11 @@ func TestPoolThirdAttemptTimingAndFailureReports(t *testing.T) {
 					t.Fatal("no winning connection")
 				}
 				v.conn.Close()
-				wantClosed(t, two.remote)
-				if mode == "persistent delay" {
-					wantClosed(t, one.remote)
+				if mode == "preferred wins" {
+					wantClosed(t, second.remote)
+				} else {
+					wantClosed(t, first.remote)
+					wantClosed(t, second.remote)
 				}
 				events.check(t, name, netip.MustParseAddrPort(winner.target).Addr(), true)
 				time.Sleep(time.Second)
@@ -132,7 +166,7 @@ func TestPoolGitHubSlowDialAndServerHello(t *testing.T) {
 						<-ctx.Done()
 						return nil, ctx.Err()
 					}
-					if time.Since(start) != 350*time.Millisecond {
+					if time.Since(start) != thirdDelay(host) {
 						t.Error("incorrect third launch time")
 					}
 					select {
@@ -150,7 +184,7 @@ func TestPoolGitHubSlowDialAndServerHello(t *testing.T) {
 				a.remote.SetDeadline(time.Time{})
 				if mode == "shutdown" {
 					cancel()
-					if v := <-final; v.conn != nil || len(events) != 0 || time.Since(start) != 7350*time.Millisecond {
+					if v := <-final; v.conn != nil || len(events) != 0 || time.Since(start) != thirdDelay(host)+7*time.Second {
 						t.Fatal("shutdown did not promptly cancel both active dials and the pending handshake")
 					}
 					wantClosed(t, a.remote)
@@ -187,7 +221,7 @@ func TestPoolGitHubSlowDialAndServerHello(t *testing.T) {
 					t.Fatal("late GitHub reply was discarded")
 				}
 				v.conn.Close()
-				if elapsed := events.check(t, host, peers[2], true); elapsed != 11650*time.Millisecond {
+				if elapsed := events.check(t, host, peers[2], true); elapsed != 12*time.Second-thirdDelay(host) {
 					t.Fatal("incorrect winning duration", elapsed)
 				}
 			})

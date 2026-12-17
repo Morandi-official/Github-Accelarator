@@ -8,7 +8,10 @@ import (
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 )
 
-const slowWebBPS = 60 << 10
+const (
+	slowWebBPS  int64 = 60 << 10
+	slowEdgeBPS int64 = 128 << 10
+)
 
 // A slow first byte is a latency cost. Once a full sample is available,
 // distinguish it from slow sustained throughput.
@@ -22,13 +25,22 @@ func (p *peer) observed(now time.Time) bool {
 	return p.activeBPS > 0 && now.Sub(p.activeAt) < 30*time.Second && p.activeAt.After(p.lastBody)
 }
 func (p *peer) slow(now time.Time) bool {
-	if p.mainSite && p.observed(now) {
-		return p.activeBPS < slowWebBPS
+	limit := slowEdgeBPS
+	if p.mainSite {
+		limit = slowWebBPS
 	}
-	return p.body.Slow
+	if p.observed(now) {
+		return p.activeBPS < limit
+	}
+	if p.body.Slow {
+		return true
+	}
+	// A slow live transfer outlives the 30-second observation window
+	// until a fresh body sample or a fast observation clears it.
+	return !p.demoted.IsZero() && now.Sub(p.demoted) < 2*time.Minute
 }
 func (p *peer) rate(now time.Time) int64 {
-	if p.mainSite && p.observed(now) {
+	if p.observed(now) {
 		return p.activeBPS
 	}
 	return p.body.BPS
@@ -56,19 +68,28 @@ func (p *peer) recentSpeed(now time.Time) string {
 	return "暂无样本"
 }
 
-func (c *cycle) observeWeb(g *group, p *peer, bps int64, now time.Time) {
+func (c *cycle) observe(g *group, p *peer, bps int64, now time.Time) {
 	if bps <= 0 || !p.healthy(now) || c.relay == nil {
 		return
 	}
 	g.lastActivity = now
-	wasSlow := p.observed(now) && p.activeBPS < slowWebBPS
+	limit, name := slowWebBPS, "主站"
+	if g.host != web {
+		limit, name = slowEdgeBPS, g.host
+	}
+	wasSlow := p.observed(now) && p.activeBPS < limit
 	p.activeAt, p.activeBPS = now, bps
-	if bps < slowWebBPS && !wasSlow {
+	if bps < limit {
+		p.demoted = now
+	}
+	if bps < limit && !wasSlow {
 		// Re-evaluate the next connection. Never interrupt an existing
 		// transfer, guess its method, or replay any application data.
-		c.log.log(now, "主站 %s 活跃下行偏慢 %s，后续连接优先比较其他地址", p.ip, rateText(bps))
+		c.log.log(now, "%s %s 活跃下行偏慢 %s，后续连接优先比较其他地址", name, p.ip, rateText(bps))
 		g.nextCompare = now
 		p.nextBody = minTime(p.nextBody, now.Add(15*time.Second))
+	} else if bps >= limit {
+		p.demoted = time.Time{}
 	}
 }
 
