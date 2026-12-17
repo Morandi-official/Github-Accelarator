@@ -1,0 +1,68 @@
+name: Attach verified v0.6.9 packages
+on:
+  push:
+    branches: [packages/v0.6.9]
+    paths: [.github/workflows/attach.yml]
+permissions:
+  contents: read
+jobs:
+  attach:
+    permissions:
+      contents: write
+    if: github.repository == 'Morandi-official/Github-Accelarator' && github.actor == 'Morandi-official'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify files and attach to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach --quiet FETCH_HEAD
+          echo 'c538f3dec00ef5de4ef2b459f3ca71e491d2e59f65ffd6b423a549d232ce1eed  SHA256SUMS.txt' | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/485908654" --jq '[.draft, .tag_name, .author.login] | @tsv')
+          [[ "$draft" == $'true\tv0.6.9\tMorandi-official' ]]
+          while read -r hash name; do
+            gh release upload v0.6.9 "$name" --repo "$GITHUB_REPOSITORY"
+          done < SHA256SUMS.txt
+          gh release upload v0.6.9 SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+  windows:
+    if: github.repository == 'Morandi-official/Github-Accelarator' && github.actor == 'Morandi-official'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the actual Windows package, read-only selection and backup routes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "Github-Accelarator-v0.6.9-windows-amd64.zip"
+          $expected = "90f047c09023132f80dd3cb0b7449e8c625ea3ce4820914ac8bb973faebc279d"
+          if ((Get-FileHash $zip).Hash -ne $expected) {throw 'Bad package'}
+          Expand-Archive -LiteralPath $zip -DestinationPath portable
+          $exe = (Resolve-Path .\portable\ga.exe).Path
+          if ((& $exe version) -ne 'Github-Accelarator 0.6.9') {throw 'Bad executable version'}
+          $hostsFile = Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts'
+          $initial = (Get-FileHash $hostsFile).Hash
+          & $exe scan
+          if ($LASTEXITCODE -ne 0) {throw 'Selection failed for repository or Release'}
+          if ((Get-FileHash $hostsFile).Hash -ne $initial) {throw 'Read-only mode changed hosts'}
+          Write-Output 'PASS read-only candidate selection, Microsoft Windows hosts unchanged'
+          $repo = 'Morandi-official/Github-Accelarator'
+          curl.exe -fsS --retry 3 --max-time 45 "https://raw.githubusercontent.com/$repo/$env:GITHUB_SHA/$zip" -o backup.zip
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash backup.zip).Hash -ne $expected) {throw 'Raw package mismatch'}
+          curl.exe -fsS --retry 3 --max-time 45 -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/$repo/contents/$($zip)?ref=packages%2Fv0.6.9" -o api.zip
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash api.zip).Hash -ne $expected) {throw 'API package mismatch'}
+          Write-Output 'PASS identical backup packages from Raw and GitHub API'
+          & $exe git ls-remote https://github.com/concord-net/FlClash.git HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy Git mode failed' }
+          & $exe download -j 4 -o previous.zip "https://github.com/$repo/releases/download/v0.3.1/Github-Accelarator-v0.3.1-windows-amd64.zip"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash previous.zip).Hash -ne "0e4f9560f88dadbe2f9c0d3b9e56fa69c9b0d71f1870a3da202783e8532d4f85") { throw 'Legacy Release mode failed' }
+          Write-Output 'PASS FlClash repository Git access and CLI parallel download'
