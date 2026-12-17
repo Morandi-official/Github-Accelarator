@@ -212,16 +212,26 @@ func TestCampusBudgetAndCancellation(t *testing.T) {
 // AliDNS and DNSPod answer in about 60 ms; waiting for all of them delayed
 // every short-lived download before its first byte.
 func TestCampusPrimarySettlesWithoutSlowProviders(t *testing.T) {
+	var systems atomic.Int32
 	os := func(context.Context, string, string) ([]netip.Addr, error) {
+		systems.Add(1)
 		return []netip.Addr{netip.MustParseAddr("20.205.243.166")}, nil
 	}
 	var queries atomic.Int32
+	var slowEntered atomic.Int32
+	slowReady := make(chan struct{})
 	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
 		queries.Add(1)
 		if req.URL.Host == "dns.google" || req.URL.Host == "cloudflare-dns.com" {
+			if slowEntered.Add(1) == 2 {
+				close(slowReady)
+			}
 			<-req.Context().Done()
 			return nil, req.Context().Err()
 		}
+		// Keep fast answers behind the blocked providers so the settle
+		// timer always starts with every DoH request in flight.
+		<-slowReady
 		return dnsPayload(strings.ReplaceAll(aReply, "GitHub.com", req.URL.Query().Get("name"))), nil
 	})}
 	start := time.Now()
@@ -230,8 +240,8 @@ func TestCampusPrimarySettlesWithoutSlowProviders(t *testing.T) {
 	if elapsed > 800*time.Millisecond {
 		t.Fatalf("primary lookup waited for blocked providers: %v", elapsed)
 	}
-	if queries.Load() != 5 {
-		t.Fatalf("all providers should still be launched, got %d", queries.Load())
+	if queries.Load() != 4 || systems.Load() != 1 {
+		t.Fatalf("all providers should still be launched, got %d DoH, %d system", queries.Load(), systems.Load())
 	}
 	sources := map[string]bool{}
 	for _, b := range got {
