@@ -137,6 +137,12 @@ func Client(router *route.Manager) *http.Client {
 // APIClient is for the public repository dialog. It can resolve the download
 // without opening a connection to github.com, even for a pasted direct link.
 func APIClient(router *route.Manager) *http.Client {
+	// The signed attachment URL always lands on the asset host. Start its
+	// DNS lookup and certificate checks while the API metadata requests run
+	// so following the redirect does not wait for discovery serially.
+	if router != nil {
+		router.Prewarm(assets)
+	}
 	return downloadClient(router, true)
 }
 

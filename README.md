@@ -2,7 +2,7 @@
 
 **Windows 10 / 11 x64 的 GitHub 连接优选工具。** 登录校园网后双击 `ga.exe`，继续使用平时的浏览器、IDE 和 HTTPS Git。程序在本机为每个新连接从多个可用的 GitHub 地址中选路。遇到某个 IP 刚才能用、现在超时的情况，下一条连接有机会换到别的 IP。
 
-[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.10/Github-Accelarator-v0.6.10-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.10/Github-Accelarator-v0.6.10-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.10) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
+[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.11/Github-Accelarator-v0.6.11-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.11/Github-Accelarator-v0.6.11-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.11) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
 
 ## 启动和恢复
 
@@ -33,8 +33,8 @@
 只要 GitHub API 仍然可用，就可以在 PowerShell 从官方仓库的备用分支下载同一份 ZIP。下载完核对哈希再解压。
 
 ```powershell
-curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.10-windows-amd64.zip?ref=packages%2Fv0.6.10" -o GA-0.6.10.zip
-Get-FileHash .\GA-0.6.10.zip -Algorithm SHA256
+curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.11-windows-amd64.zip?ref=packages%2Fv0.6.11" -o GA-0.6.11.zip
+Get-FileHash .\GA-0.6.11.zip -Algorithm SHA256
 ```
 
 ## 怎样判断能否使用
@@ -78,7 +78,7 @@ curl.exe -sS --noproxy "*" --max-time 30 -o NUL -w "ip=%{remote_ip} http=%{http_
 
 ## 如何选路
 
-- **发现地址**。优先为下表七个域名查询系统 DNS 和四家加密 DNS，其他 GitHub 域名分批检查。系统 DNS 返回且至少一个加密来源返回，或两个加密来源返回后，主站等七个域名最多再等约 200 毫秒即继续，不再等待被阻断的 DoH 服务耗尽 2 秒预算，因此短时下载建立首个连接前不会逐个域名空等。其他域名轮换单个加密来源时，最近失败过的来源约 10 分钟内不作为首选，10 分钟后重试一次，避免被阻断的 DoH 服务反复成为首选而拖慢其他域名解析。没有可用 IPv6 默认路由时跳过 AAAA。读取本网络 24 小时内验证过的地址，仍需逐一重新验证。在线获取的 GitHub 官方网段用于评分。剔除六条已知异常公网应答和非公网地址。主站、www 和 Gist 不采用已知的 GitHub 文件与静态资源服务器地址。详见[候选来源、有效期和缓存](docs/pin-dns.md)。
+- **发现地址**。优先为下表七个域名查询系统 DNS 和四家加密 DNS，其他 GitHub 域名分批检查。系统 DNS 返回且至少一个加密来源返回，或两个加密来源返回后，主站等七个域名最多再等约 200 毫秒即继续，不再等待被阻断的 DoH 服务耗尽 2 秒预算，因此短时下载建立首个连接前不会逐个域名空等。其他域名轮换单个加密来源时，最近失败过的来源约 10 分钟内不作为首选，10 分钟后重试一次，避免被阻断的 DoH 服务反复成为首选而拖慢其他域名解析。下载 Release 附件时，程序会在请求 GitHub API 元数据的同时并行开始附件服务器（`release-assets.githubusercontent.com`）的解析与候选验证，缩短建立首个连接前的等待。没有可用 IPv6 默认路由时跳过 AAAA。读取本网络 24 小时内验证过的地址，仍需逐一重新验证。在线获取的 GitHub 官方网段用于评分。剔除六条已知异常公网应答和非公网地址。主站、www 和 Gist 不采用已知的 GitHub 文件与静态资源服务器地址。详见[候选来源、有效期和缓存](docs/pin-dns.md)。
 - **建立接力**。直连时只在 `127.0.73.1` 至 `127.0.73.30` 的 30 个独立回环地址上分别监听 TCP 443。握手域名与入口不符时拒绝转发。每个域名有候选通过对应域名的 TLS 证书验证后，就可以写入该域名的回环映射，无需等到整轮正文和 Edge 检测结束。没有任何通过证书验证的地址时，不会把请求发给未知 IP。任一入口被占用时释放其他监听，自动退回逐域公网 IP 模式。
 - **新连接选路**。只接受本机连接和清单中的精确 TLS 服务名。对可重复的 ClientHello，主站首选先发起连接，500 毫秒后仍未选出上游再尝试第二个；其他服务首选先发起，400 毫秒后尝试第二个。第二路发起 350 毫秒后仍未选出时尝试第三个，前一路提前失败则立即尝试下一条。选择最先返回有效 ServerHello 开头的一路，由浏览器或 Git 自己完成 TLS 和证书校验。分片或含早期数据的握手只走一路。不会重复发送登录、下载、提交或推送请求，不安装证书，不解密 HTTPS。
 - 新连接优先使用最近一分钟正文实测良好、成功率达标的主站 IP。首字节延迟和吞吐分开评分。前 64 KiB 超过 8 秒或主站正文低于 60 KiB/s 会降低优先级。其他域名按正文实测吞吐拉开评分差距；Release 附件和页面资源的大样本低于 128 KiB/s 时降级，Raw、头像等小样本只按首字节和完整性判断，不用小文件速率评价线路。能完整读取的慢线路可作为备用。常用域名首选 IP 在温和、快速模式下分别约每 15、8 秒复核握手。主站持续使用时分别约每 30、15 秒复测首选正文，并轮换抽测备用地址。空闲时降低频率。其他域名正文通常每 5 分钟复测，活跃下行偏慢时约 15 秒内提前复测。
