@@ -35,9 +35,12 @@ func (p *peer) slow(now time.Time) bool {
 	if p.body.Slow {
 		return true
 	}
-	// A slow live transfer outlives the 30-second observation window
-	// until a fresh body sample or a fast observation clears it.
-	return !p.demoted.IsZero() && now.Sub(p.demoted) < 2*time.Minute
+	// A slow live transfer stays demoted until live traffic on the same
+	// address is fast again. A single-stream body sample cannot prove
+	// multiplexed throughput: edges seen collapsing at 24-80 KiB/s under
+	// a browser page load still reported 200-340 KiB/s for one 87 KB
+	// CSS file. Probe timeouts and quarantine do not clear it either.
+	return !p.demoted.IsZero()
 }
 func (p *peer) rate(now time.Time) int64 {
 	if p.observed(now) {
