@@ -122,7 +122,6 @@ func (p *peer) quarantine(now time.Time, d time.Duration, transient bool) {
 		return
 	}
 	p.activeAt, p.activeBPS = time.Time{}, 0
-	p.demoted = time.Time{}
 	p.blockedAt, p.blocked, p.transient = now, now.Add(d), transient
 	p.nextTLS, p.nextBody, p.lastBody = p.blocked, p.blocked, time.Time{}
 }

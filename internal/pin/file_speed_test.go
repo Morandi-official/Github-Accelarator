@@ -83,16 +83,24 @@ func TestFileEdgeLiveObservationDemotesSlowEdge(t *testing.T) {
 	if picks := relayPicks(ranked, at); len(picks) == 0 || picks[0] != fast.ip {
 		t.Fatal("relay picks did not start with the fast edge", picks)
 	}
-	// The demotion outlives the 30-second observation window until a fresh
-	// full-size body sample or a fast observation clears it.
+	// The demotion outlives the 30-second observation window and is not
+	// cleared by a single-stream body sample: on campus edges that
+	// collapsed under a 16-stream page load still returned 200-340 KiB/s
+	// for one 87 KB CSS file, which previously re-preferred the slow edge
+	// within seconds and made every other connection land on it again.
 	later := at.Add(40 * time.Second)
 	if slow.observed(later) || !slow.slow(later) || slow.preferred(later) {
 		t.Fatal("slow demotion expired before fresh evidence")
 	}
 	restored := later.Add(time.Second)
 	c.receive(event{kind: "正文", host: release, ip: slow.ip, s: pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond}}, restored)
-	if !slow.preferred(restored) || slow.slow(restored) || !slow.demoted.IsZero() {
-		t.Fatal("fresh fast body sample did not restore preference")
+	if slow.preferred(restored) || !slow.slow(restored) || slow.demoted.IsZero() {
+		t.Fatal("single-stream body sample cleared a live slow demotion")
+	}
+	// Without fast live traffic the demotion does not expire on a timer.
+	long := at.Add(30 * time.Minute)
+	if !slow.slow(long) || slow.preferred(long) {
+		t.Fatal("slow demotion expired without fast live traffic")
 	}
 	// A fast live transfer also clears the demotion.
 	c.receive(event{kind: "下行", host: release, ip: slow.ip, s: pinprobe.Sample{BPS: 10 << 10}}, restored.Add(time.Second))
@@ -103,6 +111,36 @@ func TestFileEdgeLiveObservationDemotesSlowEdge(t *testing.T) {
 	c.receive(event{kind: "下行", host: release, ip: slow.ip, s: pinprobe.Sample{BPS: 2 << 20}}, recovered)
 	if !slow.preferred(recovered) || slow.slow(recovered) || slow.rate(recovered) != 2<<20 {
 		t.Fatal("fast live transfer did not restore preference")
+	}
+}
+
+// A probe timeout must not wipe a demotion earned by a slow live page
+// load, otherwise the address returns to the front as soon as the short
+// quarantine ends.
+func TestQuarantineKeepsLiveSlowDemotion(t *testing.T) {
+	now := time.Now()
+	c, g := hostCase(t, release, true, now)
+	p := &peer{ip: netip.MustParseAddr("185.199.110.133")}
+	p.sample(now, "TLS", pinprobe.Sample{TCP: 100 * time.Millisecond, TLS: 200 * time.Millisecond})
+	p.sample(now, "正文", pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond, TLS: 200 * time.Millisecond})
+	g.peers[p.ip] = p
+	at := now.Add(time.Second)
+	c.receive(event{kind: "下行", host: release, ip: p.ip, s: pinprobe.Sample{BPS: 24 << 10}}, at)
+	if p.demoted.IsZero() {
+		t.Fatal("slow live transfer not demoted")
+	}
+	p.quarantine(at, 30*time.Second, true)
+	if p.demoted.IsZero() {
+		t.Fatal("quarantine cleared live slow demotion")
+	}
+	after := at.Add(31 * time.Second)
+	p.sample(after, "TLS", pinprobe.Sample{TCP: 100 * time.Millisecond, TLS: 200 * time.Millisecond})
+	p.sample(after, "正文", pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond, TLS: 200 * time.Millisecond})
+	if !p.healthy(after) || !p.content(after) {
+		t.Fatal("peer did not recover after quarantine")
+	}
+	if p.preferred(after) || !p.slow(after) {
+		t.Fatal("recovered peer jumped ahead of the fast edge without live traffic")
 	}
 }
 
