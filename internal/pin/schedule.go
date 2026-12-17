@@ -131,9 +131,9 @@ func (c *cycle) receive(e event, now time.Time) {
 		}
 		c.log.log(now, "临时浏览器 %s", c.edgeStatus)
 	case "下行":
-		if g != nil && g.host == web {
+		if g != nil {
 			if p := g.peers[e.ip]; p != nil {
-				c.observeWeb(g, p, e.s.BPS, now)
+				c.observe(g, p, e.s.BPS, now)
 			}
 		}
 	case "首段":
@@ -170,6 +170,12 @@ func (c *cycle) receive(e event, now time.Time) {
 			if e.s.Status == "" && g.host == raw && e.s.BPS > 0 && e.s.BPS < 20<<10 {
 				e.s.Slow = true
 			}
+			// Only hosts with large body samples give a meaningful rate.
+			// Small README or avatar replies are dominated by first-byte
+			// latency and must not be treated as slow edges.
+			if e.s.Status == "" && (g.host == release || g.host == assetsHost) && e.s.BPS > 0 && e.s.BPS < slowEdgeBPS {
+				e.s.Slow = true
+			}
 			if e.s.Status == "" && g.host == web && e.s.CSS != "" {
 				c.css = e.s.CSS
 			}
@@ -198,6 +204,10 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		}
 		p.record(now, e.kind, e.s, c.cfg.fast)
+		if e.kind == "正文" && e.s.Status == "" && (g.host == web || g.host == release || g.host == assetsHost) {
+			// Only full-size body samples can clear a live slow demotion.
+			p.demoted = time.Time{}
+		}
 		if e.s.Status == "" && e.kind != "接力" {
 			g.lastHandshake = now
 			if e.kind == "TLS" {
@@ -467,13 +477,22 @@ func (c *cycle) sampleBody(g *group, ready []*peer, now time.Time) {
 	}
 	// Once two addresses can transfer a representative response, avoid
 	// continuously consuming bandwidth with third and fourth speed tests.
+	// A peer whose re-measure is due (for example after a slow live
+	// transfer) is never skipped because another peer looks healthy.
+	due := false
+	for _, p := range ready {
+		if !p.tlsBusy && !p.bodyBusy && !now.Before(p.nextBody) {
+			due = true
+			break
+		}
+	}
 	tested := 0
 	for _, p := range ready {
 		if p.tlsBusy || now.Before(p.nextBody) {
 			if p.content(now) && !p.body.Slow {
 				tested++
 			}
-			if tested >= 2 || tested == 1 && !essential(host) {
+			if !due && (tested >= 2 || tested == 1 && !essential(host)) {
 				return
 			}
 			continue

@@ -24,9 +24,21 @@ import (
 const (
 	maxPeers    = 3
 	maxSessions = 64
-	webLead     = 200 * time.Millisecond
-	thirdDelay  = 350 * time.Millisecond
+	// A preferred peer is the one with the best recent transfer rate, not
+	// the quickest handshake. It gets a head start long enough to finish a
+	// normal TCP+TLS ServerHello before a faster-handshaking backup can
+	// win; on campus links the two can differ by 300-700 ms.
+	webLead  = 500 * time.Millisecond
+	peerLead = 400 * time.Millisecond
+	thirdGap = 350 * time.Millisecond
 )
+
+func thirdDelay(host string) time.Duration {
+	if host == "github.com" {
+		return webLead + thirdGap
+	}
+	return peerLead + thirdGap
+}
 
 type bindFunc func(context.Context, netip.Addr) (net.Listener, error)
 
@@ -314,14 +326,19 @@ func (s *Server) race(parent context.Context, host string, peers []netip.Addr, h
 			done <- outcome{v, ip, time.Since(start)}
 		}()
 	}
-	// Prefer the ranked web endpoint over a faster handshake on a
-	// slower transfer path. Keep the existing upper bound on when the
-	// third attempt starts. An early failure advances the next dial.
+	// Prefer the highest-ranked endpoint over a faster handshake on a
+	// slower transfer path. Every host gives its first choice a head
+	// start; the third attempt follows a fixed gap after the second.
+	// An early failure advances the next dial immediately.
 	var second, third <-chan time.Time
+	lead := peerLead
+	if host == "github.com" {
+		lead = webLead
+	}
 	launch(peers[0])
 	if len(peers) > 1 {
-		if s.pick != nil && host == "github.com" {
-			timer := time.NewTimer(webLead)
+		if s.pick != nil {
+			timer := time.NewTimer(lead)
 			defer timer.Stop()
 			second = timer.C
 		} else {
@@ -330,7 +347,7 @@ func (s *Server) race(parent context.Context, host string, peers []netip.Addr, h
 	}
 	if len(peers) == maxPeers {
 		if s.pick != nil {
-			timer := time.NewTimer(thirdDelay)
+			timer := time.NewTimer(thirdDelay(host))
 			defer timer.Stop()
 			third = timer.C
 		} else {

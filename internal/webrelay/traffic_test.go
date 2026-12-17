@@ -17,14 +17,17 @@ import (
 func TestWebSpeedRequiresActiveTransfer(t *testing.T) {
 	s := &Server{}
 	ip := netip.MustParseAddr("192.0.2.23")
+	host := "github.githubassets.com"
 	var samples []int64
-	s.ObserveWeb(func(peer netip.Addr, bps int64) {
+	var gotHost string
+	s.Observe(func(h string, peer netip.Addr, bps int64) {
+		gotHost = h
 		if peer != ip {
 			t.Errorf("wrong peer %s", peer)
 		}
 		samples = append(samples, bps)
 	})
-	stream := &webStream{server: s, peer: ip}
+	stream := &webStream{server: s, host: host, peer: ip}
 	now := time.Now()
 	add := func(delay, wait time.Duration, n int) {
 		start := now.Add(delay)
@@ -46,26 +49,22 @@ func TestWebSpeedRequiresActiveTransfer(t *testing.T) {
 	if len(samples) != 0 {
 		t.Fatalf("idle events measured as download %v", samples)
 	}
-	// Resume after a gap, then transfer 16 KiB/s and finally 128 KiB/s.
-	add(0, 5*time.Second, 16<<10)
+	// Resume after a gap: a slow trickle is a real transfer and must be
+	// reported so a stalled edge can be demoted after a page load.
+	add(0, 5*time.Second, 8<<10)
 	for range 3 {
-		add(0, time.Second, 16<<10)
+		add(0, time.Second, 8<<10)
 	}
-	if len(samples) != 0 {
-		t.Fatal("sample under 64 KiB")
+	if len(samples) != 1 || samples[0] != 8<<10 || gotHost != host {
+		t.Fatalf("slow rate or sample host %v %q", samples, gotHost)
 	}
-	add(0, time.Second, 16<<10)
-	for range 11 {
-		add(0, time.Second/4, 32<<10)
+	for range 3 {
+		add(0, time.Second, 64<<10)
 	}
-	if len(samples) != 1 || samples[0] != 16<<10 {
-		t.Fatalf("low rate or sample interval %v", samples)
-	}
-	add(0, time.Second/4, 32<<10)
-	if len(samples) != 2 || samples[1] != 128<<10 {
+	if len(samples) != 2 || samples[1] != 64<<10 {
 		t.Fatalf("high rate %v", samples)
 	}
-	s.ObserveWeb(nil)
+	s.Observe(nil)
 	for range 8 {
 		add(0, time.Second, 32<<10)
 	}
@@ -86,13 +85,14 @@ func TestWebSpeedForwardsOriginalBytesAndHalfCloses(t *testing.T) {
 		host   string
 		enable bool
 		want   int64
-	}{{"github.com", true, 32 << 10}, {"github.com", false, 0}, {"api.github.com", true, 0}} {
+	}{{"github.com", true, 32 << 10}, {"github.com", false, 0}, {"github.githubassets.com", true, 32 << 10}} {
 		synctest.Test(t, func(t *testing.T) {
 			s := &Server{}
 			ip := netip.MustParseAddr("192.0.2.3")
 			var bps int64
+			var gotHost string
 			if tc.enable {
-				s.ObserveWeb(func(_ netip.Addr, rate int64) { bps += rate })
+				s.Observe(func(host string, _ netip.Addr, rate int64) { gotHost, bps = host, bps+rate })
 			}
 			a, b := net.Pipe()
 			defer a.Close()
@@ -120,8 +120,8 @@ func TestWebSpeedForwardsOriginalBytesAndHalfCloses(t *testing.T) {
 			}
 			a.Close()
 			<-done
-			if bps != tc.want || !client.halfClosed {
-				t.Fatal(tc, bps, client.halfClosed)
+			if bps != tc.want || !client.halfClosed || tc.enable && gotHost != tc.host {
+				t.Fatal(tc, bps, gotHost, client.halfClosed)
 			}
 			// A client may still have upstream data after this direction closes.
 			go d.Write([]byte{1})
@@ -140,13 +140,13 @@ func TestWebSpeedConcurrentObserverChange(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 1000 {
-			s.ObserveWeb(func(netip.Addr, int64) {})
-			s.ObserveWeb(nil)
+			s.Observe(func(string, netip.Addr, int64) {})
+			s.Observe(nil)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		stream := &webStream{server: s}
+		stream := &webStream{server: s, host: "github.com"}
 		now := time.Now()
 		for range 3000 {
 			stream.sample(now, now.Add(time.Second), 32<<10)
