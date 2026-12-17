@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	slowWebBPS  = 60 << 10
-	slowEdgeBPS = 128 << 10
+	slowWebBPS  int64 = 60 << 10
+	slowEdgeBPS int64 = 128 << 10
 )
 
 // A slow first byte is a latency cost. Once a full sample is available,
