@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Morandi-official/Github-Accelarator/internal/tunnel"
@@ -31,6 +32,72 @@ var campusProviders = [...]campusProvider{
 	{retryOnlyProvider, "/resolve", "DNSPod", providers[retryOnlyProvider]},
 	{"dns.google", "/resolve", "Google", providers["dns.google"]},
 	{"cloudflare-dns.com", "/dns-query", "Cloudflare", [2]string{"1.1.1.1", "2606:4700:4700::1111"}},
+}
+
+// DoH health is shared across names so a blocked endpoint is not chosen
+// first for extended names after it has failed. A failed provider is
+// avoided for ten minutes, then retried once in case the network changed.
+const providerRetryAfter = 10 * time.Minute
+
+type dohHealth struct {
+	lastOK   atomic.Int64
+	lastFail atomic.Int64
+}
+
+func (h *dohHealth) record(ok bool, now time.Time) {
+	if ok {
+		h.lastOK.Store(now.UnixNano())
+	} else {
+		h.lastFail.Store(now.UnixNano())
+	}
+}
+
+func (h *dohHealth) healthy(now time.Time) bool {
+	ok, fail := h.lastOK.Load(), h.lastFail.Load()
+	if fail == 0 || fail <= ok {
+		return true
+	}
+	return now.UnixNano()-fail >= int64(providerRetryAfter)
+}
+
+var campusHealth [len(campusProviders)]dohHealth
+
+// extendedPrimary is the rotating first provider for names outside the
+// primary set: one encrypted source per lookup, with a backup only when
+// it is slow or empty.
+func extendedPrimary(host string, now time.Time) int {
+	i := int(now.Unix() / 300)
+	for _, b := range []byte(host) {
+		i += int(b)
+	}
+	return i & 3
+}
+
+// pickProvider keeps the rotation unless the chosen provider recently
+// failed, then continues the rotation among providers that are answering.
+// On campus networks Google and Cloudflare time out at 2 s while AliDNS
+// and DNSPod answer quickly; without this, half of the five-minute windows
+// made every extended lookup wait for a blocked primary's dial timeout.
+func pickProvider(rotated int, now time.Time, exclude int) int {
+	if rotated != exclude && campusHealth[rotated].healthy(now) {
+		return rotated
+	}
+	var healthy []int
+	for i := range campusProviders {
+		if i != exclude && campusHealth[i].healthy(now) {
+			healthy = append(healthy, i)
+		}
+	}
+	if len(healthy) == 0 {
+		if rotated == exclude {
+			return (exclude + 1) % len(campusProviders)
+		}
+		return rotated
+	}
+	if rotated == exclude {
+		return healthy[0]
+	}
+	return healthy[rotated%len(healthy)]
 }
 
 // Keep separate connection pools so an IPv4-only network cannot reuse a
@@ -135,9 +202,21 @@ func campus(parent context.Context, host string, ipv6 bool, system systemLookup,
 	ask := func(i int) {
 		p := campusProviders[i]
 		endpoint := "https://" + p.host + p.path
-		launch(1+i, p.source, func() []netip.Addr { return queryDNS(ctx, client, endpoint, host, 1, false) })
+		query := func(typ int) func() []netip.Addr {
+			return func() []netip.Addr {
+				ips := queryDNS(ctx, client, endpoint, host, typ, false)
+				// Caller cancellation says nothing about the provider. An
+				// internal cutoff (settle or budget) means it did not answer
+				// in time, which is exactly what extended names should avoid.
+				if parent.Err() == nil {
+					campusHealth[i].record(len(ips) > 0, now)
+				}
+				return ips
+			}
+		}
+		launch(1+i, p.source, query(1))
 		if ipv6 {
-			launch(1+familySize+i, p.source, func() []netip.Addr { return queryDNS(ctx, client, endpoint, host, 28, false) })
+			launch(1+familySize+i, p.source, query(28))
 		}
 	}
 	var backup <-chan time.Time
@@ -149,16 +228,16 @@ func campus(parent context.Context, host string, ipv6 bool, system systemLookup,
 	} else {
 		// Extended names have limited traffic. Rotate a single primary by
 		// name and time, with a second provider only if slow or empty.
-		i := int(now.Unix() / 300)
-		for _, b := range []byte(host) {
-			i += int(b)
-		}
-		i &= 3
+		// Recently failed providers are skipped so a blocked DoH endpoint
+		// does not become the primary for five minutes at a time.
+		i := extendedPrimary(host, now)
 		second = (i + 1) % 2 // DNSPod for AliDNS/Google, AliDNS for DNSPod/Cloudflare
 		if host == "gist.github.com" {
 			// Prefer DNSPod and rotate the independent fallback.
 			i, second = 1, 2+i%2
 		}
+		i = pickProvider(i, now, -1)
+		second = pickProvider(second, now, i)
 		ask(i)
 		backup = time.After(budget / 4)
 	}

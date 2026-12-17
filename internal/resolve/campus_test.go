@@ -3,6 +3,7 @@ package resolve
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -260,6 +261,98 @@ func TestCampusPrimarySettlesWithoutSlowProviders(t *testing.T) {
 	got = campus(context.Background(), "api.github.com", false, stalled, client, campusDate, 2*time.Second)
 	if elapsed = time.Since(start); elapsed > 800*time.Millisecond || len(got) < 2 {
 		t.Fatalf("stalled OS lookup held encrypted answers: %v %v", elapsed, got)
+	}
+}
+
+func resetCampusHealth() {
+	for i := range campusHealth {
+		campusHealth[i].lastOK.Store(0)
+		campusHealth[i].lastFail.Store(0)
+	}
+}
+
+// A blocked DoH provider must not stay the rotating primary for extended
+// names. Campus networks time out Google and Cloudflare at 2 s; previously
+// half of the five-minute windows made extended lookups such as objects or
+// github-releases wait for that dial timeout before the backup answered.
+func TestCampusExtendedNamesPreferHealthyProviders(t *testing.T) {
+	resetCampusHealth()
+	defer resetCampusHealth()
+	const host = "objects.githubusercontent.com"
+	os := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("20.205.243.166")}, nil
+	}
+	var mu sync.Mutex
+	blocked := map[string]int{}
+	var queries atomic.Int32
+	client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		queries.Add(1)
+		mu.Lock()
+		blocked[req.URL.Host]++
+		mu.Unlock()
+		if req.URL.Host == "dns.google" || req.URL.Host == "cloudflare-dns.com" {
+			return nil, errors.New("blocked")
+		}
+		return dnsPayload(strings.ReplaceAll(aReply, "GitHub.com", req.URL.Query().Get("name"))), nil
+	})}
+	window := func(after time.Time, provider int) time.Time {
+		t := after.Truncate(5 * time.Minute)
+		for extendedPrimary(host, t) != provider {
+			t = t.Add(5 * time.Minute)
+		}
+		return t
+	}
+	sources := func(got []CampusBatch) map[string]bool {
+		out := map[string]bool{}
+		for _, b := range got {
+			out[b.Source] = true
+		}
+		return out
+	}
+	// First lookup rotates onto Google, fails, and falls back to a backup.
+	first := window(campusDate, 2)
+	got := campus(context.Background(), host, false, os, client, first, 2*time.Second)
+	if s := sources(got); !s["DNSPod"] || s["Google"] {
+		t.Fatalf("expected DNSPod backup after Google failure, got %v", got)
+	}
+	if campusHealth[2].healthy(first.Add(time.Minute)) {
+		t.Fatal("failed provider should be avoided during the cooldown")
+	}
+	// Cloudflare is blocked too (as on campus networks).
+	campusHealth[3].record(false, first)
+	queries.Store(0)
+	mu.Lock()
+	clear(blocked)
+	mu.Unlock()
+	start := time.Now()
+	got = campus(context.Background(), host, false, os, client, first.Add(time.Minute), 2*time.Second)
+	elapsed := time.Since(start)
+	mu.Lock()
+	google, cloudflare := blocked["dns.google"], blocked["cloudflare-dns.com"]
+	mu.Unlock()
+	if elapsed > 300*time.Millisecond || queries.Load() != 1 || google != 0 || cloudflare != 0 {
+		t.Fatalf("blocked providers should be skipped: %v queries=%d google=%d cloudflare=%d", elapsed, queries.Load(), google, cloudflare)
+	}
+	if s := sources(got); !s["AliDNS"] && !s["DNSPod"] {
+		t.Fatalf("expected a healthy encrypted source, got %v", got)
+	}
+	// After the cooldown a failed provider is retried in case the network changed.
+	later := window(first.Add(providerRetryAfter+time.Minute), 2)
+	if !campusHealth[2].healthy(later) {
+		t.Fatal("failed provider should be retried after the cooldown")
+	}
+	queries.Store(0)
+	mu.Lock()
+	clear(blocked)
+	mu.Unlock()
+	if got = campus(context.Background(), host, false, os, client, later, 2*time.Second); len(got) == 0 {
+		t.Fatal("retried provider failure should still fall back")
+	}
+	mu.Lock()
+	google = blocked["dns.google"]
+	mu.Unlock()
+	if google != 1 {
+		t.Fatalf("failed provider should be retried once after cooldown, got %d", google)
 	}
 }
 
