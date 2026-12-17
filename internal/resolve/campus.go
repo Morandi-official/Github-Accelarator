@@ -169,12 +169,28 @@ func campus(parent context.Context, host string, ipv6 bool, system systemLookup,
 		backup = nil
 		second = -1
 	}
+	var systemPending int
+	if host != "gist.github.com" {
+		systemPending = 1
+		if ipv6 {
+			systemPending = 2
+		}
+	}
+	encrypted := 0
+	var settle <-chan time.Time
+	settleDelay := min(budget/2, 200*time.Millisecond)
+	early := primaryName(host)
 collect:
 	for pending > 0 {
 		select {
 		case a := <-results:
 			pending--
 			batches[a.index] = a.batch
+			if a.index%familySize == 0 {
+				systemPending--
+			} else if len(a.batch.IPs) > 0 {
+				encrypted++
+			}
 			if a.index%familySize != 0 && len(a.batch.IPs) > 0 {
 				backup = nil
 				second = -1
@@ -182,6 +198,18 @@ collect:
 			if pending == 0 {
 				startBackup()
 			}
+			// Primary names launch every source at once. Once independent
+			// answers are in, give the remaining fast providers a short
+			// settle window instead of waiting for blocked DoH endpoints
+			// to consume the whole budget: on campus networks Google and
+			// Cloudflare time out at 2 s while AliDNS and DNSPod answer in
+			// about 60 ms, which previously delayed every first connection
+			// of a short-lived download by about two seconds per host.
+			if early && settle == nil && (encrypted >= 2 || encrypted >= 1 && systemPending == 0) {
+				settle = time.After(settleDelay)
+			}
+		case <-settle:
+			break collect
 		case <-backup:
 			startBackup()
 		case <-ctx.Done():
