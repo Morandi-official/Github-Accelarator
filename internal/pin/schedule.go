@@ -204,6 +204,9 @@ func (c *cycle) receive(e event, now time.Time) {
 			}
 		}
 		p.record(now, e.kind, e.s, c.cfg.fast)
+		if e.kind == "正文" && e.s.Status == "" {
+			c.recoverDemotion(g, p, now)
+		}
 		if e.s.Status == "" && e.kind != "接力" {
 			g.lastHandshake = now
 			if e.kind == "TLS" {
