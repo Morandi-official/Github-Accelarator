@@ -42,6 +42,33 @@ func (p *peer) slow(now time.Time) bool {
 	// CSS file. Probe timeouts and quarantine do not clear it either.
 	return !p.demoted.IsZero()
 }
+
+// A demotion only affects routing while another preferred edge can take
+// the next connection. When no other edge is preferred, the relay already
+// sends traffic to this address, so an idle client never produces the fast
+// live reading needed to clear the flag and the row stays "传输慢" even
+// though fresh full-body probes are fast. In that case a fresh body sample
+// above the live threshold restores the normal status. When another
+// preferred edge exists, the demotion stays sticky as before.
+func (c *cycle) recoverDemotion(g *group, p *peer, now time.Time) {
+	if p.demoted.IsZero() || !p.healthy(now) || !p.content(now) || !p.lastBody.After(p.demoted) {
+		return
+	}
+	limit := slowEdgeBPS
+	if p.mainSite {
+		limit = slowWebBPS
+	}
+	if p.body.BPS < limit {
+		return
+	}
+	for _, q := range g.peers {
+		if q != p && q.preferred(now) {
+			return
+		}
+	}
+	p.demoted = time.Time{}
+	c.log.log(now, "%s %s 无其他优先地址，正文复测达标，解除偏慢标记", g.host, p.ip)
+}
 func (p *peer) rate(now time.Time) int64 {
 	if p.observed(now) {
 		return p.activeBPS

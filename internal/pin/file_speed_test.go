@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Morandi-official/Github-Accelarator/internal/hostfile"
 	"github.com/Morandi-official/Github-Accelarator/internal/pinprobe"
 	"github.com/Morandi-official/Github-Accelarator/internal/route"
 )
@@ -124,6 +125,10 @@ func TestQuarantineKeepsLiveSlowDemotion(t *testing.T) {
 	p.sample(now, "TLS", pinprobe.Sample{TCP: 100 * time.Millisecond, TLS: 200 * time.Millisecond})
 	p.sample(now, "正文", pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond, TLS: 200 * time.Millisecond})
 	g.peers[p.ip] = p
+	other := &peer{ip: netip.MustParseAddr("185.199.108.133")}
+	other.sample(now, "TLS", pinprobe.Sample{TCP: 100 * time.Millisecond, TLS: 200 * time.Millisecond})
+	other.sample(now, "正文", pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond, TLS: 200 * time.Millisecond})
+	g.peers[other.ip] = other
 	at := now.Add(time.Second)
 	c.receive(event{kind: "下行", host: release, ip: p.ip, s: pinprobe.Sample{BPS: 24 << 10}}, at)
 	if p.demoted.IsZero() {
@@ -135,12 +140,45 @@ func TestQuarantineKeepsLiveSlowDemotion(t *testing.T) {
 	}
 	after := at.Add(31 * time.Second)
 	p.sample(after, "TLS", pinprobe.Sample{TCP: 100 * time.Millisecond, TLS: 200 * time.Millisecond})
-	p.sample(after, "正文", pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond, TLS: 200 * time.Millisecond})
+	c.receive(event{kind: "正文", host: release, ip: p.ip, s: pinprobe.Sample{Bytes: 512 << 10, BPS: 2 << 20, TTFB: 300 * time.Millisecond, TLS: 200 * time.Millisecond}}, after)
 	if !p.healthy(after) || !p.content(after) {
 		t.Fatal("peer did not recover after quarantine")
 	}
 	if p.preferred(after) || !p.slow(after) {
 		t.Fatal("recovered peer jumped ahead of the fast edge without live traffic")
+	}
+}
+
+// A slow live transfer used to leave the only usable edge marked "传输慢"
+// forever while the user was idle: the relay already sends traffic to that
+// edge, so no new fast live reading arrives to clear the flag. A fresh
+// full-body sample above the live threshold must restore the normal status
+// when no other preferred edge exists.
+func TestSoleDemotedEdgeRecoversAfterFastBodyProbe(t *testing.T) {
+	now := time.Now()
+	c, g := hostCase(t, assetsHost, true, now)
+	c.applied[assetsHost] = hostfile.RelayAddr(assetsHost)
+	p := &peer{ip: netip.MustParseAddr("185.199.111.215")}
+	p.sample(now, "TLS", pinprobe.Sample{TCP: 70 * time.Millisecond, TLS: 80 * time.Millisecond})
+	p.sample(now, "正文", pinprobe.Sample{Bytes: 87305, BPS: 343389, TTFB: 236 * time.Millisecond, TLS: 80 * time.Millisecond})
+	g.peers[p.ip] = p
+	at := now.Add(time.Second)
+	c.receive(event{kind: "下行", host: assetsHost, ip: p.ip, s: pinprobe.Sample{BPS: 34 << 10}}, at)
+	if p.demoted.IsZero() || !p.slow(at) {
+		t.Fatal("slow live transfer not demoted")
+	}
+	c.receive(event{kind: "正文", host: assetsHost, ip: p.ip, s: pinprobe.Sample{Bytes: 87305, BPS: 58 << 10, TTFB: 300 * time.Millisecond, TLS: 80 * time.Millisecond}}, at.Add(time.Second))
+	if p.demoted.IsZero() || p.preferred(at.Add(time.Second)) {
+		t.Fatal("slow body sample cleared demotion")
+	}
+	fresh := at.Add(16 * time.Second)
+	c.receive(event{kind: "正文", host: assetsHost, ip: p.ip, s: pinprobe.Sample{Bytes: 87305, BPS: 343389, TTFB: 236 * time.Millisecond, TLS: 80 * time.Millisecond}}, fresh)
+	if !p.demoted.IsZero() || p.slow(fresh) || !p.preferred(fresh) {
+		t.Fatal("sole edge stayed demoted after fresh fast body sample")
+	}
+	row, ok := c.row(assetsHost, fresh)
+	if !ok || row.Status != "接力中" || row.Speed != "335.3 KiB/s" {
+		t.Fatalf("sole recovered edge not shown as normal: %+v ok=%v", row, ok)
 	}
 }
 
