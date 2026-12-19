@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">双人游乐局</string>
+    <string name="invite">双人游乐局邀请</string>
+    <string name="reload">重新打开游戏</string>
+    <string name="web_failed">游戏页面未能加载</string>
+    <color name="night">#101127</color>
+    <style name="BaseArcade" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@drawable/splash</item>
+        <item name="android:colorBackground">@color/night</item>
+        <item name="android:colorAccent">#78E9EA</item>
+    </style>
+    <style name="Arcade" parent="@style/BaseArcade" />
+</resources>
