@@ -1,0 +1,117 @@
+package cn.twoplay.arcade;
+
+import android.content.res.AssetManager;
+import android.net.Uri;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** No proxying. The embedded site gets an HTTPS origin without a listening server. */
+final class LocalSite {
+    private static final String HOST = "appassets.androidplatform.net";
+    static final String START = "https://" + HOST + "/ui/index.html";
+    private static final String CSP = "default-src 'none'; base-uri 'none'; "
+            + "frame-ancestors 'none'; object-src 'none'; frame-src 'none'; "
+            + "worker-src 'none'; form-action 'none'; "
+            + "script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            + "font-src 'self' data:; img-src 'self' data: blob:; "
+            + "media-src 'self' data: blob:; "
+            + "connect-src https://" + HOST + "/ui/ wss://games.example.invalid/v1/play";
+    private static final Map<String,String> HEADERS;
+    static {
+        Map<String,String> headers = new HashMap<>();
+        headers.put("Content-Security-Policy", CSP);
+        headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("X-Frame-Options", "DENY");
+        headers.put("X-DNS-Prefetch-Control", "off");
+        headers.put("Cross-Origin-Resource-Policy", "same-origin");
+        headers.put("Cache-Control", "no-store");
+        headers.put("Referrer-Policy", "no-referrer");
+        headers.put("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+        HEADERS = Collections.unmodifiableMap(headers);
+    }
+
+    private LocalSite() {}
+
+    static boolean isStart(String url) {
+        return START.equals(url) || (url != null && url.startsWith(START + "#"));
+    }
+
+    private static String typeOf(String file) {
+        int dot = file.lastIndexOf('.');
+        if (dot < 1) return null;
+        switch (file.substring(dot+1).toLowerCase(Locale.ROOT)) {
+            case "js": case "mjs": return "text/javascript";
+            case "css": return "text/css";
+            case "json": return "application/json";
+            case "svg": return "image/svg+xml";
+            case "webp": return "image/webp";
+            case "png": return "image/png";
+            case "avif": return "image/avif";
+            case "ico": return "image/x-icon";
+            case "jpg": case "jpeg": return "image/jpeg";
+            case "gif": return "image/gif";
+            case "ttf": return "font/ttf";
+            case "otf": return "font/otf";
+            case "woff": return "font/woff";
+            case "woff2": return "font/woff2";
+            case "wav": return "audio/wav";
+            case "ogg": return "audio/ogg";
+            case "mp3": return "audio/mpeg";
+            case "aac": return "audio/aac";
+            case "m4a": return "audio/mp4";
+            default: return null;
+        }
+    }
+
+    private static WebResourceResponse deny() {
+        return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", HEADERS,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    private static boolean allowed(String name) {
+        if (name.isEmpty() || name.length() > 384 || name.startsWith("/") || name.startsWith(".")
+                || name.contains("/.") || name.contains("//")) return false;
+        // Inspect the decoded path. Exclude further encoding, backslashes and controls.
+        for (int k=0; k<name.length(); ++k) {
+            char ch=name.charAt(k);
+            if (Character.isLetterOrDigit(ch) || "_-./+@ ".indexOf(ch)>=0) continue;
+            return false;
+        }
+        return true;
+    }
+
+    // Called on WebView's IO thread. Every non-asset request gets a real
+    // denial response. Returning null here would fall back to the network.
+    static WebResourceResponse open(AssetManager assets, WebResourceRequest request) {
+        Uri uri = request.getUrl();
+        if (!"GET".equals(request.getMethod()) || uri == null || !uri.isHierarchical()
+                || !"https".equals(uri.getScheme()) || !HOST.equals(uri.getEncodedAuthority()))
+            return deny();
+        String path=uri.getPath();
+        if (path == null || !path.startsWith("/ui/")) return deny();
+        String name=path.substring(4);
+        if (!allowed(name)) return deny();
+        String type;
+        if (request.isForMainFrame()) {
+            if (!isStart(uri.toString()) || !"index.html".equals(name)) return deny();
+            type="text/html";
+        } else {
+            type=typeOf(name);
+            if (type == null) return deny();
+        }
+        boolean text=type.startsWith("text/") || "image/svg+xml".equals(type) || "application/json".equals(type);
+        try {
+            InputStream data=assets.open(name, AssetManager.ACCESS_STREAMING);
+            return new WebResourceResponse(type, text ? "UTF-8" : null, 200, "OK", HEADERS, data);
+        } catch (IOException | IllegalArgumentException unavailable) {
+            return deny();
+        }
+    }
+}
