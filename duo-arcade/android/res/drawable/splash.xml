@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/night" />
+    <item android:drawable="@drawable/controller" android:width="136dp"
+        android:height="136dp" android:gravity="center" />
+</layer-list>

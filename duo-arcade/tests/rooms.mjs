@@ -1,0 +1,73 @@
+import {listen} from '../server/network.mjs';
+import {catalog} from '../web/catalog.js';
+import WebSocket from 'ws';
+import {randomBytes} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {setTimeout as sleep} from 'node:timers/promises';
+const main=listen(catalog,{countdown:110,grace:6000});
+const {hub,srv}=main;
+await new Promise(r=>srv.once('listening',r));
+const url='ws://127.0.0.1:'+srv.address().port+'/v1/play';
+class Client{
+  constructor(){this.key=randomBytes(16).toString('hex');this.msg=[];}
+  connect(){
+    this.ws=new WebSocket(url);
+    this.ws.on('message',data=>{const m=JSON.parse(data);this.msg.push(m);if(m.t==='room')this.room=m;if(m.t==='snap')this.snap=m});
+    this.ws.on('open',()=>this.send('hello',{key:this.key,name:'拾光✨',avatar:4,v:1}));
+    return this.until(x=>x.t==='hello')
+  }
+  send(t,p={}){this.ws.send(JSON.stringify({t,...p}))}
+  async until(fn){
+   for(let i=0;i<240;i++){
+     const at=this.msg.findIndex(fn);
+     if(at>=0)return this.msg.splice(0,at+1).at(-1);
+     await sleep(10);
+   }
+   throw Error('Message timeout '+fn.toString()+' last '+this.msg.map(x=>x.t).slice(-3));
+  }
+}
+const a=new Client(),b=new Client(),c=new Client();
+try{
+ await Promise.all([a.connect(),b.connect(),c.connect()]);
+ a.send('create',{game:'hockey'});
+ const r=await a.until(m=>m.t==='room');
+ assert.equal(r.players[0].name,'拾光');
+ b.send('join',{code:r.code});await b.until(x=>x.t==='room');
+ c.send('join',{code:r.code});assert.equal((await c.until(x=>x.t==='err')).code,'full');
+ const all=Object.keys(catalog);
+ for(const game of all){
+   a.send('choose',{game});await b.until(m=>m.t==='room'&&m.game===game&&m.phase==='lobby');
+   a.send('ready',{on:true});b.send('ready',{on:true});
+   const start=m=>m.t==='room'&&m.game===game&&m.phase==='play';
+   await Promise.all([a.until(start),b.until(start)]);
+   const round=a.room.round;
+   await b.until(m=>m.t==='snap'&&m.round===round);
+   assert(a.room.players.every(x=>x.ready));
+   const room=hub.rooms.get(r.code);
+   if(game==='hockey'){
+     b.ws.terminate();await a.until(m=>m.t==='room'&&m.paused===true);
+     const n=room.tick;await sleep(120);assert.equal(room.tick,n);
+     await b.connect();b.send('join',{resume:true,code:r.code});await b.until(start);
+     assert.equal(b.room.seat,1);assert.equal(b.room.round,round);
+   }
+   for(let i=0;i<2;i++){
+      const actor=i?b:a;
+      for(const act of [null,[],{'__proto__':{}},{x:-1e204,y:1e212},'hello',{},42])actor.send('i',{a:act,q:++actor.local|| (actor.local=1),round});
+   }
+   await sleep(70);assert.equal(hub.stats.errors,0);
+   {
+     for(let i=0;i<475000&&!room.data.result;i++){
+       for(let j=0;j<2&&!room.data.result;j++){const x=catalog[game].bot(room.data,j,1/30);if(x!=null)catalog[game].input(room.data,j,x)}
+       if(!room.data.result)catalog[game].step(room.data,1/30);
+     }
+     assert(room.data.result,game+' needs ending');
+   }
+   hub.finish(room);
+   await a.until(m=>m.t==='room'&&m.phase==='end'&&m.round===round);
+   assert(a.snap.s.result&&a.snap.round===round,'end snapshot');
+   console.log(game,'round',round,'both clients ok');
+   await sleep(360);
+ }
+ b.send('leave');await b.until(m=>m.t==='left');a.send('leave');await a.until(m=>m.t==='left');
+ assert.equal(hub.rooms.size,0);console.log(hub.stats);
+}finally{for(const p of [a,b,c])p.ws?.terminate();main.close()}

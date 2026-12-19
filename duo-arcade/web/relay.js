@@ -1,0 +1,88 @@
+import {SnapReader} from './wire.js';
+// A single warm encrypted link carries room messages and gameplay. No device
+// keys in URLs or any remote loading of code, art or audio.
+const endpoint=typeof __PLAY_HOST__!=='undefined'?__PLAY_HOST__:'ws://127.0.0.1:4316/v1/play';
+const t=()=>performance.now();
+export class Link {
+ constructor(profile,events){
+   this.profile=profile;this.ev=events;this.life='idle';this.ping=null;this.ws=null;this.tries=0;
+   this.match=false;this.history=[];this.blocked=false;this.hidden=false;this.hello=false;
+   this.timer=setInterval(()=>this.heartbeat(),500);
+   window.addEventListener('online',()=>this.connect(true));
+   window.addEventListener('offline',()=>{this.ws?.close();this.status('offline')});
+ }
+ status(life){this.life=life;this.ev.signal(life,this.ping)}
+ connect(force=false){
+   if(this.hidden||this.blocked)return;
+   if(this.ws&&this.ws.readyState<2)return;
+   if(!force&&this.next>t())return;
+   this.hello=false;this.status('connecting');
+   let sock;
+   try{sock=new WebSocket(endpoint)}catch{this.retry();return}
+   const reader=new SnapReader();
+   this.ws=sock;this.last=t();this.tries++;this.next=0;
+   sock.onopen=()=>{
+     if(sock!==this.ws)return;
+     this.last=t();
+     const {name,key,avatar}=this.profile;
+     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1});
+   };
+   sock.onmessage=e=>{
+     if(sock!==this.ws)return;
+     this.last=t();
+     const m=reader.read(JSON.parse(e.data),()=>this.send('sync'));
+     if(!m)return;
+     if(m.t==='pong'){
+       const sample=t()-m.time;
+       this.history.push(sample);if(this.history.length>7)this.history.shift();
+       this.ping=Math.round([...this.history].sort((a,b)=>a-b)[this.history.length>>1]);
+       this.status('online');return;
+     }
+     if(m.t==='hello'){
+       this.hello=true;this.tries=0;this.status('online');this.probe();
+     }
+     if(m.t==='room')this.match=m.phase==='play'||m.phase==='count';
+     if(m.t==='left'||m.t==='replace')this.match=false;
+     this.ev.frame(m);
+   };
+   sock.onerror=()=>{};
+   sock.onclose=e=>{
+     if(sock!==this.ws)return;
+     this.ws=null;
+     if(e.code===4009){this.blocked=true;this.ev.frame({t:'replace'})}
+     this.retry()
+   };
+ }
+ retry(){
+   this.hello=false;
+   this.next=t()+Math.min(9340,420*2**Math.min(this.tries,5))+Math.random()*180;
+   this.ping=null;this.history=[];
+   this.status('offline')
+ }
+ reconnect(){
+   this.blocked=false;
+   const s=this.ws;this.ws=null;s?.close(1000);
+   this.tries=0;this.connect(true)
+ }
+ probe(){this.pingAt=t();this.send('ping',{time:this.pingAt})}
+ heartbeat(){
+   if(this.hidden||this.blocked)return;
+   if(!this.ws||this.ws.readyState>=2){this.connect();return}
+   if(t()-this.last>(this.hello&&this.match?4100:9400)){
+     const s=this.ws;this.ws=null;s.close(1000);this.retry();return;
+   }
+   if(this.hello&&t()-this.pingAt>(this.history.length<3?780:this.match?1720:3570))this.probe();
+ }
+ send(t,data={}){
+   const s=this.ws;
+   if(s?.readyState!==1||s.bufferedAmount>50000)return false;
+   s.send(JSON.stringify({t,...data}));return true
+ }
+ visibility(hidden,inRoom){
+   this.hidden=hidden;
+   if(hidden){if(inRoom)this.send('hide',{on:true});return}
+   if(t()-this.last>8000||!this.ws){this.reconnect();return}
+   if(inRoom)this.send('hide',{on:false});
+   this.probe();this.heartbeat()
+ }
+}
