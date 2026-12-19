@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Studio QA</title>
+<style>html,body{background:#0d1722;display:grid;place-items:center;margin:0;height:100%;overflow:hidden}canvas{display:block;max-width:min(100vw,72vh);max-height:100vh;width:720px;aspect-ratio:720/1000;touch-action:none}body{isolation:isolate}</style>
+<canvas width=720 height=1000></canvas>
+<script type=module>
+const q=new URLSearchParams(location.search),id=q.get('game')??'hockey',seat=Number(q.get('seat'))||0;
+if (!/^[a-z]{3,12}$/.test(id)) throw Error('Unknown');
+const {default:game}=await import('./games/'+id+'.js');
+const canvas=document.querySelector('canvas'),g=canvas.getContext('2d',{alpha:false});
+const W=game.landscape?1280:720,H=game.landscape?720:1000;
+if(game.landscape){canvas.width=W;canvas.height=H;canvas.style.cssText='width:1280px;max-width:min(100vw,177.77778vh);aspect-ratio:1280/720'}
+let time=performance.now(),pulseAt=time,acc=0,ticks=0, st=game.create(+(q.get('seed')||7801)),prev=null,view=null;
+const fx={seat,now:0,dt:0,prev:null,alpha:1,mem:{},sound:()=>{},buzz:()=>{},reduceMotion:false,rtt:.05,age:0,audio:null,quality:q.get('quality')||'auto'};
+const clone=o=>JSON.parse(JSON.stringify(o));
+function step(){if(st.result)return;for(let i=0;i<2;i++)if(!q.has('solo')&&(i!==seat||q.has('bots'))){const a=game.bot?.(st,i,1/30);if(a!=null)game.input(st,i,a)}game.step(st,1/30);ticks++}
+function snap(){prev=view;view=clone(game.view(st,seat));fx.prev=prev;fx.age=0}
+function frame(now){let dt=Math.min(.15,(now-time)/1000);time=now;acc+=dt;fx.dt=dt;fx.now=now/1000;fx.age+=dt;while(acc>=1/30&&!window.paused){step();snap();acc-=1/30}if(now-pulseAt>180&&!window.paused){pulseAt=now;let a=game.pulse?.(view,fx);if(a!=null)game.input(st,seat,clone(a))}fx.alpha=Math.min(1,acc*30);g.save();game.draw(g,view,fx);g.restore();requestAnimationFrame(frame)}
+if(q.has('frame')){for(let n=0;n<+q.get('frame');n++)step();window.paused=true}
+snap();
+for(const type of ['down','up','move','cancel']) canvas.addEventListener('pointer'+type,e=>{
+  e.preventDefault();if(type==='down')canvas.setPointerCapture(e.pointerId);
+  if(type==='move'&&!e.buttons)return;
+  if(!fx.audio&&type==='down'){try{let ctx=new AudioContext();fx.audio={ctx,out:ctx.destination}}catch{}}
+  const b=canvas.getBoundingClientRect(),a=game.touch(view,{type,x:(e.clientX-b.x)/b.width*W,y:(e.clientY-b.y)/b.height*H,id:e.pointerId},fx);
+  if(a!=null&&!st.result){game.input(st,seat,clone(a));snap()}
+});
+window.lab={st,fx,game,step,snap,canvas,get view(){return view}};
+requestAnimationFrame(frame)
+</script></html>

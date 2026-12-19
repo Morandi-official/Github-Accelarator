@@ -1,0 +1,44 @@
+[Unit]
+Description=Two Play private game rooms
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=duo-arcade
+StateDirectoryMode=0700
+WorkingDirectory=/opt/duo-arcade/current
+LoadCredential=server.key:/etc/duo-arcade/server.key
+LoadCredential=server.pem:/etc/duo-arcade/server.pem
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStart=/opt/duo-arcade/node-v22.24.0 --max-old-space-size=128 --disable-proto=throw /opt/duo-arcade/current/main.cjs
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=8
+UMask=0077
+MemoryHigh=190M
+MemoryMax=235M
+CPUQuota=80%
+TasksMax=48
+LimitNOFILE=768
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelModules=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

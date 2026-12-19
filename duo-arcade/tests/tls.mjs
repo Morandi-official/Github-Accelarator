@@ -1,0 +1,10 @@
+import {listen} from '../server/network.mjs';
+import {catalog} from '../web/catalog.js';
+import fs from 'node:fs';
+import {spawnSync,spawn} from 'node:child_process';
+const tls={key:fs.readFileSync('lab/tls/test.key'),cert:fs.readFileSync('lab/tls/test.crt')};
+const m=listen(catalog,{tls,port:4445});
+await new Promise(r=>m.srv.once('listening',r));
+const sub=spawn(process.execPath,['--disable-proto=throw','lab/host/main.cjs','--probe','--testhost'],{stdio:'inherit',env:{DUO_PUBLIC_CA:'lab/tls/test.crt'}});
+process.exitCode=await new Promise(r=>sub.once('exit',r));
+m.close();
