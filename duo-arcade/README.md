@@ -1,6 +1,6 @@
 # 智齿组合
 
-**1.4.1 (9)** 收录 6 款双人游戏，支持 Android 8.0 及以上版本。该子目录独立使用 Node.js、Canvas、Web Audio 和 Android WebView，不修改仓库根目录的客户端，也不依赖网盘服务运行。
+**1.4.2 (10)** 收录 6 款双人游戏，支持 Android 8.0 及以上版本。该子目录独立使用 Node.js、Canvas、Web Audio 和 Android WebView，不修改仓库根目录的客户端，也不依赖网盘服务运行。
 
 两台手机安装同一版 APK。房主选游戏并创建房间，把六位房间码发给好友。双方确认准备后开始。单人练习可离线运行，长篇合作关卡分开保存练习和联机进度。联机记录跟随房主设备的随机身份，清除数据或卸载前请留意。房间码仅适合私下分享。
 
@@ -35,9 +35,13 @@
 2. 直连失败后，自动改用现有游戏服务器的 WSS 连接。客户端优先用 VP8 和 Opus，可按设备能力退回 JPEG 和单声道 PCM。中继分别限制视频和语音流量，拥塞时先丢视频帧。通话窗口显示「设备直连」或「服务器中继」。
 3. 生产环境的游戏服务器只需开放 TCP 443。中继的两段连接各自使用 TLS 加密，服务器可读取转发内容，服务端代码不会把通话媒体写入存档。请只邀请信任的人。
 
+## 冰淇淋的四向移动
+
+从 1.4.2 起，角色静止且可移动时，首次读到方向就能起步。原先需要连续三次采样，30 帧每秒时两次额外等待约为 67 毫秒。每格仍走 6 帧，碰撞和施法时间不变。两位玩家独立处理方向，换向会立即释放旧方向。按键同时到达时优先原地施法。单人和联机房主都在本机运行游戏，客机需要房主也升级才能使用新的起步判定。
+
 ## 跨网操作延迟
 
-1.4.1 与 1.4.0 沿用同一个房间协议。建议两台设备都升级，优先让到服务器往返时间短且上行稳定的一方建房。游戏中显示的毫秒数仅为本机到房间服务器的往返时间。客机按键要先经服务器到达房主，再由房主执行、编码，经过服务器回到客机解码显示。因此一次可见反馈的网络部分约等于两端的往返时间之和，还要加上逻辑帧、编码、排队和绘制时间。
+1.4.2 沿用 1.4.0 和 1.4.1 的房间协议。建议两台设备都升级，优先让到服务器往返时间短且上行稳定的一方建房。游戏中显示的毫秒数仅为本机到房间服务器的往返时间。客机按键要先经服务器到达房主，再由房主执行、编码，经过服务器回到客机解码显示。因此一次可见反馈的网络部分约等于两端的往返时间之和，还要加上逻辑帧、编码、排队和绘制时间。
 
 《双刃战士》和《坏蛋冰淇淋》在通话期间优先使用较平稳的 VP8 恒定码率。设备不支持时先退回原编码模式。视频通话与游戏同时运行时，客户端约每半秒采样一次网络往返时间。相对最近 7 次样本中的最低值，单次增加超过 85 毫秒或连续两次超过 40 毫秒时，客户端会为操作让出带宽。房主的游戏画面以 620 kbps 为目标，发送的通话视频临时限制为省流档。新增拥堵判断至少维持 8 秒，网络恢复后按原设置调整。手动设置仍会保留。没有改动其他四款游戏的数据同步方式。
 
@@ -50,7 +54,7 @@
 片头后会尝试自动选择人数。若停在菜单，可按以下步骤进入。房主是一号，搭档是二号，单人练习使用原作的单人模式。
 
 - **双刃战士** 共 12 关，分为森林、神殿和冥界三篇。房主点「开始游戏」，双方依次点攻击加入，房主再点右下角「开始游戏」并在地图选关。摇杆控制前后和纵深移动，贴近敌人并对齐位置后点攻击，蓄满后按必杀。遇到对白点攻击继续。
-- **坏蛋冰淇淋** 共 40 关。房主依次点「点此开吃」「开始游戏」「双人」。双方在左右两列选择不同口味，房主点关卡数字进入。左手控制四向移动，右手造冰或击碎整排冰墙，限时内收齐各批水果。
+- **坏蛋冰淇淋** 共 40 关。房主依次点「点此开吃」「开始游戏」「双人」。双方在左右两列选择不同口味，房主点关卡数字进入。轻点方向走一格，按住连续移动，松手走完当前格。静止时同时按方向和造冰键，可原地朝该方向造冰或击碎整排冰墙，限时内收齐各批水果。
 
 两款游戏的菜单、教学与关卡提示已做简体中文适配。《双刃战士》还翻译了 12 关的 142 处对白和 5 条动态消息。原作标识、专名和部分图像可能仍有外文。计分、通关及重玩由原作处理，不计入合集胜场。房主应保持应用在前台，进程被关闭后无法恢复关卡中的即时状态。
 
@@ -93,6 +97,7 @@ npm ci
 node tools/registry.mjs --release
 node tests/calls.mjs
 node tests/stream-priority.mjs
+node tests/ice-input.mjs
 python3 tests/stream-delay.py
 node tests/flash-room.mjs
 node tests/rooms.mjs
@@ -127,7 +132,7 @@ lab/venv/bin/python -m pip install 'Pillow>=10' 'playwright>=1.48' 'websockets>=
 | --- | --- | --- |
 | `tools/zh/blade/build.py` | 按 `lines.py` 写入对白和动态提示，嵌入 `DuoSpeechSC.font3` | 使用随库字形子集，常规构建只需 Python 标准库 |
 | `tools/zh/bladeui/build.py` | 接着替换菜单、教学、按钮、暂停和结算文字 | Pillow、Noto Sans CJK Bold、Noto Serif CJK Bold |
-| `tools/zh/ice/build.py` | 替换动态文字、位图字形和固定教学标签 | Pillow、Noto Sans CJK Bold |
+| `tools/zh/ice/build.py` | 替换动态文字、位图字形和固定教学标签，调整四向起步判定 | Pillow、Noto Sans CJK Bold |
 
 默认字体目录为 `/usr/share/fonts/opentype/noto/`。可用 `BLADE_SANS`、`BLADE_SERIF`、`ICE_FONT` 分别指定字体文件，默认文件为 `NotoSansCJK-Bold.ttc`、`NotoSerifCJK-Bold.ttc`、`NotoSansCJK-Bold.ttc`。仅当修改对白需要添加字形时，才需安装 `fonttools` 并运行 `python3 tools/zh/blade/font.py /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`。字体许可在 `tools/zh/blade/OFL.txt`。
 
@@ -149,6 +154,7 @@ python3 tools/zh/blade/verify.py lab/zh-check/original.swf lab/zh-check/story.sw
 python3 tools/zh/bladeui/build.py lab/zh-check/story.swf lab/zh-check/blade.swf
 python3 tools/zh/bladeui/verify.py lab/zh-check/story.swf lab/zh-check/blade.swf
 python3 tools/zh/ice/build.py 坏蛋冰淇淋_44369.swf lab/zh-check/ice.swf
+python3 tests/ice-guards.py
 ```
 
 两款街机运行时从安装包内加载 SWF 和 Ruffle。原作内容的权利归 Nitrome 及相应权利人。Ruffle 的许可证仅适用于播放器，另行传播游戏前请确认授权。

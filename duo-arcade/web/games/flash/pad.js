@@ -48,7 +48,10 @@ function faceAt(l,x,y,extra){
 }
 function direction(ice,dx,dy,old){
  const x=Math.abs(dx),y=Math.abs(dy);
- if(x*x+y*y<(old ? .010 : .022))return 0;
+ // Let a small flick from the center start a step. Keep a smaller
+ // release radius so thumb jitter at the threshold cannot chatter.
+ const dead2=ice?(old ? .0049 : .010):(old ? .010 : .022);
+ if(x*x+y*y<dead2)return 0;
  const h=dx<0?4:8,v=dy<0?1:2;
  if(ice)return x>y*(old&12 ? .84 : old&3 ? 1.19 : 1)?h:v;
  return (x>y*(old&12 ? .36 : .45)?h:0)|(y>x*(old&3 ? .36 : .45)?v:0)
