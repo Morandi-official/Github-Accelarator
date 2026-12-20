@@ -62,6 +62,7 @@ final class LocalSite {
             case "woff": return "font/woff";
             case "woff2": return "font/woff2";
             case "wav": return "audio/wav";
+            case "webm": return "video/webm";
             case "ogg": return "audio/ogg";
             case "mp3": return "audio/mpeg";
             case "aac": return "audio/aac";
