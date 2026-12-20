@@ -10,8 +10,8 @@ async def trial(b,i):
  try:
   w,t=[(320,568),(768,1024),(393,852),(360,640)][i%4]
   await q.set_viewport_size(dict(width=w,height=t))
-  await h.tap(p,'detail/counter')
-  await h.tap(p,'create/counter')
+  await h.tap(p,'detail/bastion')
+  await h.tap(p,'create/bastion')
   code=await p.locator('.copycode strong').inner_text()
   await h.tap(q,'join')
   await q.locator('#code').fill(code)

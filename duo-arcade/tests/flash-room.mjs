@@ -4,10 +4,10 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {randomBytes} from 'node:crypto';
 import WebSocket from 'ws';
 import {listen} from '../server/network.mjs';
-import * as state from '../web/games/flash/state.js';
+import {catalog} from '../web/catalog.js';
 
 // Run with node tests/flash-room.mjs. No SWF, external host or phone required.
-const main=listen({blade:state,ice:state,other:state},{countdown:85});
+const main=listen(catalog,{countdown:85});
 await once(main.srv,'listening');
 const url='ws://127.0.0.1:'+main.srv.address().port+'/v1/play';
 const peers=[];
@@ -62,10 +62,10 @@ async function requireFrames(p,n){
 try{
  const [a,b,c,d,old]=await Promise.all([client(),client(),client(),client(),client(false)]);
  old.send('create',{game:'blade'});assert.equal((await old.take('err')).code,'game');
- old.send('create',{game:'other'});const legacy=await old.take('room');
+ old.send('create',{game:'drift'});const legacy=await old.take('room');
  a.send('join',{code:legacy.code});await a.take('room');
  a.send('choose',{game:'ice'});assert.equal((await a.take('err')).code,'game');
- assert.equal(main.hub.rooms.get(legacy.code).game,'other');
+ assert.equal(main.hub.rooms.get(legacy.code).game,'drift');
  for(const p of [a,old]){p.send('leave');await p.take('left');p.messages=[]}
  const [code,second]=await Promise.all([start(a,b,'blade'),start(c,d,'ice')]);
  old.send('join',{code});assert.equal((await old.take('err')).code,'game');

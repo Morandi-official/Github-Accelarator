@@ -1,9 +1,12 @@
-"""Arrangement for 30 scenes; each movement has its own rhythm, form, register,
+"""Arrangement for the lobby and six flight stages; each movement has its own rhythm, form, register,
 melodic development, harmony, instrumentation and spatial mix."""
 from engine import Bus,S,ROOT,export
 from motifs import scores,voices,titles
 import math,json,sys,time,random
 rooms=json.loads((ROOT/'web'/'score-rooms.json').read_text())
+# Original positions are seeds and select the flight instruments.
+order=[0,24,25,26,27,28,29]
+titles=[titles[i] for i in order]
 def folder(i):
  r=rooms[i];return r['id']+'-'+str(r['zone'])
 def getscore(i,v):
@@ -16,7 +19,7 @@ def manifest():
    m[folder(i)]=[x for x in t.split()]
  (ROOT/'web'/'score-index.js').write_text('export const suites='+json.dumps(m,ensure_ascii=False,indent=1)+';\n')
 def movement(i,v):
-    r=rooms[i];instrument=scores[i];theme,A,B,C,colours=instrument
+    r=rooms[i];i=order[i];instrument=scores[i];theme,A,B,C,colours=instrument
     base=r['root'];scale=r['scale'];bpm=r['bpm']
     key=([0,2,4,5,7,9,10]==scale)
     voices0=colours.split()

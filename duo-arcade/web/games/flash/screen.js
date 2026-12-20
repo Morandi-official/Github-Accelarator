@@ -1,19 +1,19 @@
 import {layout,paint,press,reset} from './pad.js';
 import {Uplink,Downlink} from './media.js';
-import {assist,caption} from './menus.js';
+import {assist} from './menus.js';
 
 const mask=fx=>(fx.mem.pad?.mask||0)|(fx.mem.downlink?.decoder?256:0);
 function mount(id,m,fx){
  const frame=document.createElement('iframe');
  frame.width=550;frame.height=m.height;frame.tabIndex=-1;
- frame.setAttribute('aria-hidden','true');
+ frame.setAttribute('aria-hidden','true');frame.setAttribute('allow',"camera 'none'; microphone 'none'");
  frame.style.cssText='position:fixed;left:0;top:0;border:none;pointer-events:none;opacity:0.001;z-index:-10';
  m.frame=frame;
  frame.onload=async()=>{
   if(m.done||m.frame!==frame)return;
   try{
    const movie=m.movie=frame.contentWindow.duoMovie;
-   movie.mute(m.mute);
+   movie.mute(m.mute);movie.volume(fx.net.gameVolume?.()??1);
    movie.freeze(m.frozen);
    await movie.load(id,m.up?(v,r)=>m.up.sound(v,r):null);
    if(m.done||m.frame!==frame)return;
@@ -66,7 +66,7 @@ function banner(c,l,y,message,ice){
 }
 export function draw(id,c,s,fx){
  const m=fx.mem,now=performance.now(),ice=id==='ice';
- const l=m.layout=layout(id,fx.width||1280,fx.height||720);
+ const l=m.layout=layout(id,fx.width||1280,fx.height||720,fx.safe);
  if(!m.start&&fx.running)begin(id,s,fx,now);
  paint(c,id,fx,l,{host:s.host===fx.seat,latency:fx.rtt*1000,sound:!m.mute});
  if(!m.start)return;
@@ -92,13 +92,8 @@ export function draw(id,c,s,fx){
  c.imageSmoothingEnabled=!ice;
  c.drawImage(img,l.x,l.y,l.w,l.h);
  if(m.host){
-  m.up?.video(img,now);
+  m.up?.video(img,now,fx.rtt);
   assist(id,m,img,now,fx.solo)
- }
- const help=m.host?caption(id,m.menu,fx.solo):'';
- if(help){
-  const y=m.menu==='map'||m.menu==='bladeCount'?l.y+29:m.menu==='levels'?l.y+l.h-35:m.menu==='pause'?l.y+l.h*.74:l.y+l.h-34;
-  banner(c,l,y,help,ice)
  }
  if(d&&now-d.lastAt>1450)banner(c,l,l.y+l.h/2,'正在恢复画面…',ice);
  else if(now<m.noteUntil)banner(c,l,l.y+42,'房主负责菜单与选关',ice)

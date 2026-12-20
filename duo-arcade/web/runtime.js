@@ -25,7 +25,7 @@ export class Session{
    this.count=-1;this.startAt=now()+room.wait;
    this.fx={seat:this.h,now:now()*.001,dt:0,mem:{},alpha:1,prev:null,age:0,rtt:0,reduceMotion:!!opt.prefs.reduce,
      sound:name=>this.sound.play(name),buzz:ms=>opt.buzz(ms),audio:null,solo:this.solo,ack:0,quality:opt.prefs.quality||'auto'};
-   if(game.flash)this.fx.net={round:room.round,pending:opt.pending,write:opt.binary,sync:()=>this.action({sync:1}),act:a=>this.action(a),prefs:opt.prefs};
+   if(game.flash)this.fx.net={calling:opt.calling,gameVolume:()=>this.sound.gameVolume?.()??1,round:room.round,pending:opt.pending,write:opt.binary,sync:()=>this.action({sync:1}),act:a=>this.action(a),prefs:opt.prefs};
    this.onPointer=e=>this.pointer(e);
  }
  start(canvas){
@@ -139,13 +139,24 @@ export class Session{
    if(saved&&!store(slotKey(this.g.id),{label:this.g.saveLabel(this.state),data:saved}))this.opt.notice('本机空间不足，无法保存练习进度');
    this.lastSave=now()
  }
- fit(w,h){
+ fit(w,h,insets){
    if(!this.g.adaptive||!w||!h)return;
    // Keep input and canvas coordinates in the same logical rectangle.
    const f=Math.min(h/720,w/1280);
    const width=Math.round(w/f),height=Math.round(h/f);
-   if(this.W!==width||this.H!==height){
-     this.release();this.W=width;this.H=height;this.tier=null;this.resolveQuality(now())
+   const resized=this.W!==width||this.H!==height;
+   let shifted=false;
+   if(this.g.flash){
+     const safe={};
+     for(const k of ['left','right','top','bottom']){
+       safe[k]=Math.round((insets?.[k]||0)*(k==='left'||k==='right'?width/w:height/h));
+       if(safe[k]!==this.fx.safe?.[k])shifted=true
+     }
+     this.fx.safe=safe
+   }
+   if(resized||shifted)this.release();
+   if(resized){
+     this.W=width;this.H=height;this.tier=null;this.resolveQuality(now())
    }
    this.fx.width=width;this.fx.height=height;
  }

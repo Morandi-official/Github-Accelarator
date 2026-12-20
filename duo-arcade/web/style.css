@@ -38,14 +38,30 @@ header>svg{width:35px}
 .primary{background:linear-gradient(112deg,#8265ff,#6555f6);box-shadow:0 8px 22px #523cff24,inset 0 1px 0 #ffffff37;font-weight:760}
 .button.full,.link.full{width:100%;margin:12px auto 0}
 .link{padding:8px 5px;color:#bfb8ff;font-weight:710;font-size:14px}
-.spot,.spotbtn{position:relative;display:block;width:100%;overflow:hidden;aspect-ratio:2/1;border-radius:24px}
-.spot{background:#363563;box-shadow:0 13px 31px #07051748;isolation:isolate;touch-action:pan-y}
+.scroll.library{padding-bottom:12px}
+.library header{min-height:62px;padding:11px 0}
+.spot,.spotbtn{position:relative;display:block;width:100%;overflow:hidden;aspect-ratio:2.18;min-height:136px;border-radius:24px}
+.spot{--tint:#27132a;background:var(--tint);box-shadow:0 13px 31px #07051748;isolation:isolate;touch-action:pan-y}
+.spot-ice{--tint:#372556}
+.spot-conquest{--tint:#351421}
+/* The same packaged scenes are used for the three sizes of cover. */
+.art-blade i{background:url(previews/blade-2.webp) 7% 94% / 172% auto}
+.art-ice i{background:url(previews/ice-2.webp) 13% 28% / 214% auto}
+.art-conquest i{background:url(art/conquest/cover.webp) center 90% / cover}
+.art-sky i{background:url(previews/sky-1.webp) 62% 50% / 160% auto}
+.art-bastion i{background:url(previews/bastion-1.webp) center 41% / cover}
+.art-drift i{background:url(previews/drift-1.webp) 50% 55% / 169% auto}
+.tile .art-drift i,.thumb.art-drift i{background-size:188% auto;background-position:50% 68%}
+.spotbtn .art{left:38%}
+.spotbtn .art-blade i{background-size:201% auto;background-position:4% 90%}
+.spotbtn .art-ice i{background-position:5% 28%}
+.spotbtn .art-conquest i{background-position:83% bottom}
 .spotbtn{text-align:left;touch-action:pan-y}
 .spotbtn:active{transform:scale(.99)}
-.art,.tint,.shading,.coverfade,.art i,.thumb i{position:absolute;display:block;inset:0;pointer-events:none}
+.art,.shading,.coverfade,.art i,.thumb i{position:absolute;display:block;inset:0;pointer-events:none}
 .art,.thumb{overflow:hidden;display:block}
-.art i,.thumb i{inset:-.28%;background-repeat:no-repeat!important}
-.shading{background:linear-gradient(98deg,#100e30b8 0%,#10102680 26%,#0b0f2720 61%,transparent 82%),linear-gradient(0deg,#100c29b5,transparent 55%)}
+.art i,.thumb i{inset:-.28%;background-repeat:no-repeat}
+.shading{background:linear-gradient(92deg,var(--tint) 38%,transparent 76%),linear-gradient(0deg,#0c092285,transparent 44%)}
 .spot:after,.grid article:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:1px solid #ffffff20}
 .caption{position:relative;margin:0 0 0 5.7%;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;height:100%;text-shadow:0 2px 8px #0b173b80}
 .caption>b{background:#15164672;color:#fff9de;gap:5px;padding:4px 10px 4px 8px;font-size:11px;border-radius:13px;border:1px solid #ffffff47}
@@ -53,33 +69,36 @@ header>svg{width:35px}
 .caption h2{font-size:clamp(26px,7.45vw,39px);font-weight:880;line-height:1.25;margin-top:8px;letter-spacing:.046em}
 .caption p{font-size:clamp(12px,3vw,16px);color:#fffffff2;margin-top:3px;font-weight:550}
 .smallplay{margin-top:clamp(12px,3.8vw,23px);font-size:13px;background:#faf8ff;color:#201d47;padding:8px 16px;gap:6px;text-shadow:none;border-radius:40px;font-weight:800;box-shadow:0 4px 14px #0e0b3440}
-.pips{display:flex;position:absolute;right:10px;bottom:7px;height:26px;gap:1px}
-.pips button{padding:0 3px;display:flex;align-items:center}
+.pips{display:flex;position:absolute;right:6px;bottom:4px;height:32px;gap:0}
+.pips button{min-width:25px;padding:0 3px;display:flex;justify-content:center;align-items:center}
 .pips i{width:5px;height:5px;background:#ffffff91;border-radius:8px;box-shadow:0 1px 3px #0003}
 .pips .lit i{width:19px;background:white}
 .collection,.rowtitle{display:flex;align-items:center;justify-content:space-between}
-.collection{margin:23px 1px 11px}
+.collection{margin:13px 1px 6px}
 .collection h2{font-size:20px;display:flex;gap:9px;align-items:center}
 .collection small{background:#272948;color:#c7c3e8;font-size:12px;line-height:21px;min-width:27px;border-radius:8px;text-align:center;font-weight:680}
 .signal,[data-net]{color:#bcbddb;font-size:12px;gap:6px;font-variant-numeric:tabular-nums}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#fc796b}
 .dot.ok{background:#5adfc0;box-shadow:0 0 0 3px #5adfc012}
 .dot.pending{background:#ffbf63}
-.tabs{display:flex;gap:6px;align-items:center;margin:0 0 15px;overflow:auto}
+.tabs{display:flex;gap:6px;align-items:center;margin:0 0 11px;overflow:auto}
 .tabs button{font-size:14px;color:#b1b4d1;min-height:36px;flex:1;min-width:49px;font-weight:600;border-radius:19px}
 .tabs button.on{color:white;background:#6857ef;box-shadow:inset 0 1px 0 #ffffff22;font-weight:760}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 13px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
 .grid article{position:relative;overflow:hidden;border-radius:19px;background:#252440;isolation:isolate}
-.tile{width:100%;height:100%;text-align:left;display:block;background:#21213e}
-.tile .art{position:relative;aspect-ratio:3/2;width:100%}
-.tile .art.wide i{left:-17%;right:-17%}
+.tile{width:100%;height:100%;text-align:left;display:flex;flex-direction:column;background:linear-gradient(140deg,#292845,#1f213b)}
+.tile .art{position:relative;aspect-ratio:2.06;width:100%}
+.tile .art:after{content:"";position:absolute;inset:0;background:linear-gradient(#1116275e,transparent 50%)}
+.grid .fav{background:#11142d95;border-radius:50%;top:6px;right:7px;width:31px;height:31px}
+.grid .fav:before{content:"";position:absolute;inset:-5px}
+.grid .fav.on{background:#391229ce;color:#ff82b1}
 .cardmode{position:absolute;gap:3px;top:10px;left:9px;padding:3px 8px;font-size:11px;font-weight:740;border-radius:17px;background:#141830c7;color:var(--mint)}
 .cardmode.vs{color:#ffbf82}
 .fav{position:absolute;top:5px;right:5px;width:35px;height:35px;z-index:1;color:white;filter:drop-shadow(0 1px 3px #11254e)}
 .fav.on{color:#ff709b}
-.meta{position:relative;padding:10px 12px 12px}
+.meta{position:relative;padding:6px 11px 8px}
 .meta h3{font-size:16px;line-height:1.38}
-.meta small{display:flex;align-items:center;font-size:12px;color:#babedb;margin-top:4px;white-space:nowrap}
+.meta small{display:flex;align-items:center;font-size:12px;color:#babedb;margin-top:2px;white-space:nowrap}
 .meta em{width:2.5px;height:2.5px;margin:0 7px;background:#767ba4;border-radius:50%}
 nav,.actions{width:100%;max-width:690px;display:flex;background:#181930;border-top:1px solid #f4ecff10;align-items:center;padding:8px 18px max(9px,env(safe-area-inset-bottom));box-shadow:0 -10px 35px #08092033;z-index:3}
 nav button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;height:51px;font-weight:520;font-size:11px;color:#959ab9;position:relative}
@@ -92,7 +111,6 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 .empty svg{margin-bottom:15px}.empty.small{padding:25px 0}
 .detail{background:#151631}
 .wall{position:relative;aspect-ratio:1.53;overflow:hidden;margin:0 -18px}
-.wall .wide i{left:-16%;right:-16%}
 .coverfade{background:linear-gradient(0deg,#151631,transparent 44%)}
 .backfloat,.wall .fav{position:absolute;top:18px;width:42px;height:42px;border-radius:50%;background:#12142bb0}
 .backfloat{left:16px}
@@ -136,7 +154,6 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 .change small,.checkpoint small{display:block;font-size:12px;margin-top:3px}
 .change>span:last-child{color:#baaeff;font-size:13px}
 .change .thumb{width:72px;height:48px;position:relative;border-radius:11px;background:#454466;flex:none}
-.thumb.wide i{right:-17%;left:-17%}
 .roomcard{padding:15px 15px 9px}
 .glance,.checkpoint{margin-top:13px;padding-top:10px;border-top:1px solid #ffffff17;font-size:13px;line-height:1.55;color:#d0d2ef;justify-content:space-between}
 .glance button{flex:none}
@@ -164,6 +181,8 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 .medals .lit i{background:linear-gradient(145deg,#9566ff,#7247b5);border:1px solid #d7b9ff;box-shadow:0 4px 10px #0a092909}
 .medals.big{display:flex;justify-content:center;background:transparent;border:0;margin:0 0 10px}
 .big i{width:84px;height:84px;border-radius:30px}
+.record-hint,.build-label{color:#aeafd1;font-size:12px;line-height:1.65}
+.build-label{text-align:center;margin-top:18px}
 .history .change+.change{border-top:1px solid #ffffff10;margin-top:11px;padding-top:11px}
 .change .win{color:var(--mint)!important}
 #scrim,#veil{position:fixed;inset:0;background:#080a20b8;z-index:8;display:flex;align-items:center;justify-content:center;isolation:isolate;padding:14px}
@@ -221,6 +240,17 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 #pause{background:#070e2abc;pointer-events:auto;text-align:center}
 #pause .button{font-size:14px;margin-top:8px;min-height:42px}
 #pause small{color:#d5daff}
+/* Only the touch targets avoid screen cutouts. The canvas paints to every edge. */
+#stage.edgeplay{
+ --cutout-left:env(safe-area-inset-left,0px);--cutout-right:env(safe-area-inset-right,0px);
+ --cutout-top:env(safe-area-inset-top,0px);--cutout-bottom:env(safe-area-inset-bottom,0px)
+}
+#stage.edgeplay #arena .round{
+ width:var(--game-button);height:var(--game-button);top:calc(var(--button-top) + 1.2%)
+}
+#stage.edgeplay #arena .round.menu{left:calc(var(--button-left) + 1%)}
+#stage.edgeplay #arena .round.emote{right:calc(var(--button-right) + 1%)}
+#stage.edgeplay.turned{width:var(--aw);height:var(--ah)}
 #stage.turned{position:fixed;left:50%;top:50%;width:100vh;height:100vw;transform:translate(-50%,-50%) rotate(90deg)}
 @keyframes pop{0%{transform:scale(.72);opacity:0}100%{transform:scale(1);opacity:1}}
 @keyframes rise{0%{transform:translateY(9px);opacity:.4}100%{transform:translateY(0);opacity:1}}
@@ -250,12 +280,13 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 @media(max-width:357px){
  .scroll{padding-left:13px;padding-right:13px}
  header{gap:6px}.button.mini{padding:0 9px;font-size:12px}
- .grid{gap:12px 10px}.meta{padding:8px 10px 11px}.meta h3{font-size:15px}.meta small{font-size:11px}
+ .grid{gap:11px 10px}.meta{padding:6px 9px 8px}.meta h3{font-size:15px}.meta small{font-size:11px}
  .sheet{padding:14px}
  .pick img{width:44px;height:44px}
  .caption p{font-size:11px}
- .caption h2{margin-top:5px}
- .smallplay{padding:6px 14px}
+ .caption h2{margin-top:4px;font-size:24px}
+ .caption>b{padding-top:2px;padding-bottom:2px}
+ .smallplay{padding:6px 14px;margin-top:9px}
  .cardmode{font-size:10px}
  .actions button{font-size:14px;padding:0 11px}
 }
@@ -282,7 +313,7 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 .soundcard{position:relative;isolation:isolate;overflow:hidden;border-radius:24px;background:linear-gradient(#5d3c82,#211944);box-shadow:0 15px 35px #07051855}
 #songArt,.songveil{position:absolute;inset:0;z-index:-1}
 #songArt{bottom:87px;background-size:cover;background-position:center 45%}
-#songArt.ships{background-size:100% 200%;background-position:center bottom}
+#songArt.ships{background-size:140% auto;background-position:53% center}
 .songveil{background:linear-gradient(#0b0c1f00 22%,#1b143822 32%,#201b43f9 68%,#211b43 73%,#221c47 100%);border-radius:inherit;border:1px solid #f3cafd2b}
 .soundtitle{display:flex;align-items:flex-end;padding:clamp(114px,36vw,219px) 16px 2px 20px;text-shadow:0 1px 7px #100e28}
 .soundtitle h2{font-size:clamp(19px,5.9vw,26px)}
@@ -350,13 +381,15 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
 
 .snaprow .framethumb{min-width:0;background:#282b4f;aspect-ratio:720/1000}
 .snaprow.along .framethumb{aspect-ratio:16/9}
+.snaprow.blade .framethumb{aspect-ratio:550/400;flex-basis:54%}
+.snaprow.ice .framethumb{aspect-ratio:1;flex-basis:42%}
 
 /* Android WebView 83 does not implement aspect-ratio. Absolutely positioned
    artwork needs a real flow box, including during the first grid layout. */
 @supports not (aspect-ratio:1 / 1){
- .tile .art:before,.wall:before,.spot:before{content:"";display:block;padding-top:66.66667%}
+ .tile .art:before,.wall:before,.spot:before{content:"";display:block;padding-top:48.54%}
  .wall:before{padding-top:65.36%}
- .spot:before{padding-top:50%}
+ .spot:before{padding-top:45.87%}
  .spotbtn{position:absolute;top:0;left:0;height:100%}
  #arena .round{width:40px;height:40px;width:clamp(30px,5.7%,49px);height:clamp(30px,calc(var(--aw)*.057),49px)}
 }

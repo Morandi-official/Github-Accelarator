@@ -10,7 +10,7 @@ def tap(p,k):
 def wait(p,k):
  p.locator(f'[data-action="{k}"]:visible').first.wait_for()
 def join(p,q):
- tap(p,'detail/hockey');tap(p,'create/hockey')
+ tap(p,'detail/drift');tap(p,'create/drift')
  code=p.locator('.copycode strong').inner_text()
  tap(q,'join')
  q.fill('#code',code)
