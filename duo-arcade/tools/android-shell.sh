@@ -42,7 +42,7 @@ if [[ -n "$(find "$assets" \( -type l -o -iname '*.pem' -o -iname '*.jks' -o -in
 fi
 "$build/aapt2" compile --dir "$app/res" -o "$scratch/res.zip"
 "$build/aapt2" link -I "$platform" --manifest "$app/AndroidManifest.xml" \
-  -0 ogg -0 webp -A "$assets" --java "$scratch/gen" -o "$scratch/base.apk" "$scratch/res.zip"
+  -0 ogg -0 webp -0 webm -A "$assets" --java "$scratch/gen" -o "$scratch/base.apk" "$scratch/res.zip"
 mapfile -d '' java_sources < <(find "$app/src/cn/twoplay/arcade" "$scratch/gen" -type f -name '*.java' -print0)
 java -Xmx384M -Djava.io.tmpdir="$scratch" -jar "$DUO/tools/ecj.jar" \
   -source 8 -target 8 -bootclasspath "$platform" -proc:none \

@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import game from '../web/games/conquest.js';
 import {stats} from '../web/games/conquest/library.js';
 import {frames,sheets} from '../web/games/conquest/sprites.js';
-import {world,price,techCost,capacity} from '../web/games/conquest/rules.js';
+import {world,price,allowed,cost} from '../web/games/conquest/rules.js';
 globalThis.window=globalThis;globalThis.CanvasRenderingContext2D=class {};const {Session}=await import("../web/runtime.js");
 const {input,create,view,step,bot,restore,save}=game;
 const lock={t:'lock',on:true};
@@ -24,65 +24,80 @@ for(const [W,H] of [[2400,1080],[2376,1080],[2408,1080],[2772,1272],[2800,1260],
   assert(Math.abs(pt.x/session.W-.28)<1e-5&&Math.abs(pt.y/session.H-.71)<1e-5)
  }
 }
+import {badges,details,ink,free,rank,spent,canBuy,medalTime,missions,describe,unlocked,checked} from '../web/games/conquest/campaign.js';
+import {trees,goals,rewardXP,ranks} from '../web/games/conquest/original.js';
+assert(existsSync('web/art/conquest/prologue.webm'));
+for(const k of ['badges','decrees','spells','worm','guide'])art(k);
+for(let i=0;i<27;i++)art('realm'+i);
+for(let i=0;i<5;i++)art('turn'+i);
+assert.equal(goals.length,22);assert.equal(badges.length,22);assert.equal(details.length,22);
+assert.equal(missions.length,24);
+assert.deepEqual([0,2399,2400,4199,4200].map(medalTime),[0,3,2,2,1]);
+assert.deepEqual(ranks.map(rank),ranks.map((x,i)=>i+1));
+assert(stats.flat(2).every(v=>!/\w/.test(v[0])));
+for(let f=0;f<3;f++){
+ const s=create(1);s.h.xp[0]=43000;s.seen=true;
+ for(const k of ['crest','flag','lord'])art(k+f);
+ input(s,0,{t:'faction',f});
+ input(s,0,{t:'edict',k:8});assert.equal(free(s,0),30);
+ for(let k=0;k<9;k++){
+  const a=trees[f][k];
+  for(let i=1;i<a.length;i++)assert(!/[a-z#]/i.test(describe(f,k,i)));
+  while(canBuy(s,0,k))input(s,0,{t:'edict',k});
+  assert.equal(ink(s,0)[k],a.length-1)
+ }
+ assert.equal(free(s,0),0);
+ assert.equal(spent(ink(s,1)),0);
+ assert(checked(s.h));
+ const t=restore(save(s));assert.deepEqual(t.h,s.h);
+ input(t,0,{t:'reset'});assert.equal(free(t,0),30);
+ input(s,0,lock);input(s,1,lock);s.lesson=0;s.tutorial=false;
+ for(let k=0;k<4;k++){
+  const p=s.p[0];p.m=1000;p.towers=1;p.charge=p.limit;
+  assert(allowed(p,k));input(s,0,{t:'spell',k,x:420,y:360});
+  assert.equal(k===3?p.charge:p.m,k===3?0:1000-cost(p,k))
+ }
+}
+const legacy=restore({v:2,n:12,seed:42,first:10,opts:true,p:[{f:3},{f:2}]});
+assert(legacy&&legacy.n===13&&legacy.p[0].f===1&&!legacy.h.best.some(Boolean));
+assert(restore(save(legacy)));
+const l=create(15,1);
+input(l,1,{t:'map',n:8});assert.equal(l.n,0);
+input(l,0,lock);input(l,1,{t:'map',n:0});assert.equal(l.p[0].lock,false);
+input(l,1,{t:'faction',f:3});assert.equal(l.p[1].f,0);
+input(l,1,{t:'faction',f:2});input(l,0,lock);input(l,1,lock);
+assert.equal(l.lesson,1);assert.equal(l.p[0].m,0);assert.equal(l.p[0].income,0);assert.equal(l.p[0].cap,1);
+for(let i=0;i<2;i++){
+ const p=l.p[i],j=p.base;
+ input(l,i,{t:'train',k:1,j});assert.equal(p.used,0);
+ const g=p.g-price(p,0);input(l,i,{t:'train',k:0,j});
+ assert.equal(p.used,1);assert.equal(p.g,g)
+}
+assert.equal(l.army.find(u=>u.id===l.duel).d,3);
+const u=l.army.find(u=>u.o===0),v=l.army.find(u=>u.o===1);
+input(l,1,{t:'command',j:5,k:u.id});assert.equal(u.d,4);
+input(l,0,{t:'command',j:5,k:u.id});assert.equal(u.d,5);assert.equal(v.d,4);
+input(l,1,{t:'command',j:9,k:-1});assert.equal(v.d,9);
+for(const a of [null,[],{t:'spell',k:3,x:-1,y:0},{t:'train',k:4,j:-1},{t:'command',j:8,k:'bad'}])input(l,1,a);
 for(let n=0;n<24;n++){
- const w=world(n),s=create(n,1);
+ const w=world(n);
  art('field'+n);art('thumb'+n);
  assert(w.forts.length>=2);
  for(const j of w.plots)assert(w.forts.includes(w.owner[w.nodes[j][2]]));
  for(const j of [...w.forts,...w.chests,...w.guards])assert(w.d[w.start][j]<1e6);
- input(s,0,{t:'map',n:4});assert.equal(s.n,0);
- input(s,0,lock);input(s,1,{t:'map',n});assert.equal(s.p[0].lock,false);
- for(let i=0;i<2;i++){
-  input(s,i,{t:'faction',f:(n+i)%4});input(s,i,{t:'lead',k:(n+i)%5});input(s,i,lock)
+ for(let k=0;k<3;k++){
+  const s=create(n*21+k+7);s.n=n;s.p[0].f=k;s.p[1].f=(k+1)%3;
+  if(n>7)s.h.best[0]=s.h.best[1]=2345;
+  s.h.best.fill(2840,8*(n>>3),n);
+  s.h.xp[n>>3]=rewardXP.slice(0,n%8).reduce((x,y)=>x+y,0);
+  assert(unlocked(s.h,n));
+  for(let t=0;t<21000&&s.phase!==2;t++)run(s);
+  assert(s.grade>0,'incomplete map '+n+' pairing '+k);
+  assert.equal(s.reward,rewardXP[n%8]);assert.equal(view(s).h.best[n],s.t);
+  assert(restore(save(s)),'save after map '+n);
+  input(s,0,{t:'continue'});assert.equal(s.phase,2);
+  input(s,1,{t:'continue'});
+  if(n%8===7)assert.equal(s.result.winner,'both');else assert.equal(s.n,n+1)
  }
- assert.equal(s.n,n);assert.equal(s.phase,1);
- const t=s.towns.find(v=>v.a<0).j;
- for(let i=0;i<2;i++){
-  assert.equal(s.army[i].f,(n+i)%4);
-  assert.equal(s.army[i].k,(n+i)%5)
- }
- input(s,0,{t:'command',j:t,k:-1});assert.equal(s.army[0].d,t);assert.equal(s.army[1].d,w.start);
- let v=view(s);
- const fx={mem:{map:{x0:240,y0:0,scale:1.2}},now:0,seat:1};
- for(const j of [...w.forts,...w.chests,...w.guards]){
-   const [x,y]=w.nodes[j];
-   const e={x:x*1.2+240,y:y*1.2,id:2};
-   game.touch(v,{...e,type:'down'},fx);
-   const a=game.touch(v,{...e,type:'up'},fx);
-   assert.equal(a?.j,j,'node '+n+' / '+j)
- }
- const c=restore(JSON.parse(JSON.stringify(save(s))));
- assert.equal(c.p[1].f,s.p[1].f);assert.equal(c.n,n);
- for(let k=0;k<360&&!s.result;k++)run(s);
- assert(JSON.stringify(view(s)).length<60000);
 }
-for(let f=0;f<4;f++)for(let k=0;k<5;k++){
- const s=create(4117);for(let i=0;i<2;i++){input(s,i,{t:'faction',f});input(s,i,{t:'lead',k});input(s,i,lock)}
- const [a,b]=s.p;
- a.g=999;const g=price(a,k);
- input(s,0,{t:'train',k});assert.equal(a.g,999-g);assert.equal(b.g,145);
- while(a.used+stats[f][k][0][10]<=capacity(a))input(s,0,{t:'train',k});
- const gold=a.g;
- input(s,0,{t:'train',k});assert.equal(a.g,gold);
- const cost=techCost(a,k);input(s,0,{t:'upgrade',k});assert.equal(a.g,gold-(stats[f][k].length>1?cost:0));assert.equal(b.tier[k],0);
- a.m=120;input(s,0,{t:'spell',j:b.base});input(s,0,{t:'spell',j:b.base});assert.equal(a.m,60);assert.equal(b.m,55);
- const old=JSON.stringify(view(s));
- for(const val of [null,true,[],{},NaN,1.01,-2,9999,'0'])for(const t of ['command','train','spell','build','upgrade','select','rampart'])input(s,0,{t,k:val,j:val});
- assert.equal(JSON.stringify(view(s)),old)
-}
-for(const n of [0,8,16]){
- let s=create(n),checked=0;
- s.n=n;
- for(let t=0;t<125000&&!s.result;t++){
-   run(s);
-   if(s.phase===2&&!s.result&&s.won>checked){
-    checked=s.won;
-    input(s,0,{t:'perk',k:1});const a=restore(JSON.parse(JSON.stringify(save(s))));
-    assert.deepEqual(a.opts,s.opts);assert.equal(a.p[0].choice,s.opts[0][1]);assert.equal(a.p[1].choice,-1);
-    input(a,1,{t:'perk',k:0});assert.equal(a.n,s.n+1);assert.equal(a.p[0].perk.reduce((a,b)=>a+b,0),checked)
-   }
- }
- console.log('campaign',n/8+1,s.result?.winner,s.won,'stars',s.stars);
- assert(s.result&&s.won>=1);
-}
-console.log('24 stages, both seats, 20 loadouts, 9 viewports, 3 campaigns OK');
+console.log('Conquest: 9 layouts, 3 campaigns, 72 co-op victories, 27 decrees, 12 spells, 22 badges, legacy saves OK');
