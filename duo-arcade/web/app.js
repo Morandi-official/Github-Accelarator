@@ -129,7 +129,7 @@ function activate(room){
  s.nextRoom=null;s.dispatch=false;closeRunner();s.room=room;
  goto('play');
  session=new Session(g,room,{sound:desk,prefs,buzz,turn:()=>turn,ping:()=>s.ping,
-   calling:()=>phone.ready,binary:b=>link.media(b),pending:()=>link.ws?.bufferedAmount??Infinity,
+   calling:()=>phone.ready,pressured:()=>link.pressured,binary:b=>link.media(b),pending:()=>link.ws?.bufferedAmount??Infinity,
    act:a=>link.send('i',a),frozen:()=>!room.solo&&s.net!=='online',
    notice,count:c=>{
      const el=id('count');if(!el)return;
@@ -230,12 +230,15 @@ function frame(m){
    refreshPause()
  }
 }
-const link=new Link(self,{frame,signal,media:b=>{
+const link=new Link(self,{frame,signal,
+ dualVideo:()=>session?.g.flash&&phone.ready&&(phone.s.camera||phone.s.peer.video),
+ media:b=>{
  if(new Uint8Array(b)[0]===67)phone.receive(b);
  else session?.fx.mem.downlink?.receive(b)
 }});
 const phone=new Phone(link,()=>s.room,notice,on=>{
  if(on==='ring'){desk.play('bell');buzz(32);return}
+ if(!on)link.resetMedia()
 });
 listenLevels((k,value)=>{
  if(k==='call')phone.playback();

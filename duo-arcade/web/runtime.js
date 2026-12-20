@@ -25,7 +25,7 @@ export class Session{
    this.count=-1;this.startAt=now()+room.wait;
    this.fx={seat:this.h,now:now()*.001,dt:0,mem:{},alpha:1,prev:null,age:0,rtt:0,reduceMotion:!!opt.prefs.reduce,
      sound:name=>this.sound.play(name),buzz:ms=>opt.buzz(ms),audio:null,solo:this.solo,ack:0,quality:opt.prefs.quality||'auto'};
-   if(game.flash)this.fx.net={calling:opt.calling,gameVolume:()=>this.sound.gameVolume?.()??1,round:room.round,pending:opt.pending,write:opt.binary,sync:()=>this.action({sync:1}),act:a=>this.action(a),prefs:opt.prefs};
+   if(game.flash)this.fx.net={calling:opt.calling,pressured:opt.pressured,gameVolume:()=>this.sound.gameVolume?.()??1,round:room.round,pending:opt.pending,write:opt.binary,sync:()=>this.action({sync:1}),act:a=>this.action(a),prefs:opt.prefs};
    this.onPointer=e=>this.pointer(e);
  }
  start(canvas){

@@ -33,18 +33,31 @@ export class Uplink{
      chunk.copyTo(out.subarray(8));
      if(!this.net.write(out))this.wantKey=true
     },
-    error:()=>this.fallback()
+    error:()=>{if(this.vp===vp)this.encoderError()}
    });
    this.vp=vp;this.wantKey=true;
-   this.configure(1250000)
-  }catch{this.fallback()}
+   this.configure(this.net.calling?.()?960000:1250000)
+  }catch{this.encoderError()}
+ }
+ encoderError(){
+  // Some older WebViews provide VP8 but reject constant bitrate mode.
+  // Retry the original encoder before falling back to still images.
+  if(!this.closed&&this.constant&&!this.compat){
+   this.compat=true;
+   try{this.vp?.close()}catch{}
+   this.vp=null;this.codec(true);return
+  }
+  this.fallback()
  }
  fallback(){
   this.failed=true;try{this.vp?.close()}catch{}
   this.vp=null
  }
  configure(bitrate){
-  this.vp.configure({codec,width:this.width,height:this.height,bitrate,framerate:30,latencyMode:'realtime'});
+  this.constant=!!this.net.calling?.()&&!this.compat;
+  const config={codec,width:this.width,height:this.height,bitrate,framerate:30,latencyMode:'realtime'};
+  if(this.constant)config.bitrateMode='constant';
+  this.vp.configure(config);
   this.bitrate=bitrate;this.wantKey=true
  }
  video(surface,now,rtt=0){
@@ -54,14 +67,15 @@ export class Uplink{
   // small bursts from continuously resetting the encoder.
   if(queue>24000||rtt>.17)this.busyUntil=now+4000;
   if(queue>32000)return;
-  const busy=now<this.busyUntil,calling=this.net.calling?.();
+  const pressure=!!this.net.pressured?.();
+  const busy=pressure||now<this.busyUntil,calling=!!this.net.calling?.();
   const rate=busy?620000:calling?960000:1250000;
   if(this.vp){
    const vp=this.vp;
    if(vp.encodeQueueSize>0)return;
-   if(this.bitrate!==rate&&now>=this.recheck){
+   if((this.bitrate!==rate||this.constant!==(calling&&!this.compat))&&(now>=this.recheck||pressure&&rate<this.bitrate)){
     this.recheck=now+2000;
-    try{this.configure(rate)}catch{this.fallback();return}
+    try{this.configure(rate)}catch{this.encoderError();return}
    }
    const key=this.wantKey||now-this.sinceKey>1400;
    this.wantKey=false;
@@ -70,7 +84,7 @@ export class Uplink{
    try{
     frame=new VideoFrame(surface,{timestamp:Math.round(now*1000)});
     vp.encode(frame,{keyFrame:key});this.due=Math.max(now+hz*.75,this.due+hz);return
-   }catch{this.fallback()}finally{frame?.close()}
+   }catch{this.encoderError()}finally{frame?.close()}
   }
   if(this.capturing)return;
   this.capturing=true;
@@ -114,7 +128,7 @@ export class Downlink{
    try{
     this.decoder=new VideoDecoder({
      output:frame=>{this.put(frame);if(!this.closed)this.need=false},
-     error:()=>this.fallback()
+     error:()=>{if(this.vp===vp)this.encoderError()}
     });
     this.decoder.configure({codec,optimizeForLatency:true})
    }catch{this.fallback()}
