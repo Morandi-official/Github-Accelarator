@@ -126,6 +126,11 @@ export class Hub {
      this.reset(r);this.prepareSave(r);this.info(r);this.tell(r,{t:'err',code:'save',text:'这份进度暂时无法继续，请重新选择'});return
    }
    if(!s||s.result)s=mod.create(randomInt(0x100000000),r.game==='conquest'?r.host:undefined);
+   if(r.game==='conquest'&&s.host!==r.host){
+     // Keep the campaign owner's loadout when ownership changes seats.
+     s.host=r.host;s.p.reverse();s.h.medals.reverse();
+     for(const chapter of s.h.record)chapter.reverse()
+   }
    r.owner=owner;r.data=s;r.tick=0;r.round++;r.phase='count';r.paused=false;r.begin=now+this.countdown;
    r.created=now;r.emote=0;
    each(r.p,x=>{x.ack=0;x.prev='';x.lastSnap=0});
@@ -159,7 +164,7 @@ export class Hub {
      if(m.v!==1){error(p,'version','需要安装新版应用');return}
      if(typeof m.key!=='string'||!(/^[0-9a-f]{32}$/).test(m.key)){p.ws.close(1008);return}
      p.key=m.key;p.name=validName(m.name)||'旅行者';p.avatar=num(m.avatar,19)?m.avatar:0;
-     p.watch=m.watch===1;
+     p.watch=m.watch===1;p.conquest=m.conquest===3;
      p.stream=m.delta===1?new SnapWriter():null;
      p.hello=true;emit(p,{t:'hello',v:1,delta:p.stream?1:0});return;
    }
@@ -168,6 +173,9 @@ export class Hub {
    if(m.t==='leave'){this.leave(p);return}
    const r=p.room;
    const known=typeof m.game==='string'&&Object.hasOwn(this.games,m.game);
+   if(m.game==='conquest'&&['create','choose'].includes(m.t)&&(!p.conquest||r?.p.some(x=>x&&!x.conquest))){
+     error(p,'game','城邦争霸需要双方更新智齿组合至 1.2.0');return
+   }
    if(!r){
      if(m.t==='create'){
        if(!known){error(p,'game','当前游戏还未上线');return}
@@ -179,6 +187,7 @@ export class Hub {
      }else if(m.t==='join'){
        const room=typeof m.code==='string'&&this.rooms.get(m.code);
        if(!room){error(p,'missing','房间不存在或已结束');return}
+       if(room.game==='conquest'&&!p.conquest){error(p,'game','请更新智齿组合至 1.2.0 再加入城邦争霸');return}
        const slot=room.p.findIndex(x=>x?.key===p.key);
        if(slot>=0){
          const old=room.p[slot];old.room=null;
