@@ -84,7 +84,7 @@ export class Session{
      const held=this.pointers.get(a.id);if(!held)return;
      if(kind==='move'){
        held.event=a;
-       if(time-held.at<22){held.pending=true;return}
+       if(this.g.id!=='ice'&&time-held.at<22){held.pending=true;return}
        held.pending=false;held.at=time;
      }
      if(kind==='up'||kind==='cancel'||evt.type==='lostpointercapture')this.pointers.delete(a.id);
