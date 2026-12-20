@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Localize the supplied 44369 build of Bad Ice-Cream in situ.
+"""Localize the supplied 44369 build of Bad Ice-Cream and tune touch movement.
 
 Requires Pillow + Noto Sans CJK Bold (Debian fonts-noto-cjk or set ICE_FONT).
 Usage: python3 tools/zh/ice/build.py INPUT.swf OUTPUT.swf
 
 The game stores dynamic text in custom bitmaps. Append one glyph per translated
-phrase to the original sprite font and retarget only display-string pushstring
-instructions. Retain the control frames, AS3 logic, portal checks and sounds.
+phrase to the original sprite font and retarget display-string instructions.
+Adjust four walk guards in Player.keyUpdate for first-frame touch movement.
+Retain the control frames, tile collision rules, portal checks and sounds.
 Fixed instructional DefineText labels are replaced by matching bitmap shapes.
 """
 from __future__ import annotations
@@ -140,10 +141,60 @@ def parse_abc(d):
     return st, count, pos, i
 
 
+def patch_walk_guards(d):
+    """Change only four equal-length AVM2 blocks in the pinned Player class."""
+    # Method 2270, stack 5, locals 5, scope 12..13, code length 0x1c9.
+    header = bytes.fromhex('de 11 05 05 0c 0d c9 03')
+    if d.count(header) != 1:
+        raise ValueError("unexpected Player.keyUpdate method")
+    start = d.index(header) + len(header)
+    # The original shot handler calls the private, read-only holdingShoot()
+    # and checks spaceKey (the previous frame's button state).
+    call = bytes.fromhex('46 bf 0b 00')
+    handler = bytes.fromhex('5d bf 0b') + call + bytes.fromhex(
+        '12 24 00 00 60 b5 04 96 2a 12 05 00 00 29 60 b5 02 96')
+    if d.count(call) != 1 or not d.startswith(handler, start + 0x192):
+        raise ValueError("unexpected holdingShoot or spaceKey check")
+    # Pin the actual getter as well as its call site. It polls the arrow or
+    # WASD player's ice button without changing any game state.
+    getter = bytes.fromhex('dc 11 04 03 0c 0d 74')
+    pos = d.find(getter) + len(getter)
+    if d.count(getter) != 1 or hashlib.sha256(d[pos:pos+0x74]).hexdigest() != (
+            'eadb03edb78056a13d2e6b69092305781daf61de99b6fe9a5380fa8dbca9fb44'
+    ):
+        raise ValueError("unexpected Player.holdingShoot method")
+
+    timer = bytes.fromhex('60 97 03 24 02 b0')
+    if d.count(timer) != 4:
+        raise ValueError("expected four turnTimer guards")
+    result = bytearray(d)
+    # LEFT, RIGHT, UP, DOWN. Check the adjacent walk and facing instructions
+    # too, so each branch is tied unambiguously to the matching direction.
+    for offset, direction in ((0x3d, '3c'), (0x85, '3e'), (0xc9, '46'), (0x111, '4b')):
+        at = start + offset
+        original = timer + bytes.fromhex(
+            f'2a 12 09 00 00 29 5d 53 60 {direction} 46 53 01 76 12 07 00 00')
+        follow = bytes.fromhex(
+            f'5d 7e 60 {direction} 4f 7e 01 5e 37 60 {direction} 68 37')
+        if not d.startswith(original + follow, at):
+            raise ValueError(f"unexpected walk guard at keyUpdate+{offset:#x}")
+        # getlocal0 / callproperty holdingShoot,0 / not / getlex spaceKey /
+        # bitor. Both values are Boolean. Only a new ice press skips walk and
+        # goes straight to lastDirection, allowing a stationary aimed shot.
+        # Otherwise call this.checkWalkable(dir) and keep the original jump.
+        replacement = b'\xd0' + call + bytes.fromhex(
+            '96 60 b5 04 a9 12 11 00 00 '
+            f'd0 60 {direction} 46 53 01 12 07 00 00')
+        if len(replacement) != len(original):
+            raise ValueError("walk patch must preserve AVM2 branch offsets")
+        result[at:at+len(original)] = replacement
+    return result
+
+
 def patch_abc(d, phrases):
     st, count, pos, tail = parse_abc(d)
     additions = bytearray()
-    dest = bytearray(d)
+    dest = patch_walk_guards(d)
     # Winner field uses the "..." placeholder on the designer timeline.
     for old, new in dict(TEXT, **{"...": "..."}).items():
         i = max(i for i, value in enumerate(st) if value == old)

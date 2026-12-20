@@ -41,8 +41,10 @@ function begin(id,s,fx,now){
    if(m.frozen||!Number.isInteger(msg.k))return;
    m.up?.codec(!!(msg.k&256));
    const pick=msg.k&255;
-   if(id==='ice'&&m.menu==='flavour'&&pick>=129&&pick<=131){
-    m.movie?.tap([343,396,448][pick-129],175);return
+   // Never interpret a late flavour selection as an up/down key.
+   if(id==='ice'&&pick>=129&&pick<=131){
+    if(m.menu==='flavour')m.movie?.tap([343,396,448][pick-129],175);
+    return
    }
    m.lastPad=performance.now();m.remote=msg.k&63;
    m.movie?.pad(1,m.remote)
@@ -108,7 +110,7 @@ export function touch(id,s,e,fx){
  if(bits!==undefined){
   if(m.host){
    if(id==='blade'&&(bits&64)&&!(old&64)&&m.menu!=='pause')m.movie?.tap(486,12);
-   m.movie?.pad(0,id==='blade'&&m.menu!=='pause'?bits&63:bits);
+   m.movie?.pad(0,id==='blade'&&m.menu!=='pause'?bits&63:bits,e.type==='cancel');
    return
   }
   return {k:mask(fx)}
