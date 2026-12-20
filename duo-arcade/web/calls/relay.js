@@ -83,7 +83,9 @@ export class CallRelay{
  draw(now){
   const v=this.o.local;
   if(this.done||now<this.due||!v.videoWidth||!v.videoHeight||!this.o.camera()||this.wait)return;
-  if(this.o.queued()>12500){this.nextKey=0;this.due=now+70;return}
+  // Nothing was encoded yet. Skipping this camera capture does not break
+  // the reference chain or warrant another large key frame.
+  if(this.o.queued()>12500){this.due=now+70;return}
   const p=profiles[this.o.quality()];
   const vp=!this.noVP&&this.o.cap.vp&&globalThis.VideoEncoder&&globalThis.VideoFrame;
   const short=Math.min(v.videoWidth,v.videoHeight);

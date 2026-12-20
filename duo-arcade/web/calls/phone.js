@@ -241,7 +241,9 @@ export class Phone{
   const congested=this.link.ws?.bufferedAmount>14000||this.link.ping>180;
   const cap=s.playing&&['blade','ice'].includes(s.game)?1:s.playing?2:3;
   s.clean=congested?0:(s.clean||0)+1;
-  const q=s.tier?s.tier-1:Math.min(cap,congested?Math.max(0,s.quality-1):s.clean>=5?Math.min(s.quality+1,cap):s.quality);
+  // Save the selected quality. Yield camera bandwidth to gameplay only
+  // while the measured path is congested, then restore the user's limit.
+  const q=this.link.pressured?0:s.tier?s.tier-1:Math.min(cap,congested?Math.max(0,s.quality-1):s.clean>=5?Math.min(s.quality+1,cap):s.quality);
   if(force||q!==s.quality){
    s.quality=q;s.clean=0;
    const v=s.sender,plan=profiles[q];
