@@ -66,6 +66,7 @@ input(l,1,{t:'map',n:8});assert.equal(l.n,0);
 input(l,0,lock);input(l,1,{t:'map',n:0});assert.equal(l.p[0].lock,false);
 input(l,1,{t:'faction',f:3});assert.equal(l.p[1].f,0);
 input(l,1,{t:'faction',f:2});input(l,0,lock);input(l,1,lock);
+assert(game.saveLabel(l).includes(missions[0]));
 assert.equal(l.lesson,1);assert.equal(l.p[0].m,0);assert.equal(l.p[0].income,0);assert.equal(l.p[0].cap,1);
 for(let i=0;i<2;i++){
  const p=l.p[i],j=p.base;
@@ -95,6 +96,7 @@ for(let n=0;n<24;n++){
   assert(s.grade>0,'incomplete map '+n+' pairing '+k);
   assert.equal(s.reward,rewardXP[n%8]);assert.equal(view(s).h.best[n],s.t);
   assert(restore(save(s)),'save after map '+n);
+  assert(game.saveLabel(s).includes(missions[s.next]));
   input(s,0,{t:'continue'});assert.equal(s.phase,2);
   input(s,1,{t:'continue'});
   if(n%8===7)assert.equal(s.result.winner,'both');else assert.equal(s.n,n+1)

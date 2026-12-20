@@ -174,7 +174,7 @@ export class Hub {
    const r=p.room;
    const known=typeof m.game==='string'&&Object.hasOwn(this.games,m.game);
    if(m.game==='conquest'&&['create','choose'].includes(m.t)&&(!p.conquest||r?.p.some(x=>x&&!x.conquest))){
-     error(p,'game','城邦争霸需要双方更新智齿组合至 1.2.0');return
+     error(p,'game','城邦争霸需要双方更新智齿组合至 1.2.1');return
    }
    if(!r){
      if(m.t==='create'){
@@ -187,7 +187,7 @@ export class Hub {
      }else if(m.t==='join'){
        const room=typeof m.code==='string'&&this.rooms.get(m.code);
        if(!room){error(p,'missing','房间不存在或已结束');return}
-       if(room.game==='conquest'&&!p.conquest){error(p,'game','请更新智齿组合至 1.2.0 再加入城邦争霸');return}
+       if(room.game==='conquest'&&!p.conquest){error(p,'game','请更新智齿组合至 1.2.1 再加入城邦争霸');return}
        const slot=room.p.findIndex(x=>x?.key===p.key);
        if(slot>=0){
          const old=room.p[slot];old.room=null;

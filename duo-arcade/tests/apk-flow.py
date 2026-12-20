@@ -166,6 +166,25 @@ async def smoke(p,q,k):
  await tap(q,'quit');await tap(q,'leave')
  await q.locator('.spot').wait_for()
  print('room',k,'ok',len(faults),flush=True)
+async def conquest_checkpoint(p):
+ # Confirm that practice uses the packaged save and title functions.
+ await tap(p,'detail/conquest')
+ await tap(p,'practice/conquest')
+ await tap(p,'solo0/conquest')
+ await board(p,'conquest')
+ for x,y in [(1187,660),(640,568),(1115,489),(1112,656),(1100,350)]:
+  await point(p,x,y)
+  await asyncio.sleep(.35)
+ await quit(p)
+ await tap(p,'detail/conquest')
+ await tap(p,'practice/conquest')
+ button=p.locator('[data-action="soloResume/conquest"]:visible')
+ assert '兵临城下' in await button.inner_text(timeout=4000)
+ await button.tap()
+ await board(p,'conquest')
+ await shot(p,'conquest-restore')
+ await quit(p)
+ print('conquest offline save and resume OK',flush=True)
 async def practice(p,k,i):
  await tap(p,'detail/'+k)
  await tap(p,'practice/'+k)
@@ -182,6 +201,7 @@ async def main():
    await shot(p,'home')
    for k in sys.argv[1:] or ['hockey','rift','drift','kitchen','lantern','isles']:
     await smoke(p,q,k)
+   if 'conquest' in sys.argv[1:]:await conquest_checkpoint(p)
    if not sys.argv[1:]:
     for idx,k in enumerate(games):await practice(p,k,idx)
   except:

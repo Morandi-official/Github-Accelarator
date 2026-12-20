@@ -1,7 +1,7 @@
 // The numbered land areas, node markers, road bends and troop statistics come
 // from the supplied SWF. Distances use its foreshortened isometric y axis.
 import {levels,stats} from './library.js';
-import {valid,book,missions,rank,available,profile,checked,xp,free,blank,ink,canBuy,buy,bonuses,badge,victory,unlocked,completed} from './campaign.js';
+import {valid,book,factions,missions,rank,available,profile,checked,xp,free,blank,ink,canBuy,buy,bonuses,badge,victory,unlocked,completed} from './campaign.js';
 import {garrisons,rewardXP,magic} from './original.js';
 export const mapBook=book;
 export const roles=['步兵','弓兵','骑兵','法师','攻城'];
