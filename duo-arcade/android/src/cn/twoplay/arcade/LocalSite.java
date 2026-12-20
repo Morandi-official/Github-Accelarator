@@ -16,25 +16,37 @@ import java.util.Map;
 final class LocalSite {
     private static final String HOST = "appassets.androidplatform.net";
     static final String START = "https://" + HOST + "/ui/index.html";
+    private static final String FLASH = "https://" + HOST + "/ui/flash/";
+    private static final String RUNTIME = FLASH + "runtime.html";
     private static final String CSP = "default-src 'none'; base-uri 'none'; "
-            + "frame-ancestors 'none'; object-src 'none'; frame-src 'none'; "
+            + "frame-ancestors 'none'; object-src 'none'; frame-src " + RUNTIME + "; "
             + "worker-src 'none'; form-action 'none'; "
             + "script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "font-src 'self' data:; img-src 'self' data: blob:; "
             + "media-src 'self' data: blob:; "
             + "connect-src https://" + HOST + "/ui/ wss://games.example.invalid/v1/play";
-    private static final Map<String,String> HEADERS;
-    static {
+    // Only the local emulator frame can compile WebAssembly. All its fetches
+    // stay inside the packed flash directory, including external level XML.
+    private static final String FLASH_CSP = "default-src 'none'; base-uri 'none'; "
+            + "frame-ancestors 'self'; object-src 'none'; frame-src 'none'; "
+            + "worker-src 'none'; form-action 'none'; "
+            + "script-src " + FLASH + " 'wasm-unsafe-eval'; style-src 'unsafe-inline'; "
+            + "font-src " + FLASH + " data: blob:; img-src " + FLASH + " data: blob:; "
+            + "media-src " + FLASH + " data: blob:; connect-src " + FLASH;
+    private static final Map<String,String> HEADERS = headers(CSP,"DENY");
+    private static final Map<String,String> RUNTIME_HEADERS = headers(FLASH_CSP,"SAMEORIGIN");
+
+    private static Map<String,String> headers(String policy,String frames) {
         Map<String,String> headers = new HashMap<>();
-        headers.put("Content-Security-Policy", CSP);
+        headers.put("Content-Security-Policy", policy);
         headers.put("X-Content-Type-Options", "nosniff");
-        headers.put("X-Frame-Options", "DENY");
+        headers.put("X-Frame-Options", frames);
         headers.put("X-DNS-Prefetch-Control", "off");
         headers.put("Cross-Origin-Resource-Policy", "same-origin");
         headers.put("Cache-Control", "no-store");
         headers.put("Referrer-Policy", "no-referrer");
         headers.put("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
-        HEADERS = Collections.unmodifiableMap(headers);
+        return Collections.unmodifiableMap(headers);
     }
 
     private LocalSite() {}
@@ -43,11 +55,22 @@ final class LocalSite {
         return START.equals(url) || (url != null && url.startsWith(START + "#"));
     }
 
+    static boolean isRuntimeFrame(WebResourceRequest request) {
+        if (request.isForMainFrame() || !"GET".equals(request.getMethod())) return false;
+        Uri uri=request.getUrl();
+        if (uri == null) return false;
+        String url=uri.toString();
+        return RUNTIME.equals(url) || url.startsWith(RUNTIME + "#");
+    }
+
     private static String typeOf(String file) {
         int dot = file.lastIndexOf('.');
         if (dot < 1) return null;
         switch (file.substring(dot+1).toLowerCase(Locale.ROOT)) {
             case "js": case "mjs": return "text/javascript";
+            case "wasm": return file.startsWith("flash/") ? "application/wasm" : null;
+            case "swf": return file.startsWith("flash/") ? "application/x-shockwave-flash" : null;
+            case "xml": return file.startsWith("flash/") ? "application/xml" : null;
             case "css": return "text/css";
             case "json": return "application/json";
             case "svg": return "image/svg+xml";
@@ -100,17 +123,22 @@ final class LocalSite {
         String name=path.substring(4);
         if (!allowed(name)) return deny();
         String type;
+        Map<String,String> headers=HEADERS;
         if (request.isForMainFrame()) {
             if (!isStart(uri.toString()) || !"index.html".equals(name)) return deny();
             type="text/html";
+        } else if (isRuntimeFrame(request)) {
+            type="text/html";
+            headers=RUNTIME_HEADERS;
         } else {
             type=typeOf(name);
             if (type == null) return deny();
         }
-        boolean text=type.startsWith("text/") || "image/svg+xml".equals(type) || "application/json".equals(type);
+        boolean text=type.startsWith("text/") || "image/svg+xml".equals(type)
+                || "application/json".equals(type) || "application/xml".equals(type);
         try {
             InputStream data=assets.open(name, AssetManager.ACCESS_STREAMING);
-            return new WebResourceResponse(type, text ? "UTF-8" : null, 200, "OK", HEADERS, data);
+            return new WebResourceResponse(type, text ? "UTF-8" : null, 200, "OK", headers, data);
         } catch (IOException | IllegalArgumentException unavailable) {
             return deny();
         }

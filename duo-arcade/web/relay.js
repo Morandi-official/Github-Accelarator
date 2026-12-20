@@ -20,16 +20,17 @@ export class Link {
    let sock;
    try{sock=new WebSocket(endpoint)}catch{this.retry();return}
    const reader=new SnapReader();
-   this.ws=sock;this.last=t();this.tries++;this.next=0;
+   sock.binaryType='arraybuffer';this.ws=sock;this.last=t();this.tries++;this.next=0;
    sock.onopen=()=>{
      if(sock!==this.ws)return;
      this.last=t();
      const {name,key,avatar}=this.profile;
-     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1,conquest:3});
+     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1,conquest:3,flash:1});
    };
    sock.onmessage=e=>{
      if(sock!==this.ws)return;
      this.last=t();
+     if(e.data instanceof ArrayBuffer){this.ev.media?.(e.data);return}
      const m=reader.read(JSON.parse(e.data),()=>this.send('sync'));
      if(!m)return;
      if(m.t==='pong'){
@@ -73,9 +74,14 @@ export class Link {
    }
    if(this.hello&&t()-this.pingAt>(this.history.length<3?780:this.match?1720:3570))this.probe();
  }
+ media(bytes){
+   const s=this.ws;
+   if(s?.readyState!==1||s.bufferedAmount>=49000)return false;
+   s.send(bytes);return true
+ }
  send(t,data={}){
    const s=this.ws;
-   if(s?.readyState!==1||s.bufferedAmount>50000)return false;
+   if(s?.readyState!==1||s.bufferedAmount>196608)return false;
    s.send(JSON.stringify({t,...data}));return true
  }
  visibility(hidden,inRoom){

@@ -160,7 +160,9 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(true);
         settings.setGeolocationEnabled(false);
-        settings.setMediaPlaybackRequiresUserGesture(true);
+        // The user starts play in the main document. The emulator's audio
+        // graph comes up later, after the child has loaded its WASM module.
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setSupportZoom(false);
         settings.setTextZoom(100);
         settings.setUseWideViewPort(true);
@@ -185,9 +187,11 @@ public final class MainActivity extends Activity {
             @Override public void onDownloadStart(String url, String agent, String disposition, String type, long size) {}
         });
         w.setWebViewClient(new WebViewClient() {
-            // Android dispatches app-initiated loadUrl separately. Block every
-            // user-, frame- and script-initiated navigation, including intents.
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {return true;}
+            // The app starts the main document with loadUrl. Only its local
+            // emulator child may navigate, and only to the packaged runtime.
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                return !trusted(view) || !LocalSite.isRuntimeFrame(req);
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 return LocalSite.open(getAssets(),req);

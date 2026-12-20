@@ -13,7 +13,7 @@ class Client{
   connect(){
     this.ws=new WebSocket(url);
     this.ws.on('message',data=>{const m=JSON.parse(data);this.msg.push(m);if(m.t==='room')this.room=m;if(m.t==='snap')this.snap=m});
-    this.ws.on('open',()=>this.send('hello',{key:this.key,name:'拾光✨',avatar:4,v:1,conquest:3}));
+    this.ws.on('open',()=>this.send('hello',{key:this.key,name:'拾光✨',avatar:4,v:1,conquest:3,flash:1}));
     return this.until(x=>x.t==='hello')
   }
   send(t,p={}){this.ws.send(JSON.stringify({t,...p}))}
@@ -55,6 +55,18 @@ try{
       for(const act of [null,[],{'__proto__':{}},{x:-1e204,y:1e212},'hello',{},42])actor.send('i',{a:act,q:++actor.local|| (actor.local=1),round});
    }
    await sleep(70);assert.equal(hub.stats.errors,0);
+   if(game==='blade'||game==='ice'){
+     b.send('i',{a:{k:17},q:++b.local,round});
+     assert.equal((await a.until(m=>m.t==='pad'&&m.round===round)).k,17);
+     b.send('i',{a:{k:0},q:++b.local,round});
+     assert.equal((await a.until(m=>m.t==='pad'&&m.round===round)).k,0);
+     assert.equal(room.data.result,null);
+     b.send('leave');await b.until(m=>m.t==='left');
+     await a.until(m=>m.t==='room'&&m.round===round&&m.phase==='lobby'&&!m.players[1]);
+     b.send('join',{code:r.code});await b.until(m=>m.t==='room');
+     console.log(game,'round',round,'original controls and voluntary exit ok');
+     continue
+   }
    {
      for(let i=0;i<475000&&!room.data.result;i++){
        for(let j=0;j<2&&!room.data.result;j++){const x=catalog[game].bot(room.data,j,1/30);if(x!=null)catalog[game].input(room.data,j,x)}
