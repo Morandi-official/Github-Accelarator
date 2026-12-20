@@ -37,6 +37,10 @@ for(const [id,g] of Object.entries(catalog)){
    }
    g.step(s,1/30);copy.step(u,1/30)
  }
+ if(id==="conquest"){
+   assert.ok(copy.saveLabel(u));const data=copy.save(u);assert.ok(data);
+   assert.equal(copy.saveLabel(copy.restore(data)),g.saveLabel(s));
+ }
  result[id]=fs.statSync(filename(id)).size;
 }
 const plugin={name:'local-games',setup(ctx){

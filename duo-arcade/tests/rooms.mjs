@@ -13,7 +13,7 @@ class Client{
   connect(){
     this.ws=new WebSocket(url);
     this.ws.on('message',data=>{const m=JSON.parse(data);this.msg.push(m);if(m.t==='room')this.room=m;if(m.t==='snap')this.snap=m});
-    this.ws.on('open',()=>this.send('hello',{key:this.key,name:'拾光✨',avatar:4,v:1}));
+    this.ws.on('open',()=>this.send('hello',{key:this.key,name:'拾光✨',avatar:4,v:1,conquest:3}));
     return this.until(x=>x.t==='hello')
   }
   send(t,p={}){this.ws.send(JSON.stringify({t,...p}))}
@@ -63,6 +63,12 @@ try{
      assert(room.data.result,game+' needs ending');
    }
    hub.finish(room);
+   assert.equal(hub.stats.errors,0);
+   if(game==="conquest"){
+     const record=hub.vault.load(a.key,game);assert.ok(record?.label);
+     const replay=catalog[game].restore(record.data);assert.equal(replay.n,7);
+     assert.ok(replay.h.best.slice(0,8).every(Boolean));
+   }
    await a.until(m=>m.t==='room'&&m.phase==='end'&&m.round===round);
    assert(a.snap.s.result&&a.snap.round===round,'end snapshot');
    console.log(game,'round',round,'both clients ok');

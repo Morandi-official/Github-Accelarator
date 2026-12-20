@@ -123,18 +123,21 @@ async def siege(p,q):
  await p.set_viewport_size({'width':800,'height':360})
  await q.set_viewport_size({'width':873,'height':402})
  await asyncio.sleep(.4)
- await c(p,800,360,400,254)
- await c(q,873,402,885,280)
- await c(p,800,360,530,560)
- await c(q,873,402,318,575)
- await c(q,873,402,1300,635)
- await c(p,800,360,1320,635)
+ for page,w,h in [(p,800,360),(q,873,402)]:
+  width=w*720/h
+  await c(page,w,h,width-124,660)
+  await c(page,w,h,width/2,570)
+ await c(p,800,360,1400,489)
+ await c(q,873,402,1485,489)
+ await c(q,873,402,1300,647)
+ await c(p,800,360,1320,647)
  await wait_both()
  for page in (p,q):
-  assert [(x['f'],x['lead']) for x in snapshots[page]['p']]==[(1,2),(3,1)]
+  assert [x['f'] for x in snapshots[page]['p']]==[1,2]
+ await c(p,800,360,1400,346)
+ await c(q,873,402,1320,346)
  await c(p,800,360,434,250)
  await c(q,873,402,924,190)
- await c(p,800,360,1310,273)
  await asyncio.sleep(.8)
  for page,j in [(p,5),(q,9)]:
   assert any(a['t']=='command' and a['j']==j for a in commands[page]),commands[page]
@@ -145,7 +148,7 @@ async def siege(p,q):
  await asyncio.sleep(.3)
  z=snapshots[q]
  assert z['phase']==1 and [a['target'] for a in z['p']]==[5,9]
- assert len([u for u in z['units'] if u[1]==0])>=2
+ assert all(any(u[1]==i and u[2]==i+1 and u[3]==0 for u in z['units']) for i in (0,1))
  await shot(q,'conquest-rejoin')
  print('conquest two viewports, independent factions, orders and reconnect OK',flush=True)
 async def smoke(p,q,k):
@@ -163,6 +166,25 @@ async def smoke(p,q,k):
  await tap(q,'quit');await tap(q,'leave')
  await q.locator('.spot').wait_for()
  print('room',k,'ok',len(faults),flush=True)
+async def conquest_checkpoint(p):
+ # Confirm that practice uses the packaged save and title functions.
+ await tap(p,'detail/conquest')
+ await tap(p,'practice/conquest')
+ await tap(p,'solo0/conquest')
+ await board(p,'conquest')
+ for x,y in [(1187,660),(640,568),(1115,489),(1112,656),(1100,350)]:
+  await point(p,x,y)
+  await asyncio.sleep(.35)
+ await quit(p)
+ await tap(p,'detail/conquest')
+ await tap(p,'practice/conquest')
+ button=p.locator('[data-action="soloResume/conquest"]:visible')
+ assert '兵临城下' in await button.inner_text(timeout=4000)
+ await button.tap()
+ await board(p,'conquest')
+ await shot(p,'conquest-restore')
+ await quit(p)
+ print('conquest offline save and resume OK',flush=True)
 async def practice(p,k,i):
  await tap(p,'detail/'+k)
  await tap(p,'practice/'+k)
@@ -179,6 +201,7 @@ async def main():
    await shot(p,'home')
    for k in sys.argv[1:] or ['hockey','rift','drift','kitchen','lantern','isles']:
     await smoke(p,q,k)
+   if 'conquest' in sys.argv[1:]:await conquest_checkpoint(p)
    if not sys.argv[1:]:
     for idx,k in enumerate(games):await practice(p,k,idx)
   except:
