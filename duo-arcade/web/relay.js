@@ -7,9 +7,21 @@ export class Link {
  constructor(profile,events){
    this.profile=profile;this.ev=events;this.life='idle';this.ping=null;this.ws=null;this.tries=0;
    this.match=false;this.history=[];this.blocked=false;this.hidden=false;this.hello=false;
+   this.resetMedia();
    this.timer=setInterval(()=>this.heartbeat(),500);
    window.addEventListener('online',()=>this.connect(true));
    window.addEventListener('offline',()=>{this.ws?.close(1000,'offline');this.status('offline')});
+ }
+ // Only the two streamed games share a video call with the game feed.
+ // Browser bufferedAmount does not include queues inside the phone's modem.
+ get measuring(){return !!(this.match&&this.ev.dualVideo?.())}
+ get pressured(){return this.measuring&&t()<this.trimUntil}
+ resetMedia(){this.trimUntil=0;this.rising=false}
+ observe(sample){
+   if(!this.measuring){this.resetMedia();return}
+   const extra=sample-Math.min(sample,...this.history);
+   if(extra>85||(extra>40&&this.rising))this.trimUntil=t()+8000;
+   this.rising=extra>40
  }
  status(life){this.life=life;this.ev.signal(life,this.ping)}
  connect(force=false){
@@ -35,6 +47,7 @@ export class Link {
      if(!m)return;
      if(m.t==='pong'){
        const sample=t()-m.time;
+       this.observe(sample);
        this.history.push(sample);if(this.history.length>7)this.history.shift();
        this.ping=Math.round([...this.history].sort((a,b)=>a-b)[this.history.length>>1]);
        this.status('online');return;
@@ -65,7 +78,7 @@ export class Link {
  retry(){
    this.hello=false;
    this.next=t()+Math.min(9340,420*2**Math.min(this.tries,5))+Math.random()*180;
-   this.ping=null;this.history=[];
+   this.ping=null;this.history=[];this.resetMedia();
    this.status('offline')
  }
  reconnect(){
@@ -81,7 +94,7 @@ export class Link {
    if(t()-this.last>timeout){
      const s=this.ws;this.ws=null;s.close(1000,'heartbeat');this.retry();return;
    }
-   if(this.hello&&t()-this.pingAt>(this.history.length<3?780:this.match?1720:3570))this.probe();
+   if(this.hello&&t()-this.pingAt>(this.measuring?430:this.history.length<3?780:this.match?1720:3570))this.probe();
  }
  media(bytes){
    const s=this.ws;

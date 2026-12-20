@@ -244,6 +244,7 @@ async def practice(p,k,i):
  await quit(p)
  print('practice',k,i,flush=True)
 async def talk(p,q):
+ game='ice' if '--ice' in sys.argv else 'blade'
  # Two independent synthetic devices. Test signed assets with the Android
  # frame policies and an actual game + video + audio in the same room.
  async def do(j,k):await j.locator('[data-cmd="'+k+'"]:visible').first.tap()
@@ -257,10 +258,10 @@ async def talk(p,q):
  for page in (p,q):
   await page.wait_for_function('() => document.querySelector(".cw-stage canvas").width>100&&document.querySelector(".cw-silhouette").hidden')
   await do(page,'close')
- await tap(p,'chooseNew');await tap(p,'detail/blade');await tap(p,'choose/blade')
- await q.locator('.roomcard').filter(has_text='双刃战士').wait_for()
+ await tap(p,'chooseNew');await tap(p,'detail/'+game);await tap(p,'choose/'+game)
+ await q.locator('.roomcard').filter(has_text='坏蛋冰淇淋' if game=='ice' else '双刃战士').wait_for()
  await tap(p,'ready');await tap(q,'ready')
- await asyncio.gather(board(p,'blade'),board(q,'blade'))
+ await asyncio.gather(board(p,game),board(q,game))
  await movie_ready(p)
  call_video.clear();call_audio.clear();frames.clear()
  for i in range(120):
@@ -278,7 +279,7 @@ async def talk(p,q):
  await do(q,'end')
  await p.locator('#duocall').wait_for(state='hidden')
  assert not faults,faults[:2]
- print('Signed assets: simultaneous call audio/video, game, orientation, faders and hangup OK',flush=True)
+ print(game,'Signed assets: simultaneous call audio/video, game, orientation, faders and hangup OK',flush=True)
 async def main():
  async with async_playwright() as play:
   b=await browser(play)
