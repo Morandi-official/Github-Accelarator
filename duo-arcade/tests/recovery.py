@@ -10,7 +10,7 @@ async def run():
     b=await h.browser(pl)
     try:
      x,y=await asyncio.gather(h.create(b,0),h.create(b,1))
-     await h.lobby(x,y,'lantern')
+     await h.lobby(x,y,'sky')
      series=[]
      for j in range(int(os.getenv('CYCLES','72'))):
         p=x if j%2 else y

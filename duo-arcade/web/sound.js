@@ -91,6 +91,7 @@ function pitch(song,degree){
   const n=degree-1;
   return song.root+song.scale[((n%7)+7)%7]+12*Math.floor(n/7);
 }
+const MIX_HEADROOM=.81;
 function volume(node,v,at,d=.03){
   const p=node.gain,from=p.value;
   p.cancelScheduledValues(at);p.setValueAtTime(from,at);p.linearRampToValueAtTime(v,at+d);
@@ -1132,10 +1133,27 @@ export class SoundDesk{
     this._studioOpen=false;this._studioBus=null;
     prewarm();
     this._music=true;this._sfx=true;this._asleep=false;
+    this._gameVolume=1;this._call=false;
     this._ctx=null;this._bus=null;this._part=null;
     this._timer=null;this._last=new Map();this._count=0;this._reward=-9;this._chain=0;
   }
   get bus(){return this._bus;}
+  // This fader is downstream of both mute/duck buses. It also covers the
+  // album, external game scores and a guest's streamed game sound. Calls
+  // have an independent context. Keep the setting across context restarts.
+  gameVolume(value){
+    if(typeof value==='string'&&value.trim())value=Number(value);
+    if(!Number.isFinite(value))return this._gameVolume;
+    const next=Math.max(0,Math.min(1,value));
+    if(next===this._gameVolume)return next;
+    this._gameVolume=next;
+    const c=this._ctx;
+    if(c&&c.state!=='closed'){
+      // Apply immediately while suspended so resume cannot leak the old level.
+      volume(this._main,MIX_HEADROOM*next,c.currentTime,c.state==='running'?.018:0);
+    }
+    return next;
+  }
   // Explicit listening is independent of the game's score preference. The
   // player owns its source and receives a fresh output for each visit.
   studio(enabled){
@@ -1157,7 +1175,7 @@ export class SoundDesk{
     if(changed){
       if(this._studioBus)volume(this._studioBus.output,0,c.currentTime,.04);
       this._studioBus=null;
-      volume(this._musicGain,this._music?1:0,c.currentTime,.088);
+      volume(this._musicGain,this._music?(this._call?.24:1):0,c.currentTime,.088);
       this._sync();
     }
     return null;
@@ -1271,10 +1289,10 @@ export class SoundDesk{
   }
   _connect(c){
     this._ctx=c;this._studioBus=null;
-    const main=gain(c,c.destination,.81);
+    const main=gain(c,c.destination,MIX_HEADROOM*this._gameVolume);
     this._main=main;
-    this._musicGain=gain(c,main,this._music&&!this._studioOpen?1:0);
-    this._effectsGain=gain(c,main,this._sfx?1:0);
+    this._musicGain=gain(c,main,this._music&&!this._studioOpen?(this._call?.24:1):0);
+    this._effectsGain=gain(c,main,this._sfx?(this._call?.55:1):0);
     this._external=gain(c,this._musicGain,this._externalGame()?1:0);
     this._bus=Object.freeze({ctx:c,out:this._external,effects:this._effectsGain});
     const bank=tables;
@@ -1377,13 +1395,20 @@ export class SoundDesk{
     // look-ahead tick. Short input feedback goes straight to play().
     if(this._timer===null)this._timer=setInterval(()=>this._schedule(c.currentTime+.174),64);
   }
+  duck(on){
+    this._call=on;
+    if(this._ctx){
+      volume(this._musicGain,this._music&&!this._studioOpen?(on?.24:1):0,this._ctx.currentTime,.08);
+      volume(this._effectsGain,this._sfx?(on?.55:1):0,this._ctx.currentTime,.06)
+    }
+  }
   set(musicBool,sfxBool){
     const music=!!musicBool,sfx=!!sfxBool;
     if(music===this._music&&sfx===this._sfx)return;
     this._music=music;this._sfx=sfx;
     const c=this._ctx;if(!c||c.state==='closed')return;
-    volume(this._musicGain,music&&!this._studioOpen?1:0,c.currentTime,.026);
-    volume(this._effectsGain,sfx?1:0,c.currentTime,.016);
+    volume(this._musicGain,music&&!this._studioOpen?(this._call?.24:1):0,c.currentTime,.026);
+    volume(this._effectsGain,sfx?(this._call?.55:1):0,c.currentTime,.016);
     if(!music)this._retire(.029);
     if(!sfx){
       this._effects.stop(c.currentTime+.017);

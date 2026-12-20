@@ -8,11 +8,11 @@ with sync_playwright() as pl:
  p.goto('http://127.0.0.1:4315/')
  p.locator('.spot').wait_for()
  games=p.evaluate("Array.from(document.querySelectorAll('.tile'),v=>v.dataset.action.split('/')[1])")
- assert len(games)==17
+ assert len(games)==6
  for g in games:
     p.evaluate("k=>arcadeQA.handle('detail',k)",g)
     p.wait_for_function("[...document.querySelectorAll('.framethumb img')].filter(x=>x.naturalWidth).length===3")
-    if g in ('lantern','rift','bastion'):
+    if g in ('blade','ice','bastion'):
        p.evaluate("Promise.all([...document.querySelectorAll('.framethumb img')].map(x=>x.decode()))")
        p.wait_for_timeout(200)
        p.screenshot(path='inspections/gallery-'+g+'.png')

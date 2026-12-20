@@ -1,10 +1,10 @@
 import {SnapWriter,standardFrame} from '../web/wire.js';
 import {randomInt} from 'node:crypto';
 import {Vault} from './vault.mjs';
-const fast=new Set(['hockey','drift','beat','tanks','isles','rift','kitchen','sky','lantern','conquest']);
+const fast=new Set(['drift','sky','conquest']);
 const flash=new Set(['blade','ice']);
 export const maxMedia=98304;
-const stories=new Set(['crates','links','bastion','sky','isles','rift','kitchen','lantern','conquest']);
+const stories=new Set(['bastion','sky','conquest']);
 const validName=s=>typeof s==='string'?Array.from(s.normalize('NFC').replace(/[^\p{L}\p{N}_. -]/gu,'').trim()).slice(0,10).join(''):'';
 const num=(x,hi)=>Number.isSafeInteger(x)&&x>=0&&x<=hi;
 const each=(arr,run)=>arr.forEach((x,i)=>{if(x)run(x,i)});
@@ -12,6 +12,87 @@ const emit=(peer,msg)=>{if(peer?.ws?.readyState===1)peer.ws.send(JSON.stringify(
 function error(p,code,text){emit(p,{t:'err',code,text})}
 function newPeer(ws){return {ws,ready:false,key:null,room:null,last:Date.now(),hello:false,budget:80,menu:16,sent:0,ack:0}}
 const markOnline=p=>!!(p&&p.ws?.readyState===1&&!p.hidden);
+const maxSDP=48*1024;
+const signalLimit=op=>op==='offer'||op==='answer'?maxSDP:op==='ice'?4096:1250;
+const callOps=new Set(['invite','accept','decline','end','offer','answer','ice','fallback','mode']);
+// No signalling payloads, media or identifiers enter room snapshots or saves.
+// A call belongs to this pair of sockets, independently of the game's round.
+function closeCall(r,reason){
+ const call=r.call;
+ if(!call)return;
+ r.call=null;
+ each(r.p,p=>emit(p,{t:'call',op:'end',id:call.id,data:{reason}}));
+}
+function validData(op,data){
+ if(data===null||typeof data!=='object'||Array.isArray(data))return false;
+ const keys=Object.keys(data);
+ if(keys.length>16||!keys.every(k=>{
+   if(!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(k)||k==='constructor'||k==='prototype')return false;
+   const value=data[k];
+   return value===null||typeof value==='boolean'||Number.isFinite(value)||typeof value==='string'
+ }))return false;
+ if(op==='offer'||op==='answer')return (!('type' in data)||data.type===op)&&typeof data.sdp==='string'&&data.sdp.length>0;
+ if(op==='ice')return typeof data.candidate==='string';
+ return !('sdp' in data||'candidate' in data)
+}
+function signal(p,m,now,bytes){
+ const r=p.room;
+ if(!p.call||!r||r.p[p.seat]!==p||!markOnline(p))return;
+ const {id,op,data={}}=m;
+ if(!callOps.has(op)||typeof id!=='string'||!/^[a-f0-9]{16}$/.test(id)||!validData(op,data))return;
+ // ICE bursts must not consume the game's control-message budget. Even
+ // under congestion, always allow participants to stop a pending/live call.
+ if(op!=='end'&&op!=='decline'){
+   const cost=Math.ceil(bytes/2048);
+   p.signals=Math.min(72,(p.signals??72)+Math.max(0,now-(p.signalAt??now))*.012)-cost;
+   p.signalAt=now;
+   if(p.signals<0)return
+ }
+ if(r.call&&!r.call.active&&now>=r.call.expires)closeCall(r,'timeout');
+ const other=r.p[1-p.seat],call=r.call;
+ const relay=()=>emit(other,{t:'call',op,id,data});
+ if(op==='invite'){
+   if(call?.id===id)return;
+   const reason=!markOnline(other)?'offline':!other.call?'unsupported':call?'busy':null;
+   if(reason){emit(p,{t:'call',op:'decline',id,data:{reason}});return}
+   p.invites=Math.min(4,(p.invites??4)+Math.max(0,now-(p.inviteAt??now))/5000);
+   p.inviteAt=now;
+   if(p.invites<1){emit(p,{t:'call',op:'decline',id,data:{reason:'busy'}});return}
+   p.invites--;
+   r.call={id,from:p.seat,active:false,expires:now+45000};
+   relay();return
+ }
+ if(call?.id!==id||!markOnline(other)||!other.call)return;
+ if(op==='end'){r.call=null;relay();return}
+ if(!call.active){
+   if(p.seat===call.from)return;
+   if(op==='decline'){r.call=null;relay()}
+   if(op==='accept'){call.active=true;relay()}
+   return
+ }
+ if(op!=='accept'&&op!=='decline'&&other.ws.bufferedAmount<=maxMedia*2)relay()
+}
+// 10-byte fallback header: 'C', JPEG/PCM/VP8-key/VP8-delta/Opus, 8-byte
+// session id. Use independent budgets so video cannot displace audio, input,
+// or the separate Flash stream. A congested receiver drops pictures first.
+function callMedia(p,b){
+ if(!p.call){p.ws.close(1008);return}
+ const now=Date.now(),dt=Math.max(0,now-(p.callMediaAt??now));
+ p.callMediaAt=now;
+ p.callPackets=Math.min(48,(p.callPackets??48)+dt*.16)-1;
+ if(p.callPackets < -96){p.ws.close(1008);return}
+ const r=p.room;
+ if(p.callPackets<0||!r?.call?.active||r.p[p.seat]!==p||!r.p.every(x=>x?.call&&markOnline(x)))return;
+ if(b.length<=10||b.length>maxMedia||b[1]<1||b[1]>5||b.toString('hex',2,10)!==r.call.id)return;
+ const audio=b[1]===2||b[1]===5;
+ const dst=r.p[1-p.seat].ws;
+ p.videoBytes=Math.min(maxMedia*2,(p.videoBytes??maxMedia*2)+dt*288);
+ p.audioBytes=Math.min(maxMedia,(p.audioBytes??maxMedia)+dt*100);
+ const bucket=audio?'audioBytes':'videoBytes';
+ if(p[bucket]<b.length||dst.bufferedAmount>(audio?32768:8192))return;
+ p[bucket]-=b.length;
+ dst.send(b,{binary:true,compress:false})
+}
 // 8-byte header: 'F', type (still, audio, VP8 key or delta), round u16,
 // sequence u32. Keep media out of the JSON queue and never retain frames.
 function media(p,b){
@@ -54,11 +135,14 @@ export class Hub {
    this.clients.add(peer);
    ws.on('message',(b,isBinary)=>{
      if(ws!==peer.ws)return;
-     if(isBinary){media(peer,b);return}
-     if(b.length>1250){ws.close(b.length>1400?1009:1008);return}
+     if(isBinary){if(b[0]===0x43)callMedia(peer,b);else media(peer,b);return}
+     const large=b.length>1250;
+     if(large&&(!peer.call||!peer.room||b.length>maxSDP)){ws.close(b.length>1400?1009:1008);return}
      let m;
      try {m=JSON.parse(b.toString())} catch {ws.close(1008);return}
+     if(large&&(m?.t!=='call'||b.length>signalLimit(m.op))){ws.close(b.length>1400?1009:1008);return}
      if(!m||typeof m.t!=='string'||m.t.length>12)return;
+     if(m.t==='call'){signal(peer,m,Date.now(),b.length);return}
      const now=Date.now(),dt=Math.max(0,now-peer.last);peer.last=now;
      // A pair of thumbs may each send 40 motion updates per second.
      // Discrete actions and releases need headroom over the combined stream.
@@ -88,7 +172,7 @@ export class Hub {
  }
  tell(r,m){each(r.p,x=>emit(x,m))}
  info(r,now=Date.now()) {
-   const players=r.p.map(x=>x?{name:x.name,avatar:x.avatar,ready:x.ready,online:markOnline(x)}:null);
+   const players=r.p.map(x=>x?{name:x.name,avatar:x.avatar,ready:x.ready,online:markOnline(x),call:x.call?1:0}:null);
    each(r.p,(x,i)=>emit(x,{t:'room',code:r.code,seat:i,host:r.host,game:r.game,players,phase:r.phase,round:r.round,
      paused:r.paused,tally:r.tally,wait:r.phase==='count'?Math.max(0,Math.ceil(r.begin-now)):0,
      save:r.saveLabel||null,restore:r.restore}));
@@ -128,6 +212,7 @@ export class Hub {
    const r=peer.room;
    if(!r){if(explicit)emit(peer,{t:'left'});return}
    this.save(r);
+   closeCall(r,'left');
    clearKeys(r);
    r.p[peer.seat]=null;peer.room=null;peer.ready=false;peer.hidden=false;peer.goneAt=0;
    if(explicit)emit(peer,{t:'left'});
@@ -140,6 +225,7 @@ export class Hub {
    r.p[i]=peer;
  }
  connection(r) {
+   if(!r.p.every(markOnline))closeCall(r,'offline');
    if(r.phase==='play'||r.phase==='count'){
      const paused=!r.p.every(markOnline);
      if(paused&&!r.paused&&r.phase==='count')r.delay=Math.max(200,r.begin-Date.now());
@@ -196,7 +282,7 @@ export class Hub {
      if(m.v!==1){error(p,'version','需要安装新版应用');return}
      if(typeof m.key!=='string'||!(/^[0-9a-f]{32}$/).test(m.key)){p.ws.close(1008);return}
      p.key=m.key;p.name=validName(m.name)||'旅行者';p.avatar=num(m.avatar,19)?m.avatar:0;
-     p.watch=m.watch===1;p.conquest=m.conquest===3;p.flash=m.flash===1;
+     p.watch=m.watch===1;p.conquest=m.conquest===3;p.flash=m.flash===1;p.call=m.call===1;
      p.stream=m.delta===1?new SnapWriter():null;
      p.hello=true;emit(p,{t:'hello',v:1,delta:p.stream?1:0});return;
    }
@@ -204,16 +290,21 @@ export class Hub {
    if(m.t==='ping'){if(Number.isFinite(m.time))emit(p,{t:'pong',time:m.time});return}
    if(m.t==='leave'){this.leave(p);return}
    const r=p.room;
-   const known=typeof m.game==='string'&&Object.hasOwn(this.games,m.game);
-   if(flash.has(m.game)&&['create','choose'].includes(m.t)&&(!p.flash||r?.p.some(x=>x&&!x.flash))){
-     error(p,'game','这款游戏需要双方更新智齿组合至 1.3.0');return
-   }
-   if(m.game==='conquest'&&['create','choose'].includes(m.t)&&(!p.conquest||r?.p.some(x=>x&&!x.conquest))){
-     error(p,'game','城邦争霸需要双方更新智齿组合至 1.2.1');return
+   if(m.t==='create'||m.t==='choose'){
+     // Older v1 clients still list retired games. Reject before resetting any
+     // readiness, scores, campaign, or call belonging to the current room.
+     if(typeof m.game!=='string'||!Object.hasOwn(this.games,m.game)){
+       error(p,'game','这款游戏已下架，请更新智齿组合并选择其他游戏');return
+     }
+     if(flash.has(m.game)&&(!p.flash||r?.p.some(x=>x&&!x.flash))){
+       error(p,'game','这款游戏需要双方更新智齿组合至 1.3.0');return
+     }
+     if(m.game==='conquest'&&(!p.conquest||r?.p.some(x=>x&&!x.conquest))){
+       error(p,'game','城邦争霸需要双方更新智齿组合至 1.2.1');return
+     }
    }
    if(!r){
      if(m.t==='create'){
-       if(!known){error(p,'game','当前游戏还未上线');return}
        if(this.rooms.size>=this.limit){error(p,'busy','房间暂时已满，请稍后再试');return}
        for(const other of this.rooms.values())if(other.p.some(x=>x?.key===p.key)){error(p,'occupied','已有房间，请先返回原来的对局');return}
        let code;do code=String(randomInt(100000,1000000));while(this.rooms.has(code));
@@ -226,6 +317,7 @@ export class Hub {
        if(room.game==='conquest'&&!p.conquest){error(p,'game','请更新智齿组合至 1.2.1 再加入城邦争霸');return}
        const slot=room.p.findIndex(x=>x?.key===p.key);
        if(slot>=0){
+         closeCall(room,'replaced');
          clearKeys(room);
          const old=room.p[slot];old.room=null;
          if(old.ws){old.ws.close(4009,'replaced')}
@@ -273,7 +365,7 @@ export class Hub {
      return;
    }
    if(r.phase==='play'||r.phase==='count')return;
-   if(m.t==='choose'&&known){
+   if(m.t==='choose'){
      if(r.game!==m.game)r.tally=[0,0];
      this.reset(r);r.game=m.game;this.prepareSave(r);this.info(r);
    } else if(m.t==='mode'&&r.phase==='lobby'&&p.seat===r.host&&r.saveLabel){
@@ -304,14 +396,17 @@ export class Hub {
    }
  }
  reap(now=Date.now()){
-   for(const r of this.rooms.values())each(r.p,p=>{
-     if(p.goneAt&&now-p.goneAt>this.grace)this.leave(p,!!p.ws);
-     else if((r.phase==='lobby'||r.phase==='end')&&now-r.created>45*60*1000){error(p,'expired','房间已超时，请重新创建');this.leave(p)}
-   });
+   for(const r of this.rooms.values()){
+     if(r.call&&!r.call.active&&now>=r.call.expires)closeCall(r,'timeout');
+     each(r.p,p=>{
+       if(p.goneAt&&now-p.goneAt>this.grace)this.leave(p,!!p.ws);
+       else if(!r.call&&(r.phase==='lobby'||r.phase==='end')&&now-r.created>45*60*1000){error(p,'expired','房间已超时，请重新创建');this.leave(p)}
+     });
+   }
    for(const p of this.clients){
       const watching=p.watch&&!p.hidden&&['play','count'].includes(p.room?.phase);
       if(now-p.last>(watching?6900:p.hello?36000:8000))p.ws?.terminate();
    }
  }
- shutdown(){for(const r of this.rooms.values())this.save(r);for(const p of this.clients)p.ws?.close(1012)}
+ shutdown(){for(const r of this.rooms.values()){closeCall(r,'shutdown');this.save(r)}for(const p of this.clients)p.ws?.close(1012)}
 }

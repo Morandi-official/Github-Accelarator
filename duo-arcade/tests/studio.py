@@ -6,7 +6,7 @@ def init(p):
  p.goto('http://127.0.0.1:4315/')
  p.locator('[data-action=me]').last.tap()
  p.locator('[data-action=studio]').tap()
- expect(p.locator('.cut')).to_have_count(172)
+ expect(p.locator('.cut')).to_have_count(24)
 def check(p):
  t=lambda k:p.locator(f'button[data-track="{k}"]').first
  shot=lambda name:p.screenshot(path=f'inspections/studio-{name}.png')
@@ -27,11 +27,11 @@ def check(p):
  assert int(p.locator('#needle').input_value())==660
  t('listen').tap()
  expect(p.locator('.spinning')).to_be_visible()
- t('@lantern').tap()
- t('lantern-0-0').tap()
+ t('@sky').tap()
+ t('sky-0-0').tap()
  expect(p.locator('.spinning')).to_be_visible()
  t('like').tap()
- shot('lantern')
+ shot('sky')
  t('@heart').tap()
  expect(p.locator('.cut')).to_have_count(2)
  t('next').tap()
@@ -83,7 +83,7 @@ def mar(p):
       assert data['name']==expected[seen%len(expected)]
       seen+=1
       if seen==len(expected)+1:break
- assert seen==173,seen
+ assert seen==len(expected)+1,seen
  print('Full album loop OK',seen,elapsed,flush=True)
 with sync_playwright() as pl:
  b=pl.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox','--disable-background-timer-throttling','--disable-dev-shm-usage','--disable-renderer-backgrounding'])

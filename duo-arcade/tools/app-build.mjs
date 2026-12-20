@@ -10,7 +10,7 @@ const prod='wss://games.example.invalid/v1/play';
 const laboratory=process.argv.includes('--lab');
 if(!laboratory && prod.includes('.invalid/'))throw Error('Select a game service with python3 tools/service.py first');
 const host=laboratory?'ws://127.0.0.1:4316/v1/play':prod;
-assert.equal(Object.keys(catalog).length,20);
+assert.equal(Object.keys(catalog).length,6);
 const dest=path.resolve(lean?'lab/leanweb':laboratory?'lab/fixture':'lab/assets');
 fs.mkdirSync(dest,{recursive:true});
 const bundle=await build({entryPoints:['web/app.js'],bundle:true,minify:true,charset:'utf8',format:'iife',
@@ -27,16 +27,16 @@ fs.writeFileSync(dest+'/app.js',code);
 const html=fs.readFileSync('web/index.html','utf8').replace('type="module" ','');
 fs.writeFileSync(dest+'/index.html',html);
 await build({entryPoints:['web/style.css'],minify:true,charset:'utf8',bundle:false,target:'chrome73',outfile:dest+'/style.css'});
-const media=['art/duo.webp',
+const media=['calls/phone.css','art/duo.webp',
  ...fs.readdirSync('web/art/conquest').filter(f=>/^[a-z0-9]+\.(webp|ogg|webm)$/.test(f)).map(f=>'art/conquest/'+f),
  ...Array.from({length:12},(_,i)=>'portraits/'+(i+8)+'.webp'),
  ...Array.from({length:8},(_,i)=>'portraits/'+i+'.svg'),
- ...['one','two','lantern','rift','isles','flight'].map(k=>'art/'+k+'.png')
+ 'art/studio/0.webp'
 ];
-for (const [k,n] of Object.entries({kitchen:8,isles:5,lantern:8,studio:1}))for(let i=0;i<n;i++)media.push('art/'+k+'/'+i+'.webp');
+
 for(const k of Object.keys(catalog))for(let n=0;n<3;n++)media.push('previews/'+k+'-'+n+'.webp')
 const tracks=Object.entries(suites).flatMap(([slug,songs])=>songs.map((song,i)=>'score/'+slug+'-'+i+'.ogg'));
-assert.equal(tracks.length,172);
+assert.equal(tracks.length,24);
 assert.equal(new Set(tracks).size,tracks.length);
 assert(tracks.every(s=>/^score\/[a-z]+-\d+-\d+\.ogg$/.test(s)));
 if(!lean)media.push(...tracks);

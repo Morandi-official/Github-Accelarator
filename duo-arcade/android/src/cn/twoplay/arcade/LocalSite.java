@@ -33,10 +33,11 @@ final class LocalSite {
             + "script-src " + FLASH + " 'wasm-unsafe-eval'; style-src 'unsafe-inline'; "
             + "font-src " + FLASH + " data: blob:; img-src " + FLASH + " data: blob:; "
             + "media-src " + FLASH + " data: blob:; connect-src " + FLASH;
-    private static final Map<String,String> HEADERS = headers(CSP,"DENY");
-    private static final Map<String,String> RUNTIME_HEADERS = headers(FLASH_CSP,"SAMEORIGIN");
+    private static final Map<String,String> HEADERS = headers(CSP, "DENY", false);
+    private static final Map<String,String> LOBBY_HEADERS = headers(CSP, "DENY", true);
+    private static final Map<String,String> RUNTIME_HEADERS = headers(FLASH_CSP, "SAMEORIGIN", false);
 
-    private static Map<String,String> headers(String policy,String frames) {
+    private static Map<String,String> headers(String policy,String frames,boolean allowCalls) {
         Map<String,String> headers = new HashMap<>();
         headers.put("Content-Security-Policy", policy);
         headers.put("X-Content-Type-Options", "nosniff");
@@ -45,7 +46,8 @@ final class LocalSite {
         headers.put("Cross-Origin-Resource-Policy", "same-origin");
         headers.put("Cache-Control", "no-store");
         headers.put("Referrer-Policy", "no-referrer");
-        headers.put("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+        String devices = allowCalls ? "camera=(self), microphone=(self)" : "camera=(), microphone=()";
+        headers.put("Permissions-Policy", devices + ", geolocation=(), payment=(), usb=()");
         return Collections.unmodifiableMap(headers);
     }
 
@@ -53,6 +55,11 @@ final class LocalSite {
 
     static boolean isStart(String url) {
         return START.equals(url) || (url != null && url.startsWith(START + "#"));
+    }
+
+    static boolean isAppOrigin(Uri origin) {
+        return origin != null && "https".equals(origin.getScheme())
+                && HOST.equals(origin.getEncodedAuthority());
     }
 
     static boolean isRuntimeFrame(WebResourceRequest request) {
@@ -115,8 +122,7 @@ final class LocalSite {
     // denial response. Returning null here would fall back to the network.
     static WebResourceResponse open(AssetManager assets, WebResourceRequest request) {
         Uri uri = request.getUrl();
-        if (!"GET".equals(request.getMethod()) || uri == null || !uri.isHierarchical()
-                || !"https".equals(uri.getScheme()) || !HOST.equals(uri.getEncodedAuthority()))
+        if (!"GET".equals(request.getMethod()) || !isAppOrigin(uri))
             return deny();
         String path=uri.getPath();
         if (path == null || !path.startsWith("/ui/")) return deny();
@@ -127,6 +133,7 @@ final class LocalSite {
         if (request.isForMainFrame()) {
             if (!isStart(uri.toString()) || !"index.html".equals(name)) return deny();
             type="text/html";
+            headers=LOBBY_HEADERS;
         } else if (isRuntimeFrame(request)) {
             type="text/html";
             headers=RUNTIME_HEADERS;
