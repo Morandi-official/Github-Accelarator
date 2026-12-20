@@ -63,4 +63,4 @@ const glyphs={
 export function icon(type,size=21,filled=false){
  return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="'+(filled?'currentColor':'none')+'" stroke="currentColor" stroke-width="'+(['dots','signal'].includes(type)?3:1.95)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+glyphs[type]+'"/></svg>'
 }
-export const logo='<svg viewBox="0 0 48 40" width="40" height="35" aria-hidden="true"><g fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="M14 6h20q8 0 11 22c1 9-7 11-13 1l-1-1H17l-1 1C10 39 2 37 3 28Q6 6 14 6" fill="#e9edff" stroke="#e9edff" stroke-width="2"/><path d="M10 17h10m-5-5v10" stroke="#5141cd" stroke-width="4.1"/><path d="M31 15c-3-6-10 0 1 7 11-7 4-13 0-7z" fill="#ff8862" stroke="#ff8862" stroke-width="1.8"/></g></svg>';
+export const logo='<img width="37" height="37" src="art/duo.webp" style="border-radius:12px;margin-right:3px" alt="">';

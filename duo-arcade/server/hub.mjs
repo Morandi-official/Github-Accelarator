@@ -1,8 +1,8 @@
 import {SnapWriter,standardFrame} from '../web/wire.js';
 import {randomInt} from 'node:crypto';
 import {Vault} from './vault.mjs';
-const fast=new Set(['hockey','drift','beat','tanks','isles','rift','kitchen','sky','lantern']);
-const stories=new Set(['crates','links','bastion','sky','isles','rift','kitchen','lantern']);
+const fast=new Set(['hockey','drift','beat','tanks','isles','rift','kitchen','sky','lantern','conquest']);
+const stories=new Set(['crates','links','bastion','sky','isles','rift','kitchen','lantern','conquest']);
 const validName=s=>typeof s==='string'?Array.from(s.normalize('NFC').replace(/[^\p{L}\p{N}_. -]/gu,'').trim()).slice(0,10).join(''):'';
 const num=(x,hi)=>Number.isSafeInteger(x)&&x>=0&&x<=hi;
 const each=(arr,run)=>arr.forEach((x,i)=>{if(x)run(x,i)});
@@ -125,7 +125,7 @@ export class Hub {
    if(r.restore&&(!s||s.result)){
      this.reset(r);this.prepareSave(r);this.info(r);this.tell(r,{t:'err',code:'save',text:'这份进度暂时无法继续，请重新选择'});return
    }
-   if(!s||s.result)s=mod.create(randomInt(0x100000000));
+   if(!s||s.result)s=mod.create(randomInt(0x100000000),r.game==='conquest'?r.host:undefined);
    r.owner=owner;r.data=s;r.tick=0;r.round++;r.phase='count';r.paused=false;r.begin=now+this.countdown;
    r.created=now;r.emote=0;
    each(r.p,x=>{x.ack=0;x.prev='';x.lastSnap=0});

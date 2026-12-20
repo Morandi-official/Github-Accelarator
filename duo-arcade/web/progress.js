@@ -9,7 +9,7 @@ export const badges=[
  ['游乐达人','体验六款不同游戏','game',d=>Object.keys(d.games).length>=6],
  ['旗开得胜','首次在线对战获胜','cup',d=>d.duels>=1],
  ['掌间星海','完成五款不同的合作游戏','star',d=>Object.values(d.games).filter(g=>g.team>0).length>=5],
- ['远方来信','通关一部长篇冒险','compass',d=>['rift','lantern','isles'].some(k=>d.games[k]?.team>0)],
+ ['远方来信','通关一部长篇冒险','compass',d=>['rift','lantern','isles','conquest'].some(k=>d.games[k]?.team>0)],
  ['常胜拍档','在线赢下十场合作挑战','crown',d=>d.coop>=10],
  ['星光满载','收获 2000 颗星光','bolt',d=>d.xp>=2000]
 ];

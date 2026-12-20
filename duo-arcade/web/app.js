@@ -49,6 +49,11 @@ function resize(){
  turn=land&&h>w;
  if(turn)[w,h]=[h,w];
  stage.classList.toggle('turned',turn);
+ if(land&&games[s.room?.game]?.adaptive){
+   stage.style.setProperty('--aw',w+'px');
+   stage.style.setProperty('--ah',h+'px');
+   session?.fit(w,h);return
+ }
  const f=land?Math.min(w/1280,h/720):Math.min(w/720,Math.max(120,h-94)/1000);
  stage.style.setProperty('--aw',Math.round((land?1280:720)*f)+'px');
  stage.style.setProperty('--ah',Math.round((land?720:1000)*f)+'px');
@@ -114,7 +119,7 @@ function activate(room){
    },
    crash:()=>{modal('error')}
  });
- session.start(id('board'));refreshPause();
+ session.start(id('board'));if(g.adaptive)resize();refreshPause();
 }
 function leaveRoom(){
  const r=s.room;

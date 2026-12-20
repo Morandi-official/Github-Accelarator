@@ -36,7 +36,7 @@ export class Session{
    if(this.solo){
      const data=this.room.restore?practiceSlot(g)?.data:null;
      this.state=data&&g.restore?g.restore(data):null;
-     if(!this.state||this.state.result)this.state=g.create(crypto.getRandomValues(new Uint32Array(1))[0]);
+     if(!this.state||this.state.result)this.state=g.create(crypto.getRandomValues(new Uint32Array(1))[0],g.adaptive?this.h:undefined);
      this.snap({s:g.view(this.state,this.h),n:0,q:0});
    }
    this.sound.scene(g.id);
@@ -134,6 +134,16 @@ export class Session{
    if(!saved&&this.state.result?.winner==='both')store(slotKey(this.g.id),null);
    if(saved&&!store(slotKey(this.g.id),{label:this.g.saveLabel(this.state),data:saved}))this.opt.notice('本机空间不足，无法保存练习进度');
    this.lastSave=now()
+ }
+ fit(w,h){
+   if(!this.g.adaptive||!w||!h)return;
+   // Keep input and canvas coordinates in the same logical rectangle.
+   const f=Math.min(h/720,w/1280);
+   const width=Math.round(w/f),height=Math.round(h/f);
+   if(this.W!==width||this.H!==height){
+     this.release();this.W=width;this.H=height;this.tier=null;this.resolveQuality(now())
+   }
+   this.fx.width=width;this.fx.height=height;
  }
  resolveQuality(time,dt=0){
    const tier=this.opt.prefs.quality||'auto';

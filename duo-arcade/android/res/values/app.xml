@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">双人游乐局</string>
-    <string name="invite">双人游乐局邀请</string>
+    <string name="app_name">智齿组合</string>
+    <string name="invite">智齿组合邀请</string>
     <string name="reload">重新打开游戏</string>
     <string name="web_failed">游戏页面未能加载</string>
     <color name="night">#101127</color>
