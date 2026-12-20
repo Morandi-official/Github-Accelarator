@@ -4,6 +4,8 @@ import {now,native,id,esc,key,read,store,icon as I} from './platform.js';
 import {catalog as games} from './catalog.js';
 import {Link} from './relay.js';
 import {Session,practiceRoom,practiceSlot} from './runtime.js';
+import {listenLevels,volume} from './calls/volume.js';
+import {Phone} from './calls/phone.js';
 import {SoundDesk} from './sound.js';
 import {record,trophies} from './progress.js';
 import * as ui from './views.js';
@@ -14,10 +16,10 @@ const createSelf=()=>{
  store('self',user);return user
 };
 const self=createSelf(),prefs=read('prefs',{music:true,sfx:true,haptic:true,reduce:matchMedia('(prefers-reduced-motion:reduce)').matches,fps30:false,quality:'auto'});
-let s={self,prefs,net:'idle',ping:null,room:null,page:'home',focus:ui.featureChoices()[0],cat:'all',fav:read('favorites',[]),detail:null,code:read('room')};
+let s={self,prefs,net:'idle',ping:null,room:null,page:'home',focus:ui.featureChoices()[0],cat:'all',fav:read('favorites',[]).filter(k=>Object.hasOwn(games,k)),detail:null,code:read('room')};
 let session=null,dialog=null,scroll=0,hidden=false,turn=false,offlineLeave=false,attempting=false;
 const desk=new SoundDesk();
-desk.set(prefs.music,prefs.sfx);desk.recordings(recorded);
+desk.set(prefs.music,prefs.sfx);desk.recordings(recorded);desk.gameVolume(volume('game'));
 const pages=id('pages'),overlays=id('overlays'),toast=id('toast');
 let toastTimer,emoteTimer,delayedEnd;
 function buzz(ms){if(prefs.haptic&&native)try{native.buzz(Math.min(72,Math.max(2,Math.round(ms))))}catch{}}
@@ -42,23 +44,45 @@ function modal(kind,arg){
  if(kind==='join')id('code')?.focus();
 }
 function setMusic(){desk.set(prefs.music,prefs.sfx);store('prefs',prefs)}
+let fullGame=false;
 function resize(){
- const stage=id('stage');if(!stage)return;
+ const stage=id('stage'),game=stage&&games[s.room?.game];
+ const edge=!!game?.flash;
+ if(edge!==fullGame){
+   fullGame=edge;
+   native?.edgeToEdge?.(edge)
+ }
+ if(!stage)return;
  const land=stage.classList.contains('land');
- let w=innerWidth,h=innerHeight;
+ // Measure the root itself after the Android WebView drops its native padding.
+ let w=pages.clientWidth||innerWidth,h=pages.clientHeight||innerHeight;
  turn=land&&h>w;
  if(turn)[w,h]=[h,w];
  stage.classList.toggle('turned',turn);
- if(land&&games[s.room?.game]?.adaptive){
+ stage.classList.toggle('edgeplay',edge);
+ if(land&&game?.adaptive){
    stage.style.setProperty('--aw',w+'px');
    stage.style.setProperty('--ah',h+'px');
-   session?.fit(w,h);return
+   let safe;
+   if(edge){
+     const css=getComputedStyle(stage);
+     const get=k=>Math.max(0,Number(window.duoSafeInsets?.[k])||0,parseFloat(css.getPropertyValue('--cutout-'+k))||0);
+     const left=get('left'),top=get('top'),right=get('right'),bottom=get('bottom');
+     // On browsers locked in portrait we turn clockwise. The physical top
+     // edge is then the logical left edge, and the right edge becomes top.
+     safe=turn?{left:top,top:right,right:bottom,bottom:left}:{left,top,right,bottom};
+     for(const k of ['left','right','top'])stage.style.setProperty('--button-'+k,safe[k]+'px');
+     stage.style.setProperty('--game-button',Math.max(30,Math.min(48,h*.118))+'px')
+   }
+   session?.fit(w,h,safe);return
  }
  const f=land?Math.min(w/1280,h/720):Math.min(w/720,Math.max(120,h-94)/1000);
  stage.style.setProperty('--aw',Math.round((land?1280:720)*f)+'px');
  stage.style.setProperty('--ah',Math.round((land?720:1000)*f)+'px');
 }
 window.addEventListener('resize',resize);
+window.addEventListener('duoInsets',resize);
+if(window.ResizeObserver)new ResizeObserver(resize).observe(pages);
 let unmountStudio;
 function goto(page,keep=false){
  if(unmountStudio){unmountStudio();unmountStudio=null}
@@ -86,6 +110,7 @@ function refreshPause(){
  }
 }
 function signal(life,ping){
+ if(life==='offline')phone.finish('通话已断开');
  s.net=life;s.ping=ping;
  document.querySelectorAll('[data-net]').forEach(n=>{n.innerHTML=ui.linkText(s)});
  if(s.page==='play')refreshPause()
@@ -104,7 +129,7 @@ function activate(room){
  s.nextRoom=null;s.dispatch=false;closeRunner();s.room=room;
  goto('play');
  session=new Session(g,room,{sound:desk,prefs,buzz,turn:()=>turn,ping:()=>s.ping,
-   binary:b=>link.media(b),pending:()=>link.ws?.bufferedAmount??Infinity,
+   calling:()=>phone.ready,binary:b=>link.media(b),pending:()=>link.ws?.bufferedAmount??Infinity,
    act:a=>link.send('i',a),frozen:()=>!room.solo&&s.net!=='online',
    notice,count:c=>{
      const el=id('count');if(!el)return;
@@ -131,6 +156,7 @@ function leaveRoom(){
  goodbye()
 }
 function goodbye(){
+ phone.finish();
  s.nextRoom=null;s.dispatch=false;closeRunner();s.room=null;saveCode(null);clearDialog();goto('home')
 }
 // If a peer gets ready between pointerdown and pointerup, replacing the
@@ -140,7 +166,7 @@ function refreshSeats(previous,current){
     ['code','seat','game','round','host','save','restore'].some(k=>previous[k]!==current[k]))return false;
  const view=document.createElement('template');
  view.innerHTML=ui.lobby(s);
- for(const sel of ['.lineup','.statusline']){
+ for(const sel of ['.lineup','.statusline','.cw-entry']){
    const old=pages.querySelector(sel),fresh=view.content.querySelector(sel);
    if(!old||!fresh)return false;
    if(old.innerHTML!==fresh.innerHTML)old.replaceWith(fresh)
@@ -152,6 +178,7 @@ function refreshSeats(previous,current){
  return true
 }
 function frame(m){
+ if(m.t==='call'){phone.event(m);return}
  if(m.t==='hello'){
    if(read('leave')){offlineLeave=true;link.send('join',{code:read('leave'),resume:true});return}
    if(s.code&&!s.room?.solo){attempting=true;link.send('join',{code:s.code,resume:true})}
@@ -178,7 +205,7 @@ function frame(m){
  if(s.room?.solo){link.send('leave');return}
  const r=s.room;
  attempting=false;
- saveCode(m.code);
+ saveCode(m.code);phone.sync(m);
  if(m.phase==='lobby'){
    const wasMatch=s.page==='play';
    if(wasMatch&&session?.finished&&r?.outcome&&!s.dispatch){
@@ -203,7 +230,17 @@ function frame(m){
    refreshPause()
  }
 }
-const link=new Link(self,{frame,signal,media:b=>session?.fx.mem.downlink?.receive(b)});
+const link=new Link(self,{frame,signal,media:b=>{
+ if(new Uint8Array(b)[0]===67)phone.receive(b);
+ else session?.fx.mem.downlink?.receive(b)
+}});
+const phone=new Phone(link,()=>s.room,notice,on=>{
+ if(on==='ring'){desk.play('bell');buzz(32);return}
+});
+listenLevels((k,value)=>{
+ if(k==='call')phone.playback();
+ else {desk.gameVolume(value);session?.fx.mem.movie?.volume?.(value)}
+});
 function transmit(k,data){
  if(!link.hello){if(!link.ws||link.blocked)link.connect(true);notice('联机尚未连接，可先进入单人练习');return false}
  if(!link.send(k,data)){notice('正在重新连接');return false}
@@ -222,6 +259,7 @@ function handle(a,arg){
  const r=s.room;
  if(!['close','avatar','toggle'].includes(a))desk.play('tap');
  switch(a){
+ case 'call':clearDialog();phone.open();break;
  case 'home':if(session)return modal('leave');goto('home');break;
  case 'friends':if(r)goto('lobby');else goto('friends');break;
  case 'studio':goto('studio');break;
@@ -287,8 +325,9 @@ function handle(a,arg){
  }
 }
 function back(){
+ if(phone.s&&!phone.s.mini){phone.action('close');return}
  if(dialog)return closeDialog();
- if(session){if(session.finished)modal('end');else if(session.g.back?.(session.fx))return;else if(session.fx?.mem?.panel&&session.g.id==='isles')session.fx.mem.panel=null;else modal('menu');return}
+ if(session){if(session.finished)modal('end');else if(session.g.back?.(session.fx))return;else modal('menu');return}
  if(s.page==='studio')return goto('my');
  if(s.page!=='home')return goto('home');
  if(s.room)return goto('lobby');
@@ -331,15 +370,16 @@ document.addEventListener('pointerup',e=>{
 document.addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='GoBack'){e.preventDefault();back()}});
 function visibility(on){
  if(hidden===!!on)return;hidden=!!on;
+ if(hidden)phone.finish('',true);
  session?.visibility(hidden);
  if(hidden)desk.suspend();else desk.resume();
  link.visibility(hidden,!!s.room&&!s.room.solo);
  if(!on){resize();if(native)native.landscape(!!session?.g?.landscape||dialog?.kind==='picture'&&!!games[s.detail]?.landscape)}
 }
-document.addEventListener('visibilitychange',()=>visibility(document.hidden));
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&native?.capturePrompt?.())return;visibility(document.hidden)});
 window.addEventListener('pagehide',()=>visibility(true));
 window.addEventListener('pageshow',()=>visibility(false));
 window.duoVisibility=visibility;
 window.duoBack=back;
 goto('home',false);link.connect();
-if(typeof __PLAY_HOST__==='undefined')window.arcadeQA={get session(){return session},get room(){return s.room},get game(){return session?.g},get page(){return s.page},link,frame,handle,visibility,startPractice,go:goto};
+if(typeof __PLAY_HOST__==='undefined')window.arcadeQA={get phone(){return phone},get session(){return session},get room(){return s.room},get game(){return session?.g},get page(){return s.page},link,frame,handle,visibility,startPractice,go:goto};

@@ -3,6 +3,7 @@ from motifs import titles
 import json,struct,sys
 web=Path(__file__).resolve().parents[2]/'web'
 rooms=json.loads((web/'score-rooms.json').read_text())
+titles=[titles[i] for i in (0,24,25,26,27,28,29)]
 songs={}
 for i,r in enumerate(rooms):
   code=r['id']+'-'+str(r['zone'])

@@ -117,6 +117,7 @@
   if(!ready)return;
   if(stop){clear();api.suspend()}else{api.resume();wake()}
  }
+ function volume(amount){level=amount;mute(muted)}
  function mute(on){
   muted=on;if(output)output.gain.value=muted?0:level
  }
@@ -127,5 +128,5 @@
   if(audio?.state!=='closed')audio?.close().catch(()=>{});
   canvas=api=player=null
  }
- window.duoMovie={load,pad,tap:tapAt,surface,wake,freeze,mute,clear,end};
+ window.duoMovie={load,pad,tap:tapAt,surface,wake,freeze,mute,volume,clear,end};
 })();

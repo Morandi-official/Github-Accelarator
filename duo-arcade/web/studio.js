@@ -4,6 +4,7 @@ import {suites} from './score-index.js'
 import {timing} from './timings.js'
 const library=Object.entries(timing).flatMap(([room,[name,title,times]])=>{
  const [id,n]=room.split('-'),zone=Number(n)
+ if((id!=='menu'&&id!=='sky')||!suites[room])return []
  return suites[room].map((song,serial)=>({id,zone,serial,name,title,song,len:times[serial],room,key:room+'-'+serial}))
 })
 const sets=[...new Set(library.map(x=>x.id))]
@@ -35,10 +36,7 @@ function fadeOut(voice){
 }
 const headButton=(a,g,t,style='',filled=false)=>'<button class="'+style+'" aria-label="'+t+'" data-track="'+a+'">'+I(g,24,filled)+'</button>'
 const under=(x)=>x.id==='menu'?'大厅':x.name+' · '+x.title
-const cover=x=>({
- menu:'studio/0.webp',kitchen:'kitchen/'+x.zone+'.webp',lantern:'lantern/'+x.zone+'.webp',
- isles:'isles/'+[0,2,3][x.zone]+'.webp',sky:'flight.png',rift:'rift.png'
-})[x.id]
+const cover=x=>x.id==='sky'?'previews/sky-0.webp':'art/studio/0.webp'
 export function studioCard(){
  return '<button class="musicpass" data-action="studio"><div>'+I('headphones',24)+'</div><span><b>音乐阁</b><small>游戏原声 · '+library.length+' 首</small></span>'+I('right',22)+'</button>'
 }
@@ -58,8 +56,9 @@ export function mountStudio(desk,notice){
  const liked=read('tracks',[])
  const fav=new Set(Array.isArray(liked)?liked.filter(present):[])
  const saved=read('last_track')
- let track=present(saved?.key)?dict[saved.key]:library[0],mode=[1,2].includes(saved?.mode)?saved.mode:0
- let offset=Math.max(0,Math.min((track.len||120)-1,Number(saved?.at)||0)),start=0
+ const resume=present(saved?.key)
+ let track=resume?dict[saved.key]:library[0],mode=[1,2].includes(saved?.mode)?saved.mode:0
+ let offset=Math.max(0,Math.min((track.len||120)-1,resume?Number(saved.at)||0:0)),start=0
  const bus=desk.studio(true)
  let sheet='all',playing='all',node=null,request=null,buffer=null,generation=0,drag=false,closed=false,loading=false,decoding=Promise.resolve(),history=[]
  const range=id('needle')
@@ -79,7 +78,7 @@ export function mountStudio(desk,notice){
    if(closed)return
    const liked=fav.has(track.key)
    const art=id('songArt')
-   art.style.backgroundImage='url("art/'+cover(track)+'")'
+   art.style.backgroundImage='url("'+cover(track)+'")'
    art.classList.toggle('ships',track.id==='sky')
    id('tune').textContent=track.song
    id('where').textContent=under(track)

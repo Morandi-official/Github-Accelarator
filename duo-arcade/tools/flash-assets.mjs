@@ -6,8 +6,8 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 
 const runtime=path.dirname(createRequire(import.meta.url).resolve('@ruffle-rs/ruffle'));
-// Keep both originals byte-for-byte. Extract just the embedded movie from
-// the offline bundle. No PowerShell, CMD, HTML or bundled JS is executed.
+// Verify both original game files before localizing temporary copies. Read
+// only the movie from the offline bundle. Never execute its launcher.
 export function packageFlash(dest){
  const root=process.env.DUO_SWF_ROOT||'.';
  const bytes=(name,want)=>{
@@ -30,8 +30,19 @@ export function packageFlash(dest){
  ],{input:zip,maxBuffer:4194304});
  assert.equal(createHash('sha256').update(blade).digest('hex'),'85ef58fee0dcf25e25ec878e99da9e4b589251c99072168f5eb516af532a07ed');
  assert.equal(blade.toString('latin1').split('<FighterLevel>').length-1,12);
- add(blade,'blade.swf');
- add(bytes('坏蛋冰淇淋_44369.swf','8e728a011aef59775f4136e64905a48b40619f79871468b516a43d74104da2cf'),'ice.swf');
+ const ice=bytes('坏蛋冰淇淋_44369.swf','8e728a011aef59775f4136e64905a48b40619f79871468b516a43d74104da2cf');
+ const dir=fs.mkdtempSync(path.join(path.dirname(dest),'zh-'));
+ try{
+  fs.writeFileSync(dir+'/blade.swf',blade);
+  fs.writeFileSync(dir+'/ice.swf',ice);
+  const translate=(tool,input,output)=>execFileSync('python3',['-B','tools/zh/'+tool+'/build.py',dir+'/'+input,dir+'/'+output],{stdio:'inherit'});
+  translate('blade','blade.swf','story.swf');
+  translate('bladeui','story.swf','warriors.swf');
+  translate('ice','ice.swf','frost.swf');
+  add(dir+'/warriors.swf','blade.swf');
+  add(dir+'/frost.swf','ice.swf');
+  add('tools/zh/blade/OFL.txt','fonts/OFL.txt');
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
  for(const file of fs.readdirSync(runtime))if(file==='ruffle.js'||file.endsWith('.wasm')||file.startsWith('LICENSE_')){
   add(path.join(runtime,file),'ruffle/'+file)
  }

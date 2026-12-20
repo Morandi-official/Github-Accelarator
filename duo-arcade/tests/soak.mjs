@@ -6,8 +6,12 @@ import {catalog as modules} from '../web/catalog.js';
 const catalog=process.env.STAGED==='1'?Object.fromEntries(await Promise.all(Object.keys(modules).map(async k=>[k,(await import('../lab/host/'+k+'.cjs')).default.default]))):modules;
 import WebSocket from 'ws';
 const longRun=process.env.STORY_TEST?.split(',');
-const names=longRun||process.env.SOAK_GAMES?.split(',')||Object.keys(catalog).filter(id=>!['isles','rift'].includes(id));
+const names=longRun||process.env.SOAK_GAMES?.split(',')||Object.keys(catalog);
 if(!names.every(k=>Object.hasOwn(catalog,k)))throw Error('Unregistered game');
+// Flash levels end in the native game, so use dedicated controller lanes.
+// Server-scored games keep rotating after a result.
+const rounds=names.filter(id=>!modules[id].flash);
+if(longRun&&rounds.length!==names.length)throw Error('Use SOAK_GAMES for titles without a server result');
 const start=Date.now(), seconds=Number(process.argv[2]||4500);
 const main=listen(catalog,{countdown:250,grace:6400});
 const {hub,srv}=main;
@@ -34,7 +38,7 @@ function peer(lane,i){
  p.connect=()=>{
   const reader=new SnapReader();
   const sock=p.sock=new WebSocket(url);p.on=false;
-  sock.on('open',()=>p.send('hello',{name:'QA',key,avatar:i,v:1,delta:process.env.FULL?0:1},false));
+  sock.on('open',()=>p.send('hello',{name:'QA',key,avatar:i,v:1,flash:1,conquest:3,delta:process.env.FULL?0:1},false));
   sock.on('error',()=>errors.push('websocket failure'));
   sock.on('message',data=>{
    bytes+=data.length;
@@ -77,8 +81,10 @@ function peer(lane,i){
  };
  return p;
 }
-for(let i=0;i<4;i++){
- const lane={index:i,code:null,k:i*3,round:0,end:-1,changed:Date.now(),name(){return names[longRun?this.index%names.length:this.k%names.length]}};
+for(let i=0;i<Math.max(lag.length,names.length);i++){
+ const initial=names[i%names.length];
+ const lane={index:i%lag.length,code:null,k:rounds.indexOf(initial),round:0,end:-1,changed:Date.now(),
+   name(){return this.k<0?initial:rounds[this.k%rounds.length]}};
  lane.p=[peer(lane,0),peer(lane,1)];lane.p[0].connect();rr.push(lane)
 }
 const drive=setInterval(()=>{
@@ -94,7 +100,7 @@ const drive=setInterval(()=>{
    for(let i=0;i<2;i++){
       const p=lane.p[i];
       if(!p.on||p.room.round!==r.round)continue;
-      const a=catalog[r.game].bot(r.data,i,1/30);
+      const a=modules[r.game].flash?(r.tick%3?null:{k:r.tick%6?16<<i:0}):catalog[r.game].bot(r.data,i,1/30);
       if(a!=null){
         const q=++p.q;p.ts.set(q,performance.now());
         if(p.ts.size>150)p.ts.delete(p.ts.keys().next().value);
@@ -110,4 +116,4 @@ const drive=setInterval(()=>{
  }
 },12);
 const poll=setInterval(stats,60000),ping=setInterval(()=>{for(const lane of rr)for(const p of lane.p){if(p.on)p.send('ping',{time:Date.now()},false)}},8500);
-log({duration:seconds,games:names,lanes:4,simulatedRtt:lag.map(x=>x*2)});
+log({duration:seconds,games:names,lanes:rr.length,simulatedRtt:lag.map(x=>x*2)});

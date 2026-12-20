@@ -12,7 +12,7 @@ function packet(round,type,seq,size){
 export class Uplink{
  constructor(net,W,H){
   this.net=net;this.width=W;this.height=H;this.seq=0;this.audioSeq=0;
-  this.wantKey=true;this.due=0;this.sinceKey=0;this.jpegQuality=.79;
+  this.wantKey=true;this.due=0;this.sinceKey=0;this.jpegQuality=.79;this.busyUntil=0;this.recheck=0;
  }
  refresh(){this.wantKey=true}
  codec(on){
@@ -36,18 +36,33 @@ export class Uplink{
     error:()=>this.fallback()
    });
    this.vp=vp;this.wantKey=true;
-   vp.configure({codec,width:this.width,height:this.height,bitrate:1250000,framerate:30,latencyMode:'realtime'})
+   this.configure(1250000)
   }catch{this.fallback()}
  }
  fallback(){
   this.failed=true;try{this.vp?.close()}catch{}
   this.vp=null
  }
- video(surface,now){
-  if(this.closed||now<this.due-2||this.net.pending()>32000)return;
+ configure(bitrate){
+  this.vp.configure({codec,width:this.width,height:this.height,bitrate,framerate:30,latencyMode:'realtime'});
+  this.bitrate=bitrate;this.wantKey=true
+ }
+ video(surface,now,rtt=0){
+  if(this.closed||now<this.due-2)return;
+  const queue=this.net.pending();
+  // Shed video load first. Hold the lower rate after a backlog to keep
+  // small bursts from continuously resetting the encoder.
+  if(queue>24000||rtt>.17)this.busyUntil=now+4000;
+  if(queue>32000)return;
+  const busy=now<this.busyUntil,calling=this.net.calling?.();
+  const rate=busy?620000:calling?960000:1250000;
   if(this.vp){
    const vp=this.vp;
    if(vp.encodeQueueSize>0)return;
+   if(this.bitrate!==rate&&now>=this.recheck){
+    this.recheck=now+2000;
+    try{this.configure(rate)}catch{this.fallback();return}
+   }
    const key=this.wantKey||now-this.sinceKey>1400;
    this.wantKey=false;
    if(key)this.sinceKey=now;
@@ -63,9 +78,11 @@ export class Uplink{
   surface.toBlob(async blob=>{
    try{
     if(!blob||this.closed||this.vp)return;
-    if(blob.size>54000)this.jpegQuality=Math.max(.42,this.jpegQuality-.08);
-    if(blob.size>39000)this.due=Math.max(this.due,now+blob.size/790);
-    else this.jpegQuality=Math.min(.79,this.jpegQuality+.01);
+    const budget=busy?190:calling?350:610;
+    const target=budget*(busy?83:58);
+    if(blob.size>target)this.jpegQuality=Math.max(.38,this.jpegQuality-.055);
+    else if(blob.size<target*.83)this.jpegQuality=Math.min(.79,this.jpegQuality+.01);
+    this.due=Math.max(this.due,now+blob.size/budget);
     if(blob.size+8>LIMIT||this.net.pending()>27000)return;
     const bytes=await blob.arrayBuffer();
     if(this.closed||this.vp)return;

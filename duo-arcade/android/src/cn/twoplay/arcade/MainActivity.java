@@ -20,6 +20,8 @@ import android.os.Vibrator;
 import android.provider.Settings;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -54,7 +56,9 @@ public final class MainActivity extends Activity {
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private FrameLayout stage;
     private WebView game;
-    private boolean foreground;
+    private boolean foreground, paused, edgeToEdge;
+    private String lastInsets;
+    private final CallMedia calls = new CallMedia(this);
     private Runnable removeBackHandler;
     private long lastBuzz, lastCopy;
     private static final AudioAttributes TOUCH = new AudioAttributes.Builder()
@@ -105,12 +109,17 @@ public final class MainActivity extends Activity {
         if (stage != null) stage.requestApplyInsets();
     }
 
-    private static void fitScreen(View v, WindowInsets insets) {
+    private void fitScreen(View v, WindowInsets insets) {
+        boolean expand=edgeToEdge
+                && getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
         int l=0,t=0,r=0,b=0;
+        int ml=0,mt=0,mr=0,mb=0;
         if (Build.VERSION.SDK_INT >= 30) {
             Insets safe=insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout()
-                    | WindowInsets.Type.mandatorySystemGestures());
+                    | WindowInsets.Type.mandatorySystemGestures()
+                    | (expand ? WindowInsets.Type.systemGestures() : 0));
             Insets ui=insets.getInsets(WindowInsets.Type.ime() | WindowInsets.Type.captionBar());
+            ml=ui.left;mt=ui.top;mr=ui.right;mb=ui.bottom;
             l=Math.max(safe.left,ui.left);r=Math.max(safe.right,ui.right);
             t=Math.max(safe.top,ui.top);b=Math.max(safe.bottom,ui.bottom);
         } else if (Build.VERSION.SDK_INT >= 28) {
@@ -120,26 +129,50 @@ public final class MainActivity extends Activity {
                 r=cut.getSafeInsetRight();b=cut.getSafeInsetBottom();
             }
             if (Build.VERSION.SDK_INT >= 29) {
-                Insets edge=insets.getMandatorySystemGestureInsets();
+                Insets edge=expand ? insets.getSystemGestureInsets() : insets.getMandatorySystemGestureInsets();
                 l=Math.max(l,edge.left);r=Math.max(r,edge.right);
                 t=Math.max(t,edge.top);b=Math.max(b,edge.bottom);
             }
+        }
+        // Draw the landscape scene through cutouts and under transparent gesture
+        // areas. Only the game controls need to avoid those edges. The keyboard
+        // and freeform title bar still resize the entire content area.
+        if (expand) {
+            publishInsets(l-ml,t-mt,r-mr,b-mb);
+            l=ml;t=mt;r=mr;b=mb;
+        } else {
+            publishInsets(0,0,0,0);
         }
         if (v.getPaddingLeft()!=l || v.getPaddingTop()!=t || v.getPaddingRight()!=r || v.getPaddingBottom()!=b)
             v.setPadding(l,t,r,b);
     }
 
+    private void publishInsets(int l,int t,int r,int b) {
+        if (!trusted(game))return;
+        String values=l+","+t+","+r+","+b;
+        if (values.equals(lastInsets))return;
+        lastInsets=values;
+        game.evaluateJavascript("(function(){var a=["+values+"],p={},s=document.documentElement.style;"
+                +"['left','top','right','bottom'].forEach(function(k,i){"
+                +"p[k]=Math.ceil(a[i]/(window.devicePixelRatio||1));"
+                +"s.setProperty('--duo-safe-'+k,p[k]+'px')});"
+                +"window.duoSafeInsets=p;window.dispatchEvent(new Event('duoInsets'))})()",null);
+    }
+
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        lastInsets=null;
         immersive();
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) immersive();
+        if (focused) { immersive(); calls.resume(); }
     }
 
     private void startSite() {
         stage.removeAllViews();
+        edgeToEdge=false;
+        lastInsets=null;
         WebView.setWebContentsDebuggingEnabled(false);
         WebView w=new WebView(this);
         game=w;
@@ -171,7 +204,12 @@ public final class MainActivity extends Activity {
         cookies.setAcceptCookie(false);
         cookies.setAcceptThirdPartyCookies(w,false);
         w.setWebChromeClient(new WebChromeClient() {
-            @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                calls.request(w,request);
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+                calls.cancel(request);
+            }
             @Override public boolean onCreateWindow(WebView view, boolean dialog, boolean gesture, Message reply) {
                 return false;
             }
@@ -197,10 +235,16 @@ public final class MainActivity extends Activity {
                 return LocalSite.open(getAssets(),req);
             }
             @Override public void onPageStarted(WebView v,String url,Bitmap icon) {
-                if (game==v&&!LocalSite.isStart(url)) {v.stopLoading(); failed(v);}
+                if (game!=v)return;
+                calls.end();
+                if (!LocalSite.isStart(url)) {v.stopLoading(); failed(v);}
             }
             @Override public void onPageFinished(WebView v,String url) {
-                if (game==v&&LocalSite.isStart(url)) visibility(!foreground);
+                if (game==v&&LocalSite.isStart(url)) {
+                    lastInsets=null;
+                    stage.requestApplyInsets();
+                    visibility(!foreground&&!calls.prompting());
+                }
             }
             @Override public void onReceivedSslError(WebView v,SslErrorHandler h,SslError error) { h.cancel(); }
             @Override public void onReceivedClientCertRequest(WebView v,ClientCertRequest r) { r.cancel(); }
@@ -223,6 +267,7 @@ public final class MainActivity extends Activity {
 
     private void failed(final WebView broken) {
         if (game!=broken)return;
+        calls.end();
         game=null;
         stage.removeView(broken);
         stage.post(new Runnable(){
@@ -243,22 +288,56 @@ public final class MainActivity extends Activity {
     private boolean trusted(WebView owner) {
         return owner!=null&&game==owner&&!isFinishing()&&!isDestroyed()&&LocalSite.isStart(owner.getUrl());
     }
+    boolean visibleApp(WebView owner) {
+        return foreground && trusted(owner);
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action=event.getActionMasked();
+        if ((action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_UP)
+                && (event.getFlags() & MotionEvent.FLAG_WINDOW_IS_OBSCURED)==0)calls.interaction();
+        return super.dispatchTouchEvent(event);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int code=event.getKeyCode();
+        if (event.getAction()==KeyEvent.ACTION_UP &&
+                (code==KeyEvent.KEYCODE_ENTER||code==KeyEvent.KEYCODE_DPAD_CENTER
+                ||code==KeyEvent.KEYCODE_SPACE))calls.interaction();
+        return super.dispatchKeyEvent(event);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] results) {
+        super.onRequestPermissionsResult(code,names,results);
+        calls.result(code,names,results);
+    }
     private void visibility(boolean hidden) {
         if (trusted(game)) game.evaluateJavascript(
                 hidden?"if(typeof window.duoVisibility==='function')window.duoVisibility(true)"
                       :"if(typeof window.duoVisibility==='function')window.duoVisibility(false)",null);
     }
     @Override protected void onResume() {
-        super.onResume();foreground=true;
+        super.onResume();foreground=true;paused=false;
         if(game!=null){game.onResume();visibility(false);}
+        calls.resume();
         immersive();
+    }
+    private void pauseGame() {
+        if(paused)return;
+        paused=true;
+        calls.end();
+        if(game!=null){visibility(true);game.onPause();}
     }
     @Override protected void onPause() {
         foreground=false;
-        if(game!=null){visibility(true);game.onPause();}
+        // A runtime permission sheet can pause the host activity. Keep the
+        // existing room and tracks until the user responds or truly leaves.
+        if(!calls.prompting())pauseGame();
         super.onPause();
     }
+    @Override protected void onStop() {
+        pauseGame();
+        super.onStop();
+    }
     @Override protected void onDestroy() {
+        calls.end();
         if(removeBackHandler!=null){removeBackHandler.run();removeBackHandler=null;}
         if(game!=null){
             WebView old=game;game=null;
@@ -298,6 +377,31 @@ public final class MainActivity extends Activity {
         private final WebView owner;
         NativeActions(WebView view){owner=view;}
         private boolean enabled(){return foreground&&trusted(owner);}
+        @JavascriptInterface public void edgeToEdge(final boolean on){
+            runOnUiThread(new Runnable(){
+                @Override public void run(){
+                    if(!trusted(owner)||edgeToEdge==on)return;
+                    edgeToEdge=on;
+                    lastInsets=null;
+                    stage.requestApplyInsets();
+                }
+            });
+        }
+        @JavascriptInterface public void prepareCapture(final boolean mic,final boolean camera){
+            runOnUiThread(new Runnable(){
+                @Override public void run(){calls.arm(owner,mic,camera);}
+            });
+        }
+        @JavascriptInterface public boolean capturePrompt(){return calls.prompting();}
+        @JavascriptInterface public void callActive(final boolean on){
+            runOnUiThread(new Runnable(){
+                @Override public void run(){
+                    if(!trusted(owner))return;
+                    if(on){if(foreground)calls.startAudio();}
+                    else calls.end();
+                }
+            });
+        }
         @JavascriptInterface public void landscape(final boolean on){
             runOnUiThread(new Runnable(){
                 @Override public void run(){

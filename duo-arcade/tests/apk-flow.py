@@ -17,9 +17,9 @@ csp=constants['CSP']
 flash_csp=constants['FLASH_CSP']
 base='https://appassets.androidplatform.net/ui/'
 dest='wss://games.example.invalid/v1/play'
-games='isles lantern rift kitchen sky hockey drift tanks bastion crates links fleet pairs counter realm orbit beat conquest blade ice'.split()
+games='blade ice conquest sky bastion drift'.split()
 movies=('blade','ice')
-land=games[:5]+['drift','conquest',*movies]
+land=['sky','drift','conquest',*movies]
 release=zipfile.ZipFile(apk)
 asset={f[7:]:f for f in release.namelist() if f.startswith('assets/')}
 assert set(asset).issuperset(['app.js','style.css','index.html'])
@@ -30,7 +30,7 @@ assert "script-src "+base+"flash/ 'wasm-unsafe-eval';" in flash_csp
 assert "connect-src "+base+"flash/" in flash_csp and 'wss://' not in flash_csp and "'unsafe-eval'" not in flash_csp
 assert b'arcadeQA' not in release.read(asset['app.js']) and b'127.0.0.1' not in release.read(asset['app.js'])
 verbose=os.getenv('VERBOSE')
-faults=[];sockets={};tasks=set();snapshots={};commands={};frames={}
+faults=[];sockets={};tasks=set();snapshots={};commands={};frames={};call_audio={};call_video={}
 def fault(*msg):
  print('ERROR',str(msg)[:350],flush=True);faults.append(msg)
 def console(m):
@@ -49,7 +49,7 @@ async def load(route):
   fault('unexpected request',url[:100]);await route.abort();return
  h={'Content-Security-Policy':flash_csp if runtime else csp,'X-Frame-Options':'SAMEORIGIN' if runtime else 'DENY',
     'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin',
-    'Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=(), usb=()'}
+    'Referrer-Policy':'no-referrer','Permissions-Policy':('camera=(self), microphone=(self)' if name=='index.html' else 'camera=(), microphone=()')+', geolocation=(), payment=(), usb=()'}
  content_type=mime.get(Path(name).suffix.lower()) or mimetypes.guess_type(name)[0] or 'application/octet-stream'
  await route.fulfill(status=200,body=release.read(asset[name]),content_type=content_type,headers=h)
 async def bridge(route,p,queue):
@@ -72,6 +72,9 @@ async def bridge(route,p,queue):
      if isinstance(msg,str):
       frame=json.loads(msg)
       if frame.get('t')=='snap':snapshots[p]=frame['s']
+     elif msg[:1]==b'C':
+      bucket=call_audio if msg[1] in (2,5) else call_video
+      bucket[p]=bucket.get(p,0)+1
      elif msg[:1]==b'F' and msg[1] in (1,3,4):
       frames[p]=frames.get(p,0)+1
      route.send(msg)
@@ -91,7 +94,7 @@ def start_bridge(route,p):
  t=asyncio.create_task(bridge(route,p,queue));tasks.add(t);t.add_done_callback(tasks.discard)
 async def browser(play):
  return await play.chromium.launch(executable_path='/usr/bin/chromium',headless=True,
- args=['--no-sandbox','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding',
+ args=(['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'] if '--calls' in sys.argv else [])+['--no-sandbox','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding',
        '--disable-gpu-compositing','--disable-accelerated-2d-canvas','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
 async def create(b,slot):
  p=await b.new_page(viewport={'width':393,'height':852},is_mobile=True,has_touch=True,device_scale_factor=1)
@@ -189,6 +192,7 @@ async def siege(p,q):
  await shot(q,'conquest-rejoin')
  print('conquest two viewports, independent factions, orders and reconnect OK',flush=True)
 async def smoke(p,q,k):
+ commands.clear();snapshots.clear()
  before=frames.get(q,0)
  await lobby(p,q,k)
  if k in movies:
@@ -200,7 +204,7 @@ async def smoke(p,q,k):
   await shot(q,k+'-guest')
  await shot(p,k+'-net')
  if k=='conquest':await siege(p,q)
- if k=='hockey':
+ if k=='drift':
   await sockets[q].close()
   await q.locator('#pause').wait_for(state='visible')
   await q.locator('#pause').wait_for(state='hidden')
@@ -239,13 +243,50 @@ async def practice(p,k,i):
  await shot(p,k+'-cpu')
  await quit(p)
  print('practice',k,i,flush=True)
+async def talk(p,q):
+ # Two independent synthetic devices. Test signed assets with the Android
+ # frame policies and an actual game + video + audio in the same room.
+ async def do(j,k):await j.locator('[data-cmd="'+k+'"]:visible').first.tap()
+ await tap(p,'friends')
+ await p.locator('[data-action^="create/"]').first.tap()
+ code=await p.locator('.copycode strong').inner_text()
+ await tap(q,'join');await q.fill('#code',code);await q.locator('#enter button').tap()
+ await q.locator('.room-code').wait_for()
+ await p.locator('.lineup .absent').wait_for(state='hidden')
+ await tap(p,'call');await do(p,'video');await do(q,'video')
+ for page in (p,q):
+  await page.wait_for_function('() => document.querySelector(".cw-stage canvas").width>100&&document.querySelector(".cw-silhouette").hidden')
+  await do(page,'close')
+ await tap(p,'chooseNew');await tap(p,'detail/blade');await tap(p,'choose/blade')
+ await q.locator('.roomcard').filter(has_text='双刃战士').wait_for()
+ await tap(p,'ready');await tap(q,'ready')
+ await asyncio.gather(board(p,'blade'),board(q,'blade'))
+ await movie_ready(p)
+ call_video.clear();call_audio.clear();frames.clear()
+ for i in range(120):
+  if all(call_video.get(j,0)>2 and call_audio.get(j,0)>3 for j in [p,q]) and frames.get(q,0)>2:break
+  await asyncio.sleep(.15)
+ else:raise RuntimeError('Missing concurrent media')
+ await shot(q,'call-mini')
+ await q.locator('.cw-move').tap()
+ await do(q,'tier1')
+ await shot(q,'call-landscape')
+ for kind,n in [('game',19),('call',74)]:
+  slider=q.locator('#duocall [data-level="'+kind+'"]')
+  await slider.fill(str(n))
+  assert await q.evaluate('(k)=>localStorage.getItem("duo_level-"+k)',kind)==str(n)
+ await do(q,'end')
+ await p.locator('#duocall').wait_for(state='hidden')
+ assert not faults,faults[:2]
+ print('Signed assets: simultaneous call audio/video, game, orientation, faders and hangup OK',flush=True)
 async def main():
  async with async_playwright() as play:
   b=await browser(play)
   try:
    p,q=await asyncio.gather(create(b,0),create(b,1))
+   if '--calls' in sys.argv:return await talk(p,q)
    await shot(p,'home')
-   for k in sys.argv[1:] or ['hockey','rift','drift','kitchen','lantern','isles']:
+   for k in sys.argv[1:] or games:
     await smoke(p,q,k)
    if 'conquest' in sys.argv[1:]:await conquest_checkpoint(p)
    if not sys.argv[1:]:
