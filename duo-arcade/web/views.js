@@ -14,10 +14,11 @@ for(const [file,ids] of Object.entries(files))ids.forEach((id,i)=>{
  url[id]=ids.length===2?'url(art/'+file+'.png) 50% '+i*100+'% / 100% 200%':'url(art/'+file+'.png) '+(i%2*100)+'% '+(Math.floor(i/2)*50)+'% / 200% 300%';
 });
 for(const name of ['isles','lantern','rift'])url[name]='url(art/'+name+'.png) center / cover';
-const heroes=['isles','lantern','rift','kitchen','sky'];
-const order=['lantern','rift','isles','kitchen','sky','bastion','drift','hockey','beat','crates','orbit','counter','tanks','fleet','pairs','realm','links'];
+url.conquest='url(art/conquest/cover.webp) center 73% / cover';
+const heroes=['conquest','isles','lantern','rift','kitchen','sky'];
+const order=['conquest','lantern','rift','isles','kitchen','sky','bastion','drift','hockey','beat','crates','orbit','counter','tanks','fleet','pairs','realm','links'];
 const categories=[['all','全部'],['coop','合作'],['versus','对战'],['story','冒险'],['fav','收藏']];
-const story=['lantern','rift','isles'];
+const story=['conquest','lantern','rift','isles'];
 export const emotions=['出发吧','等等我','到我这里','需要支援','你来试试','准备合击','漂亮！','再来一局'];
 export function img(game,tag='art'){const wide=heroes.includes(game);return '<span aria-hidden="true" class="'+tag+(wide?' wide':'')+'"><i style="background:'+url[game]+'"></i></span>'}
 export const portrait=(i,size=45)=>'<img class="avatar" width="'+size+'" height="'+size+'" src="portraits/'+(i>7&&i<20?i+'.webp':i+'.svg')+'" alt="">';
@@ -41,8 +42,8 @@ function nav(s){
    return button(k,I(ic,24)+'<span>'+name+'</span>',(current?'current ':'')+(a&&k==='friends'?'present':''))
  }).join('')+'</nav>'
 }
-const strings={rift:'穿越镜面，相逢在时间尽头',isles:'扬帆远航，找回三颗海心',lantern:'提一盏灯，走进八章和风物语',kitchen:'开着餐车，巡游八家风味小店',sky:'双翼共振，突破浮空要塞'};
-const features={rift:'双人闯关',lantern:'像素物语',isles:'海岛冒险',kitchen:'餐车巡游',sky:'飞行射击'};
+const strings={conquest:'各领一军，合围敌城',rift:'穿越镜面，相逢在时间尽头',isles:'扬帆远航，找回三颗海心',lantern:'提一盏灯，走进八章和风物语',kitchen:'开着餐车，巡游八家风味小店',sky:'双翼共振，突破浮空要塞'};
+const features={conquest:'双人战役',rift:'双人闯关',lantern:'像素物语',isles:'海岛冒险',kitchen:'餐车巡游',sky:'飞行射击'};
 function spotlight(s){
  const matches=heroes.filter(k=>games[k]);const slot=Math.max(0,matches.indexOf(s.focus)),k=matches[slot],g=games[k];
  return '<section class="spot" id="spot">'+button('detail/'+k,img(k)+'<div class="shading"></div><div class="caption"><b>'+I('star',14,true)+features[k]+'</b><h2>'+g.name+'</h2><p>'+strings[k]+'</p><span class="smallplay">'+I('play',15,true)+'进入游戏</span></div>','spotbtn')+'<div class="pips">'+matches.map((i,j)=>button('focus/'+i,'<i></i>',slot===j?'lit':'','aria-label="'+games[i].name+'"')).join('')+'</div></section>'
@@ -51,7 +52,7 @@ export const featureChoices=()=>heroes.filter(k=>games[k]);
 export function home(s){
  const filtered=filter(s);
  const actions=button(s.room?'friends':'join',I(s.room?'people':'join',18)+(s.room?'回到房间':'加入房间'),'button mini')+button('me',portrait(s.self.avatar,37),'avbtn','aria-label="我的资料"');
- const title=top(s,'双人游乐局',null,actions);
+ const title=top(s,'智齿组合',null,actions);
  const tabs='<div class="tabs">'+categories.map(([a,b])=>button('cat/'+a,b,s.cat===a?'on':'')).join('')+'</div>';
  return '<main class="scroll">'+title+spotlight(s)+'<div class="collection"><h2>游戏库 <small>'+filtered.length+'</small></h2><div class="signal" data-net>'+linkText(s)+'</div></div>'+tabs+
  (filtered.length?'<div class="grid">'+filtered.map(k=>{
@@ -163,7 +164,7 @@ export function dialog(s,kind,arg){
  }
  case 'leave':title=r.solo?'退出练习？':'退出这个房间？';body='<p class="muted">'+(g.save?'当前进度将保留，下次可继续。':r.solo?'本局练习将结束。':'退出后本局结束，好友会回到等待房间。')+'</p>'+submit('leave','确定退出')+button('close','取消','button full');break;
  case 'overwrite':title='开始新冒险？';body='<p class="muted">双方准备并开始后，将覆盖房主在这款游戏中的旧进度。</p>'+submit('resetSave','改为新开')+button('close','取消','button full');break;
- case 'exit':title='离开双人游乐局？';body=submit('appExit','退出应用')+button('close','取消','button full');break;
+ case 'exit':title='离开智齿组合？';body=submit('appExit','退出应用')+button('close','取消','button full');break;
  case 'menu':
    title=g.name;
    body='<div class="menurow"><span>'+(r.solo?'练习已暂停':'房间 '+r.code+' · 联机仍在进行')+'</span>'+(r.solo?'':'<span data-net>'+linkText(s)+'</span>')+'</div>'+

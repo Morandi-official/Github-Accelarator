@@ -23,7 +23,7 @@ mkdir -p "$scratch"/{gen,classes,dex}
 if [[ "$1" == --self-test ]]; then
   assets="$scratch/assets"
   mkdir -p "$assets"
-  printf '%s\n' '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>双人游乐局</title><script src="./app.js" type="module"></script></html>' > "$assets/index.html"
+  printf '%s\n' '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>智齿组合</title><script src="./app.js" type="module"></script></html>' > "$assets/index.html"
   printf '%s\n' 'window.duoBack=()=>window.Duo.exit()' > "$assets/app.js"
 else
   assets="$(cd -- "$1" && pwd -P)"
