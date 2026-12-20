@@ -25,6 +25,7 @@ export class Session{
    this.count=-1;this.startAt=now()+room.wait;
    this.fx={seat:this.h,now:now()*.001,dt:0,mem:{},alpha:1,prev:null,age:0,rtt:0,reduceMotion:!!opt.prefs.reduce,
      sound:name=>this.sound.play(name),buzz:ms=>opt.buzz(ms),audio:null,solo:this.solo,ack:0,quality:opt.prefs.quality||'auto'};
+   if(game.flash)this.fx.net={round:room.round,pending:opt.pending,write:opt.binary,sync:()=>this.action({sync:1}),act:a=>this.action(a),prefs:opt.prefs};
    this.onPointer=e=>this.pointer(e);
  }
  start(canvas){
@@ -97,8 +98,11 @@ export class Session{
    }
    this.pointers.clear();
  }
- hold(on){if(on)this.release();this.overlay=on;this.lastFrame=0}
- visibility(hidden){if(hidden){this.release();this.save()}this.hidden=hidden;this.lastFrame=0}
+ freezeMovie(){
+   this.fx.mem.freeze?.(!!(this.hidden||this.solo&&this.overlay||this.room.paused||this.opt.frozen()||this.room.phase!=='play'))
+ }
+ hold(on){if(on)this.release();this.overlay=on;this.freezeMovie();this.lastFrame=0}
+ visibility(hidden){if(hidden){this.release();this.save()}this.hidden=hidden;this.freezeMovie();this.lastFrame=0}
  snap(m){
    if(!this.active||this.finished||m.round!=null&&m.round!==this.room.round)return;
    this.prev=this.view;
@@ -117,7 +121,7 @@ export class Session{
  }
  update(room){
    const phase=this.room.phase,wasPaused=this.room.paused;
-   this.room=room;
+   this.room=room;this.freezeMovie();
    if(room.paused&&!wasPaused)this.release();
    if(room.phase==='count')this.startAt=now()+room.wait;
    if(phase!==room.phase||wasPaused!==room.paused)this.lastFrame=0;
@@ -168,6 +172,7 @@ export class Session{
    }
  }
  render(time){
+   if(this.g.flash)this.freezeMovie();
    if(this.hidden)return;
    const room=this.room,fx=this.fx;
    const limit=this.opt.prefs.fps30?32:0;
@@ -188,7 +193,7 @@ export class Session{
    if(!this.view)return;
    this.resolveQuality(time,dt);
    fx.now=time*.001;fx.dt=dt;fx.rtt=this.solo?0:Math.min(.45,(this.opt.ping()||65)*.001);
-   fx.audio=this.sound.bus;
+   fx.audio=this.sound.bus;fx.running=room.phase==='play';
    fx.reduceMotion=!!this.opt.prefs.reduce;fx.quality=this.opt.prefs.quality||'auto';
    if(this.canInput()){
      for(const p of this.pointers.values())if(p.pending&&time-p.at>=22){

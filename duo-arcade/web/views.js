@@ -15,10 +15,11 @@ for(const [file,ids] of Object.entries(files))ids.forEach((id,i)=>{
 });
 for(const name of ['isles','lantern','rift'])url[name]='url(art/'+name+'.png) center / cover';
 url.conquest='url(art/conquest/cover.webp) center 73% / cover';
-const heroes=['conquest','isles','lantern','rift','kitchen','sky'];
-const order=['conquest','lantern','rift','isles','kitchen','sky','bastion','drift','hockey','beat','crates','orbit','counter','tanks','fleet','pairs','realm','links'];
+for(const name of ['blade','ice'])url[name]='url(previews/'+name+'-0.webp) center / cover';
+const heroes=['blade','ice','conquest','isles','lantern','rift','kitchen','sky'];
+const order=['blade','ice','conquest','lantern','rift','isles','kitchen','sky','bastion','drift','hockey','beat','crates','orbit','counter','tanks','fleet','pairs','realm','links'];
 const categories=[['all','全部'],['coop','合作'],['versus','对战'],['story','冒险'],['fav','收藏']];
-const story=['conquest','lantern','rift','isles'];
+const story=['blade','ice','conquest','lantern','rift','isles'];
 export const emotions=['出发吧','等等我','到我这里','需要支援','你来试试','准备合击','漂亮！','再来一局'];
 export function img(game,tag='art'){const wide=heroes.includes(game);return '<span aria-hidden="true" class="'+tag+(wide?' wide':'')+'"><i style="background:'+url[game]+'"></i></span>'}
 export const portrait=(i,size=45)=>'<img class="avatar" width="'+size+'" height="'+size+'" src="portraits/'+(i>7&&i<20?i+'.webp':i+'.svg')+'" alt="">';
@@ -42,8 +43,8 @@ function nav(s){
    return button(k,I(ic,24)+'<span>'+name+'</span>',(current?'current ':'')+(a&&k==='friends'?'present':''))
  }).join('')+'</nav>'
 }
-const strings={conquest:'各领一军，合围敌城',rift:'穿越镜面，相逢在时间尽头',isles:'扬帆远航，找回三颗海心',lantern:'提一盏灯，走进八章和风物语',kitchen:'开着餐车，巡游八家风味小店',sky:'双翼共振，突破浮空要塞'};
-const features={conquest:'双人战役',rift:'双人闯关',lantern:'像素物语',isles:'海岛冒险',kitchen:'餐车巡游',sky:'飞行射击'};
+const strings={blade:'踏入古希腊，背靠背击退妖兽',ice:'打碎冰墙，抢在怪物前收齐水果',conquest:'各领一军，合围敌城',rift:'穿越镜面，相逢在时间尽头',isles:'扬帆远航，找回三颗海心',lantern:'提一盏灯，走进八章和风物语',kitchen:'开着餐车，巡游八家风味小店',sky:'双翼共振，突破浮空要塞'};
+const features={blade:'横版共斗',ice:'像素迷宫',conquest:'双人战役',rift:'双人闯关',lantern:'像素物语',isles:'海岛冒险',kitchen:'餐车巡游',sky:'飞行射击'};
 function spotlight(s){
  const matches=heroes.filter(k=>games[k]);const slot=Math.max(0,matches.indexOf(s.focus)),k=matches[slot],g=games[k];
  return '<section class="spot" id="spot">'+button('detail/'+k,img(k)+'<div class="shading"></div><div class="caption"><b>'+I('star',14,true)+features[k]+'</b><h2>'+g.name+'</h2><p>'+strings[k]+'</p><span class="smallplay">'+I('play',15,true)+'进入游戏</span></div>','spotbtn')+'<div class="pips">'+matches.map((i,j)=>button('focus/'+i,'<i></i>',slot===j?'lit':'','aria-label="'+games[i].name+'"')).join('')+'</div></section>'
@@ -158,7 +159,9 @@ export function dialog(s,kind,arg){
    const [name,txt,ic]=badges[arg];title=name;body='<div class="medals big"><span class="'+(life().badges.includes(+arg)?'lit':'')+'"><i>'+I(ic,46)+'</i></span></div><p class="center">'+txt+'</p>'+submit('close','知道了');break;
  }
  case 'practice':{
-   const m=games[arg];title='单人练习';body='<p class="muted">练习搭档会操控另一个角色</p>'+
+   const m=games[arg];
+   if(m.flash){title='原版单人模式';body='<p class="muted">单人使用 1P 手柄。和朋友一起玩，请返回并创建双人房。</p>'+submit('solo0/'+arg,'单人开始');break}
+   title='单人练习';body='<p class="muted">练习搭档会操控另一个角色</p>'+
    (practiceSlot(m)?submit('soloResume/'+arg,'继续 · '+E(practiceSlot(m).label))+'<p class="muted">新开练习将替换上次进度</p>':'')+
    '<div class="pairbuttons">'+button('solo0/'+arg,'一号位','button')+button('solo1/'+arg,'二号位','button')+'</div>';break
  }

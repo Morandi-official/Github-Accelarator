@@ -2,6 +2,8 @@ import {SnapWriter,standardFrame} from '../web/wire.js';
 import {randomInt} from 'node:crypto';
 import {Vault} from './vault.mjs';
 const fast=new Set(['hockey','drift','beat','tanks','isles','rift','kitchen','sky','lantern','conquest']);
+const flash=new Set(['blade','ice']);
+export const maxMedia=98304;
 const stories=new Set(['crates','links','bastion','sky','isles','rift','kitchen','lantern','conquest']);
 const validName=s=>typeof s==='string'?Array.from(s.normalize('NFC').replace(/[^\p{L}\p{N}_. -]/gu,'').trim()).slice(0,10).join(''):'';
 const num=(x,hi)=>Number.isSafeInteger(x)&&x>=0&&x<=hi;
@@ -10,6 +12,32 @@ const emit=(peer,msg)=>{if(peer?.ws?.readyState===1)peer.ws.send(JSON.stringify(
 function error(p,code,text){emit(p,{t:'err',code,text})}
 function newPeer(ws){return {ws,ready:false,key:null,room:null,last:Date.now(),hello:false,budget:80,menu:16,sent:0,ack:0}}
 const markOnline=p=>!!(p&&p.ws?.readyState===1&&!p.hidden);
+// 8-byte header: 'F', type (still, audio, VP8 key or delta), round u16,
+// sequence u32. Keep media out of the JSON queue and never retain frames.
+function media(p,b){
+ if(!p.flash){p.ws.close(1008);return}
+ // Limit packets and bytes separately so small audio blocks do not use
+ // up a disproportionate share of the video budget.
+ const now=Date.now(),dt=Math.max(0,now-(p.mediaAt??now)),cap=maxMedia*2;
+ p.mediaAt=now;
+ p.packets=Math.min(48,(p.packets??48)+dt*.22)-1;
+ if(p.packets < -96){p.ws.close(1008);return}
+ // At most 1,400,000 bytes plus one two-frame burst per second.
+ p.bytes=Math.min(cap,(p.bytes??cap)+dt*1400);
+ if(p.packets<0||p.bytes<b.length)return;
+ p.bytes-=b.length;
+ const r=p.room;
+ if(!r||!flash.has(r.game)||r.phase!=='play'||r.paused||r.p[r.host]!==p||!r.p.every(markOnline))return;
+ if(b.length<=8||b.length>maxMedia||b[0]!==0x46||b[1]<1||b[1]>4||b.readUInt16BE(2)!==(r.round&65535))return;
+ const dst=r.p[1-r.host].ws;
+ if(dst.bufferedAmount>maxMedia/2)return;
+ dst.send(b,{binary:true,compress:false});
+}
+function clearKeys(r){
+ if(!flash.has(r.game)||!r.data)return;
+ r.data.keys.fill(0);
+ emit(r.p[r.host],{t:'pad',round:r.round,k:0});
+}
 export class Hub {
  constructor(games,options={}) {
    this.games=games;
@@ -25,10 +53,12 @@ export class Hub {
    const peer=newPeer(ws);
    this.clients.add(peer);
    ws.on('message',(b,isBinary)=>{
-     if(isBinary||b.length>1250){ws.close(1008);return}
+     if(ws!==peer.ws)return;
+     if(isBinary){media(peer,b);return}
+     if(b.length>1250){ws.close(b.length>1400?1009:1008);return}
      let m;
      try {m=JSON.parse(b.toString())} catch {ws.close(1008);return}
-     if(!m||typeof m.t!=='string'||m.t.length>12||ws!==peer.ws)return;
+     if(!m||typeof m.t!=='string'||m.t.length>12)return;
      const now=Date.now(),dt=Math.max(0,now-peer.last);peer.last=now;
      // A pair of thumbs may each send 40 motion updates per second.
      // Discrete actions and releases need headroom over the combined stream.
@@ -98,6 +128,7 @@ export class Hub {
    const r=peer.room;
    if(!r){if(explicit)emit(peer,{t:'left'});return}
    this.save(r);
+   clearKeys(r);
    r.p[peer.seat]=null;peer.room=null;peer.ready=false;peer.hidden=false;peer.goneAt=0;
    if(explicit)emit(peer,{t:'left'});
    if(r.p.every(x=>!x)){this.rooms.delete(r.code);return}
@@ -113,6 +144,7 @@ export class Hub {
      const paused=!r.p.every(markOnline);
      if(paused&&!r.paused&&r.phase==='count')r.delay=Math.max(200,r.begin-Date.now());
      if(!paused&&r.paused&&r.phase==='count')r.begin=Date.now()+(r.delay||500);
+     if(paused&&!r.paused)clearKeys(r);
      r.paused=paused;
    }
    this.info(r);
@@ -125,7 +157,7 @@ export class Hub {
    if(r.restore&&(!s||s.result)){
      this.reset(r);this.prepareSave(r);this.info(r);this.tell(r,{t:'err',code:'save',text:'这份进度暂时无法继续，请重新选择'});return
    }
-   if(!s||s.result)s=mod.create(randomInt(0x100000000),r.game==='conquest'?r.host:undefined);
+   if(!s||s.result)s=mod.create(randomInt(0x100000000),r.game==='conquest'||flash.has(r.game)?r.host:undefined);
    if(r.game==='conquest'&&s.host!==r.host){
      // Keep the campaign owner's loadout when ownership changes seats.
      s.host=r.host;s.p.reverse();s.h.medals.reverse();
@@ -164,7 +196,7 @@ export class Hub {
      if(m.v!==1){error(p,'version','需要安装新版应用');return}
      if(typeof m.key!=='string'||!(/^[0-9a-f]{32}$/).test(m.key)){p.ws.close(1008);return}
      p.key=m.key;p.name=validName(m.name)||'旅行者';p.avatar=num(m.avatar,19)?m.avatar:0;
-     p.watch=m.watch===1;p.conquest=m.conquest===3;
+     p.watch=m.watch===1;p.conquest=m.conquest===3;p.flash=m.flash===1;
      p.stream=m.delta===1?new SnapWriter():null;
      p.hello=true;emit(p,{t:'hello',v:1,delta:p.stream?1:0});return;
    }
@@ -173,6 +205,9 @@ export class Hub {
    if(m.t==='leave'){this.leave(p);return}
    const r=p.room;
    const known=typeof m.game==='string'&&Object.hasOwn(this.games,m.game);
+   if(flash.has(m.game)&&['create','choose'].includes(m.t)&&(!p.flash||r?.p.some(x=>x&&!x.flash))){
+     error(p,'game','这款游戏需要双方更新智齿组合至 1.3.0');return
+   }
    if(m.game==='conquest'&&['create','choose'].includes(m.t)&&(!p.conquest||r?.p.some(x=>x&&!x.conquest))){
      error(p,'game','城邦争霸需要双方更新智齿组合至 1.2.1');return
    }
@@ -187,9 +222,11 @@ export class Hub {
      }else if(m.t==='join'){
        const room=typeof m.code==='string'&&this.rooms.get(m.code);
        if(!room){error(p,'missing','房间不存在或已结束');return}
+       if(flash.has(room.game)&&!p.flash){error(p,'game','请更新智齿组合至 1.3.0 再加入房间');return}
        if(room.game==='conquest'&&!p.conquest){error(p,'game','请更新智齿组合至 1.2.1 再加入城邦争霸');return}
        const slot=room.p.findIndex(x=>x?.key===p.key);
        if(slot>=0){
+         clearKeys(room);
          const old=room.p[slot];old.room=null;
          if(old.ws){old.ws.close(4009,'replaced')}
          p.ready=old.ready;
@@ -215,6 +252,19 @@ export class Hub {
    }
    if(m.t==='emote'&&num(m.id,7)&&now-(p.emoted||0)>1100){p.emoted=now;this.tell(r,{t:'emote',seat:p.seat,id:m.id});return}
    if(r.phase==='play'&&!r.paused&&m.t==='i'&&m.round===r.round&&num(m.q,1e9)&&m.q>p.ack&&m.a!=null){
+     if(flash.has(r.game)){
+       if(!r.p.every(markOnline))return;
+       if(m.a.sync===1){
+         p.ack=m.q;
+         if(p.seat!==r.host&&now-(p.refreshAt||0)>=250){
+           p.refreshAt=now;emit(r.p[r.host],{t:'refresh',round:r.round})
+         }
+         return
+       }
+       if(!num(m.a.k,511))return;
+       // Do not coalesce a press and release into a single snapshot.
+       if(p.seat!==r.host)emit(r.p[r.host],{t:'pad',round:r.round,k:m.a.k});
+     }
      p.ack=m.q;
      this.stats.input++;
      this.games[r.game].input(r.data,p.seat,m.a);
@@ -244,7 +294,7 @@ export class Hub {
        const game=this.games[r.game];r.tick++;
        game.step(r.data,1/30);
        if(r.data.result)this.finish(r);
-       else if(r.tick>=30*(stories.has(r.game)?43200:660)){
+       else if(!flash.has(r.game)&&r.tick>=30*(stories.has(r.game)?43200:660)){
          r.data.result={winner:game.coop?'loss':'draw',score:[0,0],text:'本局时间已到'};this.finish(r);
        }else{
          if(fast.has(r.game)||r.tick%2===0)this.snapshot(r);

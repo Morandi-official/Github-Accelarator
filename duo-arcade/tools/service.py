@@ -17,7 +17,7 @@ target=base/'lab'/'configured'
 target.mkdir(exist_ok=True,parents=True)
 for name in ['web','android','tools','server','tests','deploy']:
     shutil.copytree(base/name,target/name,dirs_exist_ok=True,ignore=shutil.ignore_patterns('sdk','home','private','tmp','*.zip','__pycache__'))
-for name in ['package.json','package-lock.json']:
+for name in ['package.json','package-lock.json','双刃战士_离线启动包_Windows.zip','坏蛋冰淇淋_44369.swf']:
     shutil.copyfile(base/name,target/name)
 for file in ['tools/app-build.mjs','server/probe.mjs','tests/apk-flow.py','android/src/cn/twoplay/arcade/LocalSite.java','android/res/xml/network_security_config.xml']:
     f=target/file

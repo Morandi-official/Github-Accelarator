@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {suites} from '../web/score-index.js';
 import {catalog} from '../web/catalog.js';
+import {packageFlash} from './flash-assets.mjs';
 const lean=process.argv.includes('--lean');
 const prod='wss://games.example.invalid/v1/play';
 const laboratory=process.argv.includes('--lab');
 if(!laboratory && prod.includes('.invalid/'))throw Error('Select a game service with python3 tools/service.py first');
 const host=laboratory?'ws://127.0.0.1:4316/v1/play':prod;
-assert.equal(Object.keys(catalog).length,18);
+assert.equal(Object.keys(catalog).length,20);
 const dest=path.resolve(lean?'lab/leanweb':laboratory?'lab/fixture':'lab/assets');
 fs.mkdirSync(dest,{recursive:true});
 const bundle=await build({entryPoints:['web/app.js'],bundle:true,minify:true,charset:'utf8',format:'iife',
@@ -46,8 +47,9 @@ for(const f of media){
  fs.mkdirSync(path.dirname(dest+'/'+f),{recursive:true});
  fs.copyFileSync(file,dest+'/'+f)
 }
+const flash=packageFlash(dest);
 const files=fs.readdirSync(dest,{recursive:true,withFileTypes:true}).filter(f=>!f.isDirectory());
-const expected=new Set(['app.js','index.html','style.css',...media]);
+const expected=new Set(['app.js','index.html','style.css',...media,...flash]);
 assert.equal(files.length,expected.size);
 assert(files.every(f=>f.isFile() && expected.has(path.relative(dest,path.join(f.parentPath,f.name)))));
 console.log({target:host,games:Object.keys(catalog).length,assetCount:files.length,bundleBytes:Buffer.byteLength(code),music:lean?0:tracks.length});

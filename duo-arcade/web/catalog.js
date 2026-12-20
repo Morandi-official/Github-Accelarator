@@ -16,4 +16,6 @@ import links from "./games/links.js";
 import beat from "./games/beat.js";
 import realm from "./games/realm.js";
 import conquest from "./games/conquest.js";
-export const catalog={isles,rift,lantern,kitchen,sky,drift,hockey,crates,tanks,bastion,orbit,fleet,pairs,counter,links,beat,realm,conquest};
+import blade from "./games/blade.js";
+import ice from "./games/ice.js";
+export const catalog={isles,rift,lantern,kitchen,sky,drift,hockey,crates,tanks,bastion,orbit,fleet,pairs,counter,links,beat,realm,conquest,blade,ice};

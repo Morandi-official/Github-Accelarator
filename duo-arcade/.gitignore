@@ -18,3 +18,5 @@ __pycache__/
 release/
 inspections/
 tests/*.png
+web/flash/*.swf
+web/flash/ruffle/

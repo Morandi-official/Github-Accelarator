@@ -1286,7 +1286,7 @@ export class SoundDesk{
       else this._clearTimer();
     };
   }
-  _externalGame(){return this._id==='beat'||this._id==='rift'||this._id==='conquest';}
+  _externalGame(){return this._id==='beat'||this._id==='rift'||this._id==='conquest'||this._id==='blade'||this._id==='ice';}
   unlock(){
     if(this._asleep)return;
     if(!this._ctx||this._ctx.state==='closed'){
@@ -1424,7 +1424,7 @@ export class SoundDesk{
   }
   scene(id){
     if(typeof id!=='string')return;
-    if(!Object.hasOwn(themes,id)&&!Object.hasOwn(journeys,id)&&id!=='beat'&&id!=='rift'&&id!=='conquest')id='silent';
+    if(!Object.hasOwn(themes,id)&&!Object.hasOwn(journeys,id)&&id!=='beat'&&id!=='rift'&&id!=='conquest'&&id!=='blade'&&id!=='ice')id='silent';
     if(id===this._id)return;
     const retiringOutput=this._externalGame();
     this._id=id;this._drive=null;this._mode='ocean';

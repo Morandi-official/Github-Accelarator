@@ -104,10 +104,11 @@ function activate(room){
  s.nextRoom=null;s.dispatch=false;closeRunner();s.room=room;
  goto('play');
  session=new Session(g,room,{sound:desk,prefs,buzz,turn:()=>turn,ping:()=>s.ping,
+   binary:b=>link.media(b),pending:()=>link.ws?.bufferedAmount??Infinity,
    act:a=>link.send('i',a),frozen:()=>!room.solo&&s.net!=='online',
    notice,count:c=>{
      const el=id('count');if(!el)return;
-     el.hidden=c<0;el.innerHTML=c<0?'':'<b>'+(c||'GO')+'</b><small>'+esc(g.name)+' · '+(room.seat+1)+' 号位</small>'
+     el.hidden=c<0;el.innerHTML=c<0?'':'<b>'+(c||'GO')+'</b><small>'+esc(g.name)+' · '+(g.flash?(room.seat===room.host?1:2):room.seat+1)+' 号位</small>'
    },
    result:outcome=>{
      s.room.outcome=outcome;s.prize=record(g,s.room,room.solo,session.lastTick);
@@ -171,6 +172,7 @@ function frame(m){
  }
  if(m.t==='emote'){if(!s.room||s.room.solo)return;emote((m.seat===s.room.seat?'我':s.room.players[m.seat]?.name)+' · '+ui.emotions[m.id]);return}
  if(m.t==='snap'){if(session&&!session.solo)session.snap(m);return}
+ if((m.t==='pad'||m.t==='refresh')&&session&&!session.solo&&session.room.round===m.round){session.fx.mem.netInput?.(m);return}
  if(m.t!=='room')return;
  if(offlineLeave){link.send('leave');return}
  if(s.room?.solo){link.send('leave');return}
@@ -201,7 +203,7 @@ function frame(m){
    refreshPause()
  }
 }
-const link=new Link(self,{frame,signal});
+const link=new Link(self,{frame,signal,media:b=>session?.fx.mem.downlink?.receive(b)});
 function transmit(k,data){
  if(!link.hello){if(!link.ws||link.blocked)link.connect(true);notice('联机尚未连接，可先进入单人练习');return false}
  if(!link.send(k,data)){notice('正在重新连接');return false}
