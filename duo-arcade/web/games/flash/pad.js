@@ -3,25 +3,32 @@
 const TAU=Math.PI*2;
 const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
 const circle=(x,y,r,k)=>({x,y,r,k});
-export function layout(id,W,H){
+export function layout(id,W,H,safe){
  const ice=id==='ice',ratio=ice?1:550/400,unit=H/720,L=W/unit;
- // Keep the whole movie visible on tablets, including its outer menu buttons.
+ // Keep the complete stage in the center. Only the controls and their labels
+ // move around the cutout. The artwork still reaches all four screen edges.
  const slot=Math.min(720*ratio,L-2*Math.min(L*.14,144));
  const x=(L-slot)/2,w=slot*unit,h=w/ratio;
- const edge=L-x,broad=x>=204,cx=Math.min(x/2,221);
- const r=Math.min(x*.449,ice?151:137);
- const stick=circle(cx,ice?488:480,r,0);
+ const inset=(key,max)=>clamp((safe?.[key]||0)/unit,0,Math.max(0,max));
+ const left=inset('left',x-66),right=inset('right',x-66);
+ const top=inset('top',115),bottom=inset('bottom',115);
+ const v=(720-top-bottom)/720,at=y=>top+v*y;
+ const a=x-left,b=x-right,broad=a>=204,wide=b>=204;
+ const cx=left+Math.min(a/2,221),rx=L-right-Math.min(b/2,221);
+ const r=Math.min(a*.449,(broad?(ice?151:137):102)*v);
+ const stick=circle(cx,at(ice?488:480),r,0);
  const action=[];
- if(ice)action.push(circle(L-cx,465,Math.min(136,x*.38),16));
+ if(ice)action.push(circle(rx,at(465),Math.min(136*v,b*.38),16));
  else{
-  const s=clamp((x-180)/108,0,1),R=Math.min(110,x*.32);
-  action.push(circle(L-cx+10*s,536,R,16),
-              circle(L-cx+45*s,broad?364-s*17:378,Math.min(80,54+.23*(x-145)),32),
-              circle(L-cx-51*s,broad?209:239,Math.min(68,51+.15*(x-145)),48))
+  const s=clamp((b-180)/108,0,1),R=Math.min((wide?110:76)*v,b*.39,b*.32+Math.max(0,198-b)*.18);
+  action.push(circle(rx+10*s,at(549),R,16),
+              circle(rx+45*s,at(wide?357-s*10:383),Math.min((wide?80:64)*v,b*.402,54+.23*(b-145)),32),
+              circle(rx-51*s,at(wide?198:241),Math.min((wide?68:57)*v,b*.38,51+.15*(b-145)),48))
  }
- const sound=circle(broad?Math.min(x-55,216):cx,broad?58:625,35,'sound');
- const pause=circle(broad?L-sound.x:L-cx,broad?58:136,broad?35:29,64);
- return {x:x*unit,y:(H-h)/2,w,h,unit,L,edge,side:x,broad,cx,ice,stick,action,pause,sound}
+ const sound=circle(broad?left+Math.min(a-55,216):cx,at(broad?61:652),Math.min(35,a*.39),'sound');
+ const pause=circle(wide?L-right-Math.min(b-55,216):rx,at(wide?61:132),Math.min(wide?35:29,b*.39),64);
+ return {x:x*unit,y:(H-h)/2,w,h,unit,L,edge:L-x,side:x,broad,cx,ice,stick,action,pause,sound,
+   rx,a,b,top,v,fitKey:[L,left,right,top,bottom].join('/')}
 }
 function state(fx){
  return fx.mem.pad??={touches:new Map(),mask:0,dx:0,dy:0,host:false,art:null}
@@ -249,7 +256,7 @@ function gelato(c,x,y,guest){
  c.restore()
 }
 function emblem(c,l,host){
- c.save();c.translate(l.cx,163+(l.broad?0:7));const z=Math.min(1.2,l.side/199);c.scale(z,z);
+ c.save();c.translate(l.cx,l.top+(l.broad?163:170)*l.v);const z=Math.min(1.2*l.v,l.a/199);c.scale(z,z);
  if(l.ice)gelato(c,0,0,!host);else spartan(c);
  c.restore()
 }
@@ -263,8 +270,8 @@ function body(c,l,host){
  }
  emblem(c,l,host);
  if(ice){
-  c.save();c.translate(L-l.cx,204);
-  const s=Math.min(1,side/260);c.scale(s,s);
+  c.save();c.translate(l.rx,l.top+204*l.v);
+  const s=Math.min(l.v,l.b/260);c.scale(s,s);
   for(const d of [-1,1]){
    c.save();c.scale(d,1);c.translate(46,-7);c.rotate(.39);
    rect(c,-5,12,10,58,'#113051');rect(c,-3,12,6,56,'#ffaa63');
@@ -288,7 +295,7 @@ function controls(c,l,p,fx,info,left){
 }
 function bezel(c,l,p,fx,info){
  const {side,L,edge}=l,host=p.host;
- if(!p.art||p.art.L!==L||p.art.host!==host||p.art.ice!==l.ice){
+ if(!p.art||p.art.fitKey!==l.fitKey||p.art.host!==host||p.art.ice!==l.ice){
   const el=globalThis.document?.createElement?.('canvas');
   if(!el){body(c,l,host);controls(c,l,p,fx,info,true);controls(c,l,p,fx,info,false);return}
   const w=Math.ceil(side),layer=document.createElement('canvas');
@@ -296,7 +303,7 @@ function bezel(c,l,p,fx,info){
   const g=el.getContext('2d');
   g.save();g.beginPath();g.rect(0,0,w,720);g.clip();body(g,l,host);g.restore();
   g.save();g.beginPath();g.rect(w,0,w,720);g.clip();g.translate(w-edge,0);body(g,l,host);g.restore();
-  p.art={el,layer,L,host,w,ice:l.ice}
+  p.art={el,layer,fitKey:l.fitKey,host,w,ice:l.ice}
  }
  // Cache each hand separately. Moving the stick need not rasterize all the
  // embossed buttons or icons, and a held input costs just two small blits.
@@ -315,14 +322,14 @@ function bezel(c,l,p,fx,info){
  }
 }
 function status(c,l,p,fx,info){
- const {cx,ice,broad,side}=l,host=p.host,x=cx,y=broad?255:240;
- const z=Math.min(side-26,204),color=ice?'#ddffff':'#ffdf8a',dark=ice?'#0c2352':'#27111b';
- const title=fx.solo?'单人 · 1P':host?'房主 · 1P':'搭档 · 2P';
+ const {cx,ice,broad}=l,host=p.host,x=cx,y=l.top+l.v*(broad?255:240);
+ const z=clamp(l.a-26,62,204),color=ice?'#ddffff':'#ffdf8a',dark=ice?'#0c2352':'#27111b';
+ const title=fx.solo?'单人 · 一号':host?'房主 · 一号':'搭档 · 二号';
  oct(c,x-z/2,y-24,z,48,ice?8:20,dark,ice?'#9debff':'#c5884d',2);
- label(c,title,x,y,26,color,z-14);
- if(!fx.solo){
+ label(c,z<92?(host?'一号':'二号'):title,x,y,26,color,z-14);
+ if(!fx.solo&&z>=92){
   const n=Math.round(info.latency||0),col=n<=85?'#91f7bd':n<160?'#ffdc6e':'#ff948c';
-  const baseline=y+45;
+  const baseline=y+Math.min(45,l.v*48);
   const a=n>99?52:42;
   for(let k=0;k<3;k++)rect(c,x-a+8*k,baseline+7-5*k,5,6+5*k,col);
   label(c,n>0?Math.min(n,999)+' ms':'联机',x+13,baseline+5,21,'#fff8ed',z-39,dark)

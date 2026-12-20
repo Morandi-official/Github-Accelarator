@@ -9,7 +9,7 @@ export class Link {
    this.match=false;this.history=[];this.blocked=false;this.hidden=false;this.hello=false;
    this.timer=setInterval(()=>this.heartbeat(),500);
    window.addEventListener('online',()=>this.connect(true));
-   window.addEventListener('offline',()=>{this.ws?.close();this.status('offline')});
+   window.addEventListener('offline',()=>{this.ws?.close(1000,'offline');this.status('offline')});
  }
  status(life){this.life=life;this.ev.signal(life,this.ping)}
  connect(force=false){
@@ -25,7 +25,7 @@ export class Link {
      if(sock!==this.ws)return;
      this.last=t();
      const {name,key,avatar}=this.profile;
-     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1,conquest:3,flash:1});
+     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1,conquest:3,flash:1,call:1});
    };
    sock.onmessage=e=>{
      if(sock!==this.ws)return;
@@ -42,8 +42,16 @@ export class Link {
      if(m.t==='hello'){
        this.hello=true;this.tries=0;this.status('online');this.probe();
      }
-     if(m.t==='room')this.match=m.phase==='play'||m.phase==='count';
-     if(m.t==='left'||m.t==='replace')this.match=false;
+     if(m.t==='room'){
+       this.match=m.phase==='play'||m.phase==='count';
+       if(!this.match)this.bootGrace=0;
+       else if(!this.bootGrace&&(m.game==='blade'||m.game==='ice')){
+         // A cold WebView can briefly queue socket events during WASM
+         // initialization. Allow one short startup window before timing out.
+         this.bootGrace=t()+20000
+       }
+     }
+     if(m.t==='left'||m.t==='replace'){this.match=false;this.bootGrace=0}
      this.ev.frame(m);
    };
    sock.onerror=()=>{};
@@ -62,15 +70,16 @@ export class Link {
  }
  reconnect(){
    this.blocked=false;
-   const s=this.ws;this.ws=null;s?.close(1000);
+   const s=this.ws;this.ws=null;s?.close(1000,'reconnect');
    this.tries=0;this.connect(true)
  }
  probe(){this.pingAt=t();this.send('ping',{time:this.pingAt})}
  heartbeat(){
    if(this.hidden||this.blocked)return;
    if(!this.ws||this.ws.readyState>=2){this.connect();return}
-   if(t()-this.last>(this.hello&&this.match?4100:9400)){
-     const s=this.ws;this.ws=null;s.close(1000);this.retry();return;
+   const timeout=this.hello&&this.match?(t()<this.bootGrace?6500:4100):9400;
+   if(t()-this.last>timeout){
+     const s=this.ws;this.ws=null;s.close(1000,'heartbeat');this.retry();return;
    }
    if(this.hello&&t()-this.pingAt>(this.history.length<3?780:this.match?1720:3570))this.probe();
  }

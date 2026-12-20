@@ -2,11 +2,8 @@
 import sys,base64
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-stills={
-'isles':[14,294,638], 'rift':[9,298,790], 'lantern':[39,129,364], 'kitchen':[21,428,1031],
-'sky':[23,200,491], 'drift':[17,64,125], 'bastion':[25,260,495], 'tanks':[15,85,142],
-'hockey':[5,19,36],'crates':[2,35,70],'orbit':[4,20,47],'fleet':[6,23,42],
-'pairs':[1,14,29],'counter':[7,35,69],'links':[2,18,42],'beat':[2,25,57],'realm':[6,18,52]}
+# Flash versions use their authored menus. Campaign has its own gallery.
+stills={'sky':[23,200,491], 'drift':[17,64,125], 'bastion':[25,260,495]}
 out=Path('web/previews')
 out.mkdir(exist_ok=True)
 with sync_playwright() as pl:

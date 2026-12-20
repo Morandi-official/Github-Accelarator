@@ -1,15 +1,34 @@
 import {read,store} from './platform.js';
-const data=read('life',{xp:0,history:[],games:{},recent:[],badges:[]});
+import {catalog} from './catalog.js';
+function loadProgress(){
+ const d={xp:0,history:[],games:{},recent:[],badges:[],...read('life',{})};
+ // The original profile inferred six avatar unlocks from game-specific wins.
+ // Remember those awards before projecting the profile onto the current games.
+ // Do not touch standalone saves, lifetime XP, online totals or earned medals.
+ const owns=new Set(d.avatars||[]);
+ const won=id=>d.games[id]?.wins>0;
+ for(const [id,keys] of [[11,['beat']],[12,['kitchen']],[13,['rift']],[14,['lantern']],[15,['isles']],[18,['crates','links']]]){
+   if(keys.every(won))owns.add(id)
+ }
+ d.avatars=Array.from(owns);
+ const has=k=>Object.hasOwn(catalog,k);
+ d.games=Object.fromEntries(Object.entries(d.games).filter(([k])=>has(k)));
+ d.history=d.history.filter(h=>h&&has(h.id));
+ d.recent=d.recent.filter(ref=>typeof ref==='string'&&has(ref.split('-').at(-1)));
+ if(d.last&&!d.recent.includes(d.last.ref))delete d.last;
+ return d;
+}
+const data=loadProgress();
 const level=x=>Math.floor((Math.sqrt(9+x*.1)-3)/2)+1;
 const xpAt=l=>40*(l-1)*(l+2);
 export const life=()=>({...data,level:level(data.xp),need:xpAt(level(data.xp)+1),base:xpAt(level(data.xp))});
 export const badges=[
  ['初次相逢','在线完成第一局','people',d=>d.online>=1],
  ['合拍搭档','在线合作通关三次','heart',d=>d.coop>=3],
- ['游乐达人','体验六款不同游戏','game',d=>Object.keys(d.games).length>=6],
+ ['游乐达人','完成四款游戏的计分对局','game',d=>Object.keys(d.games).length>=4],
  ['旗开得胜','首次在线对战获胜','cup',d=>d.duels>=1],
- ['掌间星海','完成五款不同的合作游戏','star',d=>Object.values(d.games).filter(g=>g.team>0).length>=5],
- ['远方来信','通关一部长篇冒险','compass',d=>['rift','lantern','isles','conquest'].some(k=>d.games[k]?.team>0)],
+ ['掌间星海','在三款不同的合作游戏中获胜','star',d=>Object.values(d.games).filter(g=>g.team>0).length>=3],
+ ['远方来信','赢得一次城邦争霸','compass',d=>d.games.conquest?.wins>0],
  ['常胜拍档','在线赢下十场合作挑战','crown',d=>d.coop>=10],
  ['星光满载','收获 2000 颗星光','bolt',d=>d.xp>=2000]
 ];
@@ -18,17 +37,17 @@ const masks=[
  ['浪花水手','在线完成一局',d=>d.online>0],
  ['星星队长','累计获得 160 颗星光',d=>d.xp>=160],
  ['林间骑士','赢得一场在线对战',d=>d.duels>0],
- ['金羽乐手','赢得一次节奏合奏',d=>d.games.beat?.wins>0],
- ['柴犬主厨','在协作送餐完成营业并一起收工',d=>d.games.kitchen?.wins>0],
- ['月影蝶','携手穿越镜界双旅终点',d=>d.games.rift?.wins>0],
- ['灯丸','完成灯影物语八章',d=>d.games.lantern?.wins>0],
- ['蓝湾信使','完成浮光群岛主线',d=>d.games.isles?.wins>0],
+ ['金羽乐手','完成一局星海双翼',d=>d.games.sky?.count>0],
+ ['柴犬主厨','完成一局双人守塔',d=>d.games.bastion?.count>0],
+ ['月影蝶','完成一局漂移竞速',d=>d.games.drift?.count>0],
+ ['灯丸','完成一局城邦争霸',d=>d.games.conquest?.count>0],
+ ['蓝湾信使','在漂移竞速夺冠三次',d=>d.games.drift?.wins>=3],
  ['青空飞龙','赢得一次星海双翼',d=>d.games.sky?.wins>0],
  ['晨曦狮王','赢得一次双人守塔',d=>d.games.bastion?.wins>0],
- ['谜语法师','双人推箱和连线解谜各胜一次',d=>d.games.crates?.wins>0&&d.games.links?.wins>0],
+ ['谜语法师','星海双翼与双人守塔各获胜一次',d=>d.games.sky?.wins>0&&d.games.bastion?.wins>0],
  ['花冠兔','集齐八枚旅程徽章',d=>d.badges.length>=badges.length]
 ]
-export const trophies=()=>masks.map(([name,hint,test],j)=>({id:8+j,name,hint,open:!!test(data)}))
+export const trophies=()=>masks.map(([name,hint,test],j)=>({id:8+j,name,hint,open:data.avatars.includes(8+j)||!!test(data)}))
 export function record(game,room,practice,ticks=0){
  const {seat,code,round}=room,summary=room.outcome;
  if(!summary)return null;

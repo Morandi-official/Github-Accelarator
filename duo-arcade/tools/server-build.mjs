@@ -3,8 +3,15 @@ import {build} from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import {parse} from 'acorn';
-import {catalog} from '../web/catalog.js';
 import assert from 'node:assert/strict';
+// Check generated imports before executing any game code. A previous catalog
+// can outlive an app build and must not bring a retired module into a release.
+const games=['sky','bastion','drift','conquest','blade','ice'];
+const manifest=parse(fs.readFileSync('web/catalog.js','utf8'),{ecmaVersion:'latest',sourceType:'module'});
+const imports=manifest.body.filter(n=>n.type==='ImportDeclaration').map(n=>n.source.value);
+assert.deepEqual(imports.sort(),games.map(id=>'./games/'+id+'.js').sort(),'Run node tools/registry.mjs --release first');
+const {catalog}=await import('../web/catalog.js');
+assert.deepEqual(Object.keys(catalog).sort(),[...games].sort());
 const root=path.resolve('.');
 const dist=root+'/lab/host';fs.mkdirSync(dist,{recursive:true});
 const base={bundle:true,minify:true,platform:'node',format:'cjs',target:'node22',charset:'utf8',legalComments:'none',logLevel:'warning',external:['bufferutil','utf-8-validate']};
@@ -51,5 +58,13 @@ for(const file of ['main','verify']){
  if(!fs.existsSync('server/'+file+'.mjs'))continue;
  await build({...base,entryPoints:['server/'+file+'.mjs'],outfile:filename(file),plugins:[plugin]});result[file]=fs.statSync(filename(file)).size
 }
+// Remove only generated modules recorded by the previous build, never user
+// files outside this output folder or any game saves.
+const pack=dist+'/pack.json';
+if(fs.existsSync(pack)){
+ for(const id of Object.keys(JSON.parse(fs.readFileSync(pack,'utf8')))){
+   if(/^[a-z]+$/.test(id)&&!Object.hasOwn(result,id))fs.rmSync(filename(id),{force:true});
+ }
+}
 console.log(result);
-fs.writeFileSync(dist+'/pack.json',JSON.stringify(result));
+fs.writeFileSync(pack,JSON.stringify(result));
