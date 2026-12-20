@@ -1,1 +1,1 @@
-{"name":"duo-arcade","version":"1.0.0","private":true,"type":"module","dependencies":{"acorn":"^8.19.2","esbuild":"^0.27.2","ws":"^8.23.4"}}
+{"name":"duo-arcade","version":"1.0.0","private":true,"type":"module","dependencies":{"@ruffle-rs/ruffle":"0.8.0","acorn":"^8.19.2","esbuild":"^0.27.2","ws":"^8.23.4"}}
