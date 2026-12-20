@@ -9,7 +9,7 @@ const prod='wss://games.example.invalid/v1/play';
 const laboratory=process.argv.includes('--lab');
 if(!laboratory && prod.includes('.invalid/'))throw Error('Select a game service with python3 tools/service.py first');
 const host=laboratory?'ws://127.0.0.1:4316/v1/play':prod;
-assert.equal(Object.keys(catalog).length,17);
+assert.equal(Object.keys(catalog).length,18);
 const dest=path.resolve(lean?'lab/leanweb':laboratory?'lab/fixture':'lab/assets');
 fs.mkdirSync(dest,{recursive:true});
 const bundle=await build({entryPoints:['web/app.js'],bundle:true,minify:true,charset:'utf8',format:'iife',
@@ -26,7 +26,8 @@ fs.writeFileSync(dest+'/app.js',code);
 const html=fs.readFileSync('web/index.html','utf8').replace('type="module" ','');
 fs.writeFileSync(dest+'/index.html',html);
 await build({entryPoints:['web/style.css'],minify:true,charset:'utf8',bundle:false,target:'chrome73',outfile:dest+'/style.css'});
-const media=[
+const media=['art/duo.webp',
+ ...fs.readdirSync('web/art/conquest').filter(f=>/^[a-z0-9]+\.(webp|ogg)$/.test(f)).map(f=>'art/conquest/'+f),
  ...Array.from({length:12},(_,i)=>'portraits/'+(i+8)+'.webp'),
  ...Array.from({length:8},(_,i)=>'portraits/'+i+'.svg'),
  ...['one','two','lantern','rift','isles','flight'].map(k=>'art/'+k+'.png')

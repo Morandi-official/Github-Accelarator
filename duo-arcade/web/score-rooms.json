@@ -1,5 +1,5 @@
 [
-  {"id":"menu","zone":0,"mood":"explore","game":"双人游乐局","title":"双人游乐局大厅","bpm":101,"key":"C major","root":60,"scale":[0,2,4,5,7,9,11]},
+  {"id":"menu","zone":0,"mood":"explore","game":"智齿组合","title":"智齿组合大厅","bpm":101,"key":"C major","root":60,"scale":[0,2,4,5,7,9,11]},
   {"id":"kitchen","zone":0,"mood":"explore","game":"协作送餐","title":"晨光小馆","bpm":115,"key":"D major","root":62,"scale":[0,2,4,5,7,9,11]},
   {"id":"kitchen","zone":1,"mood":"explore","game":"协作送餐","title":"海岛集市","bpm":106,"key":"B mixolydian","root":59,"scale":[0,2,4,5,7,9,10]},
   {"id":"kitchen","zone":2,"mood":"explore","game":"协作送餐","title":"雪山驿站","bpm":93,"key":"C# major","root":61,"scale":[0,2,4,5,7,9,11]},
