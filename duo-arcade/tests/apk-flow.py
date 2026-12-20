@@ -10,8 +10,8 @@ source=Path('android/src/cn/twoplay/arcade/LocalSite.java').read_text()
 csp=''.join(re.findall(r'"([^"]*)"',source.split('String CSP =')[1].split('private static')[0])).replace('https:///ui/','https://appassets.androidplatform.net/ui/')
 base='https://appassets.androidplatform.net/ui/'
 dest='wss://games.example.invalid/v1/play'
-games='isles lantern rift kitchen sky hockey drift tanks bastion crates links fleet pairs counter realm orbit beat'.split()
-land=games[:5]+['drift']
+games='isles lantern rift kitchen sky hockey drift tanks bastion crates links fleet pairs counter realm orbit beat conquest'.split()
+land=games[:5]+['drift','conquest']
 release=zipfile.ZipFile(apk)
 asset={f[7:]:f for f in release.namelist() if f.startswith('assets/')}
 assert set(asset).issuperset(['app.js','style.css','index.html'])
@@ -19,7 +19,7 @@ assert dest.encode() in release.read(asset['app.js'])
 assert 'wss://' in csp and base in csp
 assert b'arcadeQA' not in release.read(asset['app.js']) and b'127.0.0.1' not in release.read(asset['app.js'])
 verbose=os.getenv('VERBOSE')
-faults=[];sockets={};tasks=set()
+faults=[];sockets={};tasks=set();snapshots={};commands={}
 def fault(*msg):
  print('ERROR',str(msg)[:350],flush=True);faults.append(msg)
 async def load(route):
@@ -39,10 +39,15 @@ async def bridge(route,p,queue):
      if item is None:
       await sock.close()
       return
+     v=json.loads(item)
+     if v.get('t')=='i':commands.setdefault(p,[]).append(v['a'])
      await sock.send(item)
    sender=asyncio.create_task(forward())
    try:
-    async for msg in sock:route.send(msg)
+    async for msg in sock:
+     frame=json.loads(msg)
+     if frame.get('t')=='snap':snapshots[p]=frame['s']
+     route.send(msg)
    finally:
     sender.cancel()
     with contextlib.suppress(asyncio.CancelledError,websockets.ConnectionClosed):await sender
@@ -103,9 +108,50 @@ async def quit(p):
 async def point(p,x,y):
  b=await p.locator('#board').bounding_box()
  await p.touchscreen.tap(b['x']+b['width']*x/1280,b['y']+b['height']*y/720)
+async def siege(p,q):
+ # Different landscape aspect ratios and touch positions on the two seats.
+ async def c(page,w,h,x,y):
+  rect=await page.locator('#board').bounding_box()
+  assert abs(rect['width']-w)<1 and abs(rect['height']-h)<1,rect
+  await page.touchscreen.tap(x*h/720,y*h/720)
+  await asyncio.sleep(.18)
+ async def wait_both():
+  for _ in range(90):
+   if all(snapshots.get(j,{}).get('phase')==1 for j in (p,q)):return
+   await asyncio.sleep(.1)
+  raise RuntimeError('two independent locks did not start the battle')
+ await p.set_viewport_size({'width':800,'height':360})
+ await q.set_viewport_size({'width':873,'height':402})
+ await asyncio.sleep(.4)
+ await c(p,800,360,400,254)
+ await c(q,873,402,885,280)
+ await c(p,800,360,530,560)
+ await c(q,873,402,318,575)
+ await c(q,873,402,1300,635)
+ await c(p,800,360,1320,635)
+ await wait_both()
+ for page in (p,q):
+  assert [(x['f'],x['lead']) for x in snapshots[page]['p']]==[(1,2),(3,1)]
+ await c(p,800,360,434,250)
+ await c(q,873,402,924,190)
+ await c(p,800,360,1310,273)
+ await asyncio.sleep(.8)
+ for page,j in [(p,5),(q,9)]:
+  assert any(a['t']=='command' and a['j']==j for a in commands[page]),commands[page]
+ await shot(p,'conquest-battle')
+ await sockets[q].close()
+ await q.locator('#pause').wait_for(state='visible')
+ await q.locator('#pause').wait_for(state='hidden')
+ await asyncio.sleep(.3)
+ z=snapshots[q]
+ assert z['phase']==1 and [a['target'] for a in z['p']]==[5,9]
+ assert len([u for u in z['units'] if u[1]==0])>=2
+ await shot(q,'conquest-rejoin')
+ print('conquest two viewports, independent factions, orders and reconnect OK',flush=True)
 async def smoke(p,q,k):
  await lobby(p,q,k)
  await shot(p,k+'-net')
+ if k=='conquest':await siege(p,q)
  if k=='hockey':
   await sockets[q].close()
   await q.locator('#pause').wait_for(state='visible')

@@ -1,4 +1,4 @@
-// Original short scores for 双人游乐局. Scale degrees, one symbol per eighth
+// Original short scores for 智齿组合. Scale degrees, one symbol per eighth
 // note. A dash sustains the preceding note, a dot is a rest. Letter degrees
 // continue above 9. Each head has a second, reharmonised eight-bar answer.
 const scales = {
@@ -1276,7 +1276,7 @@ export class SoundDesk{
     this._musicGain=gain(c,main,this._music&&!this._studioOpen?1:0);
     this._effectsGain=gain(c,main,this._sfx?1:0);
     this._external=gain(c,this._musicGain,this._externalGame()?1:0);
-    this._bus=Object.freeze({ctx:c,out:this._external});
+    this._bus=Object.freeze({ctx:c,out:this._external,effects:this._effectsGain});
     const bank=tables;
     this._bank=bank;
     this._effects=new Voices(c,this._effectsGain,bank,false);
@@ -1286,7 +1286,7 @@ export class SoundDesk{
       else this._clearTimer();
     };
   }
-  _externalGame(){return this._id==='beat'||this._id==='rift';}
+  _externalGame(){return this._id==='beat'||this._id==='rift'||this._id==='conquest';}
   unlock(){
     if(this._asleep)return;
     if(!this._ctx||this._ctx.state==='closed'){
@@ -1424,7 +1424,7 @@ export class SoundDesk{
   }
   scene(id){
     if(typeof id!=='string')return;
-    if(!Object.hasOwn(themes,id)&&!Object.hasOwn(journeys,id)&&id!=='beat'&&id!=='rift')id='silent';
+    if(!Object.hasOwn(themes,id)&&!Object.hasOwn(journeys,id)&&id!=='beat'&&id!=='rift'&&id!=='conquest')id='silent';
     if(id===this._id)return;
     const retiringOutput=this._externalGame();
     this._id=id;this._drive=null;this._mode='ocean';
@@ -1440,7 +1440,7 @@ export class SoundDesk{
       // Never raise their gain again, even if the next round starts at once.
       volume(this._external,0,c.currentTime,.02);
       this._external=gain(c,this._musicGain,0);
-      this._bus=Object.freeze({ctx:c,out:this._external});
+      this._bus=Object.freeze({ctx:c,out:this._external,effects:this._effectsGain});
     }
     if(this._externalGame())volume(this._external,1,c.currentTime,.02);
     this._sync();

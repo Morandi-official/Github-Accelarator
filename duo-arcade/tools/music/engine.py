@@ -187,7 +187,7 @@ def export(x,path,title):
  out=Path(path)
  out.parent.mkdir(exist_ok=True,parents=True)
  tmp=out.with_suffix('.tmp.ogg')
- args=['ffmpeg','-loglevel','error','-y','-threads','1','-f','f32le','-ar',str(S),'-ac','2','-i','-','-map_metadata','-1','-metadata','title='+title,'-metadata','artist=双人游乐局','-metadata','album=风灯与潮汐','-c:a','libvorbis','-q:a','9.6','-f','ogg',str(tmp)]
+ args=['ffmpeg','-loglevel','error','-y','-threads','1','-f','f32le','-ar',str(S),'-ac','2','-i','-','-map_metadata','-1','-metadata','title='+title,'-metadata','artist=智齿组合','-metadata','album=风灯与潮汐','-c:a','libvorbis','-q:a','9.6','-f','ogg',str(tmp)]
  subprocess.run(args,input=x.tobytes(),check=True)
  tmp.replace(out)
  return len(x)/S,float(np.max(np.abs(x))),float(np.sqrt(np.mean(x*x))),out.stat().st_size/1e6
