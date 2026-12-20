@@ -2,33 +2,56 @@
 The WSS route here uses an isolated local QA server. The package is not changed."""
 import asyncio,sys,zipfile,os,re,contextlib,json,mimetypes,time
 from pathlib import Path
+from urllib.parse import unquote
 from playwright.async_api import async_playwright
 import websockets
 out=Path('inspections')
 apk=Path(os.getenv('APK','lab/candidate.apk'))
 source=Path('android/src/cn/twoplay/arcade/LocalSite.java').read_text()
-csp=''.join(re.findall(r'"([^"]*)"',source.split('String CSP =')[1].split('private static')[0])).replace('https:///ui/','https://appassets.androidplatform.net/ui/')
+# Read the same literal concatenations as Android, including separate policies
+# for the game lobby and local movie frame. Do not evaluate Java expressions.
+constants={}
+for key,expression in re.findall(r'static final String (\w+) = ((?:"[^"]*"|\w+)(?:\s*\+\s*(?:"[^"]*"|\w+))*)\s*;',source):
+ constants[key]=''.join(token[1:-1] if token.startswith('"') else constants[token] for token in re.findall(r'"[^"]*"|\w+',expression))
+csp=constants['CSP']
+flash_csp=constants['FLASH_CSP']
 base='https://appassets.androidplatform.net/ui/'
 dest='wss://games.example.invalid/v1/play'
-games='isles lantern rift kitchen sky hockey drift tanks bastion crates links fleet pairs counter realm orbit beat conquest'.split()
-land=games[:5]+['drift','conquest']
+games='isles lantern rift kitchen sky hockey drift tanks bastion crates links fleet pairs counter realm orbit beat conquest blade ice'.split()
+movies=('blade','ice')
+land=games[:5]+['drift','conquest',*movies]
 release=zipfile.ZipFile(apk)
 asset={f[7:]:f for f in release.namelist() if f.startswith('assets/')}
 assert set(asset).issuperset(['app.js','style.css','index.html'])
 assert dest.encode() in release.read(asset['app.js'])
 assert 'wss://' in csp and base in csp
+assert 'frame-src '+base+'flash/runtime.html;' in csp and 'unsafe-eval' not in csp
+assert "script-src "+base+"flash/ 'wasm-unsafe-eval';" in flash_csp
+assert "connect-src "+base+"flash/" in flash_csp and 'wss://' not in flash_csp and "'unsafe-eval'" not in flash_csp
 assert b'arcadeQA' not in release.read(asset['app.js']) and b'127.0.0.1' not in release.read(asset['app.js'])
 verbose=os.getenv('VERBOSE')
-faults=[];sockets={};tasks=set();snapshots={};commands={}
+faults=[];sockets={};tasks=set();snapshots={};commands={};frames={}
 def fault(*msg):
  print('ERROR',str(msg)[:350],flush=True);faults.append(msg)
+def console(m):
+ # This exact legacy advertising request is rejected by Ruffle before
+ # a fetch. An actual request to any unbundled resource still fails below.
+ if 'Error during movie loading' in m.text and 'BlockedHost("*.mochiads.com")' in m.text:return
+ if m.type=='error':fault(m.type,m.text)
+ elif verbose:print(m.type,m.text[:90])
+mime={'.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm',
+      '.swf':'application/x-shockwave-flash','.xml':'application/xml'}
 async def load(route):
  url=route.request.url
- name=url[len(base):] if url.startswith(base) else ''
- if name not in asset:
+ name=unquote(url[len(base):].partition('?')[0]) if url.startswith(base) else ''
+ runtime=url==constants['RUNTIME']
+ if route.request.method!='GET' or name not in asset or (name.endswith('.html') and name!='index.html' and not runtime):
   fault('unexpected request',url[:100]);await route.abort();return
- h={'Content-Security-Policy':csp,'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'}
- await route.fulfill(status=200,body=release.read(asset[name]),content_type=mimetypes.guess_type(name)[0] or 'application/octet-stream',headers=h)
+ h={'Content-Security-Policy':flash_csp if runtime else csp,'X-Frame-Options':'SAMEORIGIN' if runtime else 'DENY',
+    'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin',
+    'Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=(), usb=()'}
+ content_type=mime.get(Path(name).suffix.lower()) or mimetypes.guess_type(name)[0] or 'application/octet-stream'
+ await route.fulfill(status=200,body=release.read(asset[name]),content_type=content_type,headers=h)
 async def bridge(route,p,queue):
  try:
   async with websockets.connect('ws://127.0.0.1:'+str(int(os.getenv('QA_PORT',4316)))+'/v1/play') as sock:
@@ -39,14 +62,18 @@ async def bridge(route,p,queue):
      if item is None:
       await sock.close()
       return
-     v=json.loads(item)
-     if v.get('t')=='i':commands.setdefault(p,[]).append(v['a'])
+     if isinstance(item,str):
+      v=json.loads(item)
+      if v.get('t')=='i':commands.setdefault(p,[]).append(v['a'])
      await sock.send(item)
    sender=asyncio.create_task(forward())
    try:
     async for msg in sock:
-     frame=json.loads(msg)
-     if frame.get('t')=='snap':snapshots[p]=frame['s']
+     if isinstance(msg,str):
+      frame=json.loads(msg)
+      if frame.get('t')=='snap':snapshots[p]=frame['s']
+     elif msg[:1]==b'F' and msg[1] in (1,3,4):
+      frames[p]=frames.get(p,0)+1
      route.send(msg)
    finally:
     sender.cancel()
@@ -64,11 +91,12 @@ def start_bridge(route,p):
  t=asyncio.create_task(bridge(route,p,queue));tasks.add(t);t.add_done_callback(tasks.discard)
 async def browser(play):
  return await play.chromium.launch(executable_path='/usr/bin/chromium',headless=True,
- args=['--no-sandbox','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding'])
+ args=['--no-sandbox','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding',
+       '--disable-gpu-compositing','--disable-accelerated-2d-canvas','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
 async def create(b,slot):
  p=await b.new_page(viewport={'width':393,'height':852},is_mobile=True,has_touch=True,device_scale_factor=1)
  p.set_default_timeout(29000)
- p.on('console',lambda m:fault(m.type,m.text) if m.type=='error' else (print(m.type,m.text[:90]) if verbose else None))
+ p.on('console',console)
  p.on('pageerror',lambda e:fault(e.stack))
  await p.route("**/*",load)
  await p.route_web_socket(dest,lambda route:start_bridge(route,p))
@@ -99,6 +127,15 @@ async def board(p,k):
  await p.locator('#count').wait_for(state='hidden',timeout=37000)
  await asyncio.sleep(.35)
  assert await p.locator('#board').is_visible()
+async def movie_ready(p):
+ # Only the host owns the child frame. Give WASM time to start before
+ # capturing the canvas or exiting the room during a cold load.
+ await p.wait_for_function("""() => {
+  const frame=document.querySelector('iframe[src="flash/runtime.html"]')
+  const canvas=frame?.contentWindow?.duoMovie?.surface()
+  return canvas?.width===550 && [400,550].includes(canvas.height)
+ }""",timeout=35000)
+ await asyncio.sleep(.5)
 async def quit(p):
  await tap(p,'menu')
  await tap(p,'quit')
@@ -152,7 +189,15 @@ async def siege(p,q):
  await shot(q,'conquest-rejoin')
  print('conquest two viewports, independent factions, orders and reconnect OK',flush=True)
 async def smoke(p,q,k):
+ before=frames.get(q,0)
  await lobby(p,q,k)
+ if k in movies:
+  await movie_ready(p)
+  for _ in range(160):
+   if frames.get(q,0)>before+2:break
+   await asyncio.sleep(.1)
+  assert frames.get(q,0)>before+2,'missing guest video'
+  await shot(q,k+'-guest')
  await shot(p,k+'-net')
  if k=='conquest':await siege(p,q)
  if k=='hockey':
@@ -188,8 +233,9 @@ async def conquest_checkpoint(p):
 async def practice(p,k,i):
  await tap(p,'detail/'+k)
  await tap(p,'practice/'+k)
- await tap(p,'solo'+str(i%2)+'/'+k)
+ await tap(p,'solo'+str(0 if k in movies else i%2)+'/'+k)
  await board(p,k)
+ if k in movies:await movie_ready(p)
  await shot(p,k+'-cpu')
  await quit(p)
  print('practice',k,i,flush=True)

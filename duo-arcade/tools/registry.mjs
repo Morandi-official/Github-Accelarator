@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-const games='isles rift lantern kitchen sky drift hockey crates tanks bastion orbit fleet pairs counter links beat realm conquest'.split(' ');
+const games='isles rift lantern kitchen sky drift hockey crates tanks bastion orbit fleet pairs counter links beat realm conquest blade ice'.split(' ');
 let selected=[];
 for(const id of games) {
  const path='web/games/'+id+'.js';
