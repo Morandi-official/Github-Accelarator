@@ -67,9 +67,35 @@
   if(left>1){setTimeout(()=>{if(pending.get(k)===q)drain(k)},left);return}
   send(k,q.shift());if(q.length)drain(k)
  }
- function pad(side,bits){
-  if(!ready||halt)return;
-  for(let j=0;j<7;j++){
+ // Ice reads a single direction per player. Never replay an obsolete
+ // direction or wait for a minimum key-up time on a reversal. A very short
+ // tap gets one 30 Hz sample, which a new direction can interrupt instantly.
+ const steer=[{key:-1,timer:0},{key:-1,timer:0}];
+ function iceDirection(side,bits,cancel){
+  const stick=steer[side],old=stick.key;
+  const dirs=bits&15,next=dirs?side*8+31-Math.clz32(dirs&-dirs):-1;
+  if(next===old){
+   if(stick.timer){clearTimeout(stick.timer);stick.timer=0}
+   return
+  }
+  if(old!==-1){
+   const left=36-(performance.now()-edges.get(old));
+   if(next===-1&&!cancel&&left>0){
+    if(!stick.timer)stick.timer=setTimeout(()=>{
+     stick.timer=0;stick.key=-1;send(old,false)
+    },left);
+    return
+   }
+   clearTimeout(stick.timer);stick.timer=0;
+   send(old,false)
+  }
+  stick.key=next;
+  if(next!==-1)send(next,true)
+ }
+ function pad(side,bits,cancel=false){
+  if(!ready||halt||!table[side])return;
+  if(game==='ice')iceDirection(side,bits,cancel);
+  for(let j=game==='ice'?4:0;j<7;j++){
    if(!table[side]?.[j])continue;
    const k=side*8+j,on=!!(bits&(1<<j));
    let q=pending.get(k);if(!q){q=[];pending.set(k,q)}
@@ -80,6 +106,7 @@
   }
  }
  function clear(){
+  for(const stick of steer){clearTimeout(stick.timer);stick.timer=0;stick.key=-1}
   pending.clear();
   for(const [k,on] of held)if(on)send(k,false);
   edges.clear()
