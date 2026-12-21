@@ -1,4 +1,4 @@
-import {layout,paint,press,reset} from './pad.js';
+import {layout,paint,press,reset,overprint} from './pad.js';
 import {Uplink,Downlink} from './media.js';
 import {assist} from './menus.js';
 
@@ -68,10 +68,10 @@ function banner(c,l,y,message,ice){
 }
 export function draw(id,c,s,fx){
  const m=fx.mem,now=performance.now(),ice=id==='ice';
- const l=m.layout=layout(id,fx.width||1280,fx.height||720,fx.safe);
+ const l=m.layout=layout(id,fx.width||1280,fx.height||720,fx.safe,fx.net.prefs.bladeKeys);
  if(!m.start&&fx.running)begin(id,s,fx,now);
  paint(c,id,fx,l,{host:s.host===fx.seat,latency:fx.rtt*1000,sound:!m.mute});
- if(!m.start)return;
+ if(!m.start){overprint(c,l,fx);return}
  const d=m.downlink;
  if(d){
   // Keep the capability bit and held keys fresh after reconnection.
@@ -88,11 +88,13 @@ export function draw(id,c,s,fx){
  const img=d?d.image:m.loaded&&m.movie?.surface();
  if(m.error||!img){
   if(!d&&now-m.start>22000)m.error=true;
+  overprint(c,l,fx);
   banner(c,l,l.y+l.h/2,m.error?'载入失败，点此重试 · 请更新系统 WebView':d?'正在连接房主画面…':'正在载入游戏…',ice);
   return
  }
  c.imageSmoothingEnabled=!ice;
  c.drawImage(img,l.x,l.y,l.w,l.h);
+ overprint(c,l,fx);
  if(m.host){
   m.up?.video(img,now,fx.rtt);
   assist(id,m,img,now,fx.solo)
@@ -107,7 +109,8 @@ export function touch(id,s,e,fx){
  const old=m.pad?.mask||0;
  const bits=press(id,fx,l,e);
  if(bits==='sound'){m.mute=!m.mute;m.movie?.mute(m.mute);return}
- if(bits!==undefined){
+ if(bits==='defer')return;
+ if(bits!==undefined&&bits!=='tap'){
   if(m.host){
    if(id==='blade'&&(bits&64)&&!(old&64)&&m.menu!=='pause')m.movie?.tap(486,12);
    m.movie?.pad(0,id==='blade'&&m.menu!=='pause'?bits&63:bits,e.type==='cancel');
@@ -115,7 +118,7 @@ export function touch(id,s,e,fx){
   }
   return {k:mask(fx)}
  }
- if(e.type!=='down'||e.x<l.x||e.x>l.x+l.w||e.y<l.y||e.y>l.y+l.h)return;
+ if((e.type!=='down'&&bits!=='tap')||e.x<l.x||e.x>l.x+l.w||e.y<l.y||e.y>l.y+l.h)return;
  const x=(e.x-l.x)/l.w*550,y=(e.y-l.y)/l.h*m.height;
  if(m.host){
   if(m.error){

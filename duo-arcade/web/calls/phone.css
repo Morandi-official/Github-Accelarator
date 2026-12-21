@@ -21,13 +21,24 @@
 .cw-move{display:none;touch-action:none}
 .cw-off,.cw-corner{position:absolute;background:#070922bd;padding:4px 7px;top:8px;left:8px;border-radius:10px;font-size:11px;display:flex;align-items:center;gap:3px;color:#ffe6ad}
 .cw-off:empty,.cw-corner{display:none}
-.cw-options{display:flex;align-items:center;gap:3px;padding:6px 0;margin:8px 0;font-size:12px}
-.cw-options span{color:#a8b6d4;margin-right:6px}
-.cw-options button{font-weight:700;flex:1;height:34px;border-radius:12px}
-.cw-options button[aria-pressed=true]{background:#695adb;color:#fff}
+.cw-options,.cw-aux,.cw-aux button{display:flex;align-items:center;gap:8px}
+.cw-options{justify-content:space-between;font-size:13px;color:#c7cbe3;margin:9px 0 12px}
+.cw-options select{font:inherit;min-width:139px;border:1px solid #ffffff1c;border-radius:12px;background:#363660;color:white;padding:7px 10px}
+.cw-live .cw-buttons{margin-top:13px}
+.cw-buttons .cw-selected{background:#4b4681;color:#f9f7ff}
+.cw-aux{margin-top:9px}
+.cw-aux button{justify-content:center;flex:1;padding:8px 3px;background:#ffffff0e;border-radius:12px;font-size:13px}
+.cw-aux .cw-offkey{color:#ffcf88}
+.cw-aux svg{width:17px;height:17px}
+.cw-live .cw-stage{height:min(56vh,480px)}
+@media(orientation:portrait){
+ .cw-live:not(.cw-mini) .cw-stage.cw-horizontal{height:min(55vw,255px)}
+}
+
+.cw-more .cw-stage{height:min(38vh,335px)}
 #duocall.cw-mini{pointer-events:none;background:transparent;padding:0}
 .cw-mini .cw-shell{position:absolute;top:max(76px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));width:108px;height:136px;padding:0;overflow:hidden;pointer-events:auto;box-shadow:0 4px 14px #0a0b1b80;border-radius:16px;border:2px solid #8ef6da}
-.cw-mini :is(.cw-head,.cw-options,.cw-message,.cw-buttons){display:none}
+.cw-mini :is(.cw-head,.cw-settings,.cw-message,.cw-buttons){display:none}
 .cw-mini .cw-stage{height:100%;border-radius:0}
 .cw-mini :is(.cw-move,.cw-corner){display:block}
 .cw-mini .cw-corner{background:#0b123cbf;color:white;top:auto;bottom:2px;left:3px;font-size:10px}
@@ -41,9 +52,9 @@
 @media(orientation:landscape){
  .cw-mini .cw-shell{width:120px;height:84px;top:7px;right:max(74px,env(safe-area-inset-right))}
  .cw-play.cw-mini .cw-shell{width:100px;height:73px;top:6px;right:calc(50% - 50px)}
- .cw-live:not(.cw-mini) .cw-shell{display:grid;grid-template-columns:minmax(175px,1fr) minmax(290px,1fr);gap:4px 13px;align-items:center;max-width:720px;padding:13px}
- .cw-live:not(.cw-mini) .cw-stage{grid-column:1;grid-row:1/4;height:min(75vh,356px)}
- .cw-live:not(.cw-mini) .cw-head,.cw-live:not(.cw-mini) .cw-buttons,.cw-live:not(.cw-mini) .cw-options{grid-column:2;margin:0}
+ .cw-live:not(.cw-mini) .cw-shell{display:grid;grid-template-columns:minmax(144px,1.25fr) minmax(265px,1fr);grid-template-rows:auto auto auto;gap:6px 16px;align-items:center;max-width:790px;padding:13px}
+ .cw-live:not(.cw-mini) .cw-stage{grid-column:1;grid-row:1/4;height:min(78vh,350px)}
+ .cw-live:not(.cw-mini) .cw-head,.cw-live:not(.cw-mini) .cw-buttons,.cw-live:not(.cw-mini) .cw-settings{grid-column:2;margin:0}
  .cw-invite .cw-stage{height:29vh}
 }
 @media(max-height:360px){.cw-shell{padding:9px 13px}.cw-head{margin:0}.cw-message{margin-top:4px}}
@@ -55,8 +66,22 @@
 .duo-faders output{text-align:right;font-variant-numeric:tabular-nums;font-size:12px;color:#c9c5e3}
 .cw-mini .duo-faders{display:none}
 @media(orientation:landscape){
- .cw-live:not(.cw-mini) .cw-stage{grid-row:1/5;height:min(77vh,356px)}
- .cw-live .duo-faders{grid-column:2;margin:0}
+ .cw-live:not(.cw-mini) .cw-head{grid-row:1;align-self:end}
+ .cw-live:not(.cw-mini) .cw-buttons{grid-row:3;align-self:start}
+ .cw-live:not(.cw-mini) .cw-settings{grid-row:2}
+
+ .cw-live:not(.cw-more) .cw-shell{grid-template-rows:1fr 10px 1fr}
+ .cw-live .duo-faders{margin:0;padding:3px 10px}
  .cw-live .duo-faders input[type=range]{height:30px}
+ .cw-live .cw-options{margin:4px 0}
+ .cw-live .cw-aux{margin:0}
 }
-@media(orientation:portrait) and (max-height:800px){.cw-live:not(.cw-mini) .cw-stage{height:min(44vh,calc(100dvh - 342px))}}
+@media(orientation:landscape) and (max-height:345px){
+ .cw-live:not(.cw-mini) .cw-shell{gap:3px 10px;padding:6px}
+ .cw-live .cw-buttons button{min-height:49px;padding:4px 0}
+ .cw-live .cw-aux button{padding:5px 3px}
+ .cw-live .cw-options select{padding:4px}
+}
+@media(orientation:portrait) and (max-height:800px){
+ .cw-live.cw-more .cw-stage{height:clamp(125px,calc(100vh - 399px),315px)}
+}

@@ -39,7 +39,9 @@ export function packageFlash(dest){
   translate('blade','blade.swf','story.swf');
   translate('bladeui','story.swf','warriors.swf');
   translate('ice','ice.swf','frost.swf');
-  add(dir+'/warriors.swf','blade.swf');
+  translate('blademobile','warriors.swf','touch.swf');
+  translate('bladehit','touch.swf','reach.swf');
+  add(dir+'/reach.swf','blade.swf');
   add(dir+'/frost.swf','ice.swf');
   add('tools/zh/blade/OFL.txt','fonts/OFL.txt');
  }finally{fs.rmSync(dir,{recursive:true,force:true})}

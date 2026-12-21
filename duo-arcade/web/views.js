@@ -59,12 +59,31 @@ export function home(s){
    return '<article>'+button('detail/'+k,img(k)+'<span class="cardmode '+(g.coop?'co':'vs')+'">'+kind(g)+'</span><div class="meta"><h3>'+g.name+'</h3><small>'+g.genre+'<em></em>'+summary+'</small></div>','tile')+fav(s,k)+'</article>'
  }).join('')+'</div>':'<p class="empty">'+I('heart',37)+'<br>点游戏封面上的心形收藏</p>')+'</main>'+nav(s);
 }
+const myths=[
+ ["两位勇士的远行", "荷马史诗《奥德赛》讲的是奥德修斯在特洛伊战争后，漂泊十年才回到故乡的故事。《双刃战士》把多则希腊神话串成了两个人的冒险。"],
+ ["迈达斯的点金手", "国王迈达斯向酒神许愿，想让碰到的一切都变成黄金。直到面包和酒都变成金子，他才后悔。游戏里若被点成金像，反复左右拨动摇杆就能挣脱。"],
+ ["塔洛斯的脚踝", "青铜巨人塔洛斯每天绕克里特岛巡行三圈，向靠岸的船只投掷巨石。传说他全身只有一条血脉，封口就在脚踝上。"],
+ ["走出牛头怪的迷宫", "牛头人身的米诺陶洛斯住在迷宫深处。英雄忒修斯带着公主阿里阿德涅送的线团，边走边放线，才找得到回去的路。"],
+ ["大力神的十二项苦役", "赫拉克勒斯的第一项苦役，是对付刀枪不入的涅墨亚狮子。他只好扔下武器，徒手制服猛狮，后来还把狮皮披在身上。"],
+ ["美杜莎与铜盾", "谁与蛇发女妖美杜莎对视，谁就会变成石头。英雄珀耳修斯背过身去，把擦亮的铜盾当作镜子，盯着她的倒影一步步靠近。"],
+ ["独眼巨人与“无人”", "《奥德赛》里，奥德修斯骗独眼巨人说自己名叫“无人”。巨人受伤后高喊“无人害我”，赶来帮忙的同伴一听，又都走了。"]
+];
+const bladeTools=g=>g.id!=='blade'?'':'<div class="blade-links">'+
+ button('arrange',I('game',19)+'按键布局','button')+
+ button('myths/0',I('swords',18)+'神话小记','button')+'</div>';
+function mythPage(arg){
+ const n=Math.max(0,Math.min(myths.length-1,Number(arg)||0));
+ const [title,story]=myths[n],last=n===myths.length-1;
+ return '<article class="myth-page"><small>希腊神话　·　'+(n+1)+' / '+myths.length+'</small><h3>'+title+'</h3><p>'+story+'</p></article>'+
+ '<div class="myth-nav">'+(n?button('myths/'+(n-1),I('back',17)+'上一篇','link'):button('close','返回','link'))+
+ button(last?'close':'myths/'+(n+1),last?'读完了':myths[n+1][0]+I('arrow',17),'button mini')+'</div>'
+}
 const how=g=>'<ol class="how">'+g.rules.map(v=>'<li>'+E(v)+'</li>').join('')+'</ol>';
 const stills=(g,n)=>'<img width="'+(g.flash?550:g.landscape?1280:720)+'" height="'+(g.flash?(g.id==='blade'?400:550):g.landscape?720:1000)+'" src="previews/'+g.id+'-'+n+'.webp" alt="'+g.name+' · 游戏画面 '+(n+1)+'" decoding="sync" draggable="false">'
 const screenshots=g=>'<div class="rowtitle"><h3>游戏画面</h3><small>点按放大</small></div><div class="snaprow '+(g.flash?g.id:g.landscape?'along':'')+'">'+[0,1,2].map(n=>button('picture/'+n,stills(g,n),'framethumb')).join('')+'</div>'
 export function detail(s){
  const g=games[s.detail],saved=practiceSlot(g),rs=life().games[g.id];
- return '<main class="scroll detail"><div class="wall">'+img(g.id)+'<div class="coverfade"></div>'+actionIcon('home','back','返回',24,'backfloat')+fav(s,g.id)+'</div><section class="intro"><h1>'+g.name+'</h1><p>'+g.tagline+'</p>'+info(g)+'</section>'+screenshots(g)+'<div class="rowtitle"><h3>怎么玩</h3>'+(rs?'<span class="muted">已玩 '+rs.count+' 局</span>':'')+'</div>'+how(g)+(g.save?'<div class="note">'+I('save',19)+'<span>联机进度跟随房主。练习进度另存于本机。</span></div>':'')+'</main><div class="actions">'+
+ return '<main class="scroll detail"><div class="wall">'+img(g.id)+'<div class="coverfade"></div>'+actionIcon('home','back','返回',24,'backfloat')+fav(s,g.id)+'</div><section class="intro"><h1>'+g.name+'</h1><p>'+g.tagline+'</p>'+info(g)+'</section>'+bladeTools(g)+screenshots(g)+'<div class="rowtitle"><h3>怎么玩</h3>'+(rs?'<span class="muted">已玩 '+rs.count+' 局</span>':'')+'</div>'+how(g)+(g.save?'<div class="note">'+I('save',19)+'<span>联机进度跟随房主。练习进度另存于本机。</span></div>':'')+'</main><div class="actions">'+
  (s.room?button('choose/'+g.id,I('check')+'换成这款游戏','button primary'):button('practice/'+g.id,I('game',20)+(saved?'继续练习':'单人练习'),'button')+button('create/'+g.id,I('people',20)+'创建双人房','button primary'))+
  '</div>'
 }
@@ -124,7 +143,7 @@ const tiers=[['low','流畅','标准分辨率，适合发热或卡顿时使用']
 const settings=s=>{
  const quality=s.prefs.quality||'auto';
  const toggle=checkSetting(s,'music','背景音乐')+checkSetting(s,'sfx','游戏音效')+checkSetting(s,'haptic','触感反馈')+checkSetting(s,'reduce','减少画面震动')+checkSetting(s,'fps30','节电模式 · 30 帧');
- return volumeSliders()+toggle+'<div class="gfx"><b>游戏清晰度</b><div>'+tiers.map(([k,n])=>button('quality/'+k,n,(k===quality?'active':''))).join('')+'</div><small>'+tiers.find(([k])=>k===quality)?.[2]+'</small></div><p class="build-label">智齿组合 · 版本 1.4.2</p>'
+ return volumeSliders()+toggle+'<div class="gfx"><b>游戏清晰度</b><div>'+tiers.map(([k,n])=>button('quality/'+k,n,(k===quality?'active':''))).join('')+'</div><small>'+tiers.find(([k])=>k===quality)?.[2]+'</small></div><p class="build-label">智齿组合 · 版本 1.4.3</p>'
 };
 function avatarGrid(s){
  const gifts=trophies();
@@ -147,6 +166,10 @@ export function dialog(s,kind,arg){
  let body='',title='',cls='',wide=s.page==='play'&&g?.landscape;
  const submit=(k,t)=>button(k,t,'button primary full');
  switch(kind){
+ case 'arrange':return '<div id="bladeArrange" role="dialog" aria-label="按键布局"><div class="ba-box"><canvas></canvas>'+
+  '<section class="ba-tools"><h2>按键布局</h2><p class="ba-tip" aria-live="polite"></p><div>'+
+  button('close','取消','link')+'<button class="ba-reset">恢复默认</button><button class="ba-save">保存</button></div></section></div></div>';
+ case 'myths':title='神话小记';body=mythPage(arg);cls='myth-book';break;
  case 'picture':{
    const k=games[s.detail],n=Number(arg)
    return '<div id="lightbox" role="dialog" aria-label="'+k.name+'游戏画面">'+stills(k,n)+
@@ -174,7 +197,7 @@ export function dialog(s,kind,arg){
  case 'menu':
    title=g.name;
    body='<div class="menurow"><span>'+(r.solo?'练习已暂停':'房间 '+r.code+' · 联机仍在进行')+'</span>'+(r.solo?'':'<span data-net>'+linkText(s)+'</span>')+'</div>'+
-    (r.solo?'':phoneKey())+'<div class="menuactions">'+button('how',I('help',19)+'玩法','button')+button('settings',I('settings',19)+'设置','button')+button('quit',I('leave',19)+'退出','button')+'</div>'+submit('close','继续游戏');break;
+    (r.solo?'':phoneKey())+bladeTools(g)+'<div class="menuactions">'+button('how',I('help',19)+'玩法','button')+button('settings',I('settings',19)+'设置','button')+button('quit',I('leave',19)+'退出','button')+'</div>'+submit('close','继续游戏');break;
  case 'emotes':title='快捷语';body='<div class="chatgrid">'+emotions.map((a,i)=>button('say/'+i,a,'button')).join('')+'</div>';break;
  case 'resume':title='回到上次的房间';body='<p class="muted">房间码 '+E(s.code)+'</p>'+submit('resume','重新连接')+button('escape','放弃重连','button full');break;
  case 'error':title='本局已中断';body='<p>画面加载失败。可以退回大厅后重试。</p>'+submit('leave','回到大厅');break;

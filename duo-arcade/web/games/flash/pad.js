@@ -3,7 +3,7 @@
 const TAU=Math.PI*2;
 const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
 const circle=(x,y,r,k)=>({x,y,r,k});
-export function layout(id,W,H,safe){
+export function layout(id,W,H,safe,custom){
  const ice=id==='ice',ratio=ice?1:550/400,unit=H/720,L=W/unit;
  // Keep the complete stage in the center. Only the controls and their labels
  // move around the cutout. The artwork still reaches all four screen edges.
@@ -15,7 +15,7 @@ export function layout(id,W,H,safe){
  const v=(720-top-bottom)/720,at=y=>top+v*y;
  const a=x-left,b=x-right,broad=a>=204,wide=b>=204;
  const cx=left+Math.min(a/2,221),rx=L-right-Math.min(b/2,221);
- const r=Math.min(a*.449,(broad?(ice?151:137):102)*v);
+ const r=ice?Math.min(a*.449,(broad?151:102)*v):Math.min(a*.47,143*v);
  const stick=circle(cx,at(ice?488:480),r,0);
  const action=[];
  if(ice)action.push(circle(rx,at(465),Math.min(136*v,b*.38),16));
@@ -27,15 +27,31 @@ export function layout(id,W,H,safe){
  }
  const sound=circle(broad?left+Math.min(a-55,216):cx,at(broad?61:652),Math.min(35,a*.39),'sound');
  const pause=circle(wide?L-right-Math.min(b-55,216):rx,at(wide?61:132),Math.min(wide?35:29,b*.39),64);
- return {x:x*unit,y:(H-h)/2,w,h,unit,L,edge:L-x,side:x,broad,cx,ice,stick,action,pause,sound,
-   rx,a,b,top,v,fitKey:[L,left,right,top,bottom].join('/')}
+ const zone={left,right:L-right,top:at(wide?113:176),bottom:at(710),
+   start:L-x-Math.min(163,slot*.155),end:Math.max(x,Math.min(L*.29,x+164)),joyTop:at(119)};
+ const l={x:x*unit,y:(H-h)/2,w,h,unit,L,edge:L-x,side:x,broad,cx,ice,stick,action,pause,sound,zone,
+   rx,a,b,top,v,fitKey:[L,left,right,top,bottom].join('/')};
+ if(!ice&&Array.isArray(custom)&&custom.length===3&&custom.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))){
+  const placed=action.map((a,i)=>fitAction(l,a,zone.start+custom[i][0]*(zone.right-zone.start),zone.top+custom[i][1]*(zone.bottom-zone.top)));
+  if(fits(placed))l.action=placed
+ }
+ return l
+}
+export function fitAction({zone:z},a,x,y){
+ return {...a,x:clamp(x,z.start+a.r,z.right-a.r-2),y:clamp(y,z.top+a.r,z.bottom-a.r)}
+}
+export function fits(keys){
+ return keys.every((a,i)=>keys.every((b,j)=>j===i||near(a,b.x,b.y)>=a.r+b.r-2))
+}
+export function positions({zone:z,action}){
+ return action.map(a=>[(a.x-z.start)/(z.right-z.start),(a.y-z.top)/(z.bottom-z.top)])
 }
 function state(fx){
  return fx.mem.pad??={touches:new Map(),mask:0,dx:0,dy:0,host:false,art:null}
 }
 export function reset(fx){
  const p=fx.mem.pad;if(!p)return;
- p.touches.clear();p.mask=p.dx=p.dy=0
+ p.touches.clear();p.mask=p.dx=p.dy=0;p.floating=null
 }
 function near(b,x,y){return Math.hypot(b.x-x,b.y-y)}
 function faceAt(l,x,y,extra){
@@ -60,26 +76,47 @@ export function press(id,fx,l,e){
  const p=state(fx),x=e.x/l.unit,y=e.y/l.unit,s=l.stick;
  let t=p.touches.get(e.id);
  if(e.type==='down'){
-  if(t||x>=l.side&&x<=l.edge)return;
+  if(t||l.ice&&x>=l.side&&x<=l.edge)return;
   if(near(l.sound,x,y)<l.sound.r+8){
    fx.buzz?.(7);return 'sound'
   }
   if(p.host&&near(l.pause,x,y)<l.pause.r+8)t={kind:'pause',key:64};
-  else if(x<l.side&&Math.abs(x-s.x)<s.r+34&&Math.abs(y-s.y)<s.r+40){
+  else if(l.ice?x<l.side&&Math.abs(x-s.x)<s.r+34&&Math.abs(y-s.y)<s.r+40:
+          x<l.zone.end&&y>l.zone.joyTop){
    for(const held of p.touches.values())if(held.kind==='joy')return;
-   t={kind:'joy',key:0}
-  }else if(x>l.edge&&faceAt(l,x,y,21))t={kind:'face',key:0};
+   t={kind:'joy',key:0};
+   if(!l.ice){
+    t.stage=x>=l.side;
+    p.floating={x,y,r:Math.min(151,145*l.v)}
+   }
+  }else if(faceAt(l,x,y,x<l.edge?0:21))t={kind:'face',key:0};
   else return;
   p.touches.set(e.id,t)
  }
  if(!t)return;
  if(e.type==='cancel'||e.type==='up'){
-  if(t.kind==='joy')p.dx=p.dy=0;
-  p.touches.delete(e.id)
+  p.touches.delete(e.id);
+  if(t.kind==='joy'){
+   p.dx=p.dy=0;p.floating=null;
+   if(t.stage&&!t.moved&&e.type==='up')return 'tap'
+  }
  }else if(t.kind==='joy'){
-  const dx=(x-s.x)/s.r,dy=(y-s.y)/s.r,m=Math.max(.65,Math.hypot(dx,dy));
+  const origin=p.floating||s;
+  // Move the anchor along with a long swipe. A reversal takes at most
+  // 42 + 10 logical units even after dragging all the way across the screen.
+  let dx=x-origin.x,dy=y-origin.y;
+  const length=Math.hypot(dx,dy);
+  if(!l.ice&&length>42){
+   dx*=42/length;dy*=42/length;
+   origin.x=x-dx;origin.y=y-dy
+  }
+  const radius=l.ice?s.r:67;
+  dx/=radius;dy/=radius;
+  const m=Math.max(.65,Math.hypot(dx,dy));
   t.key=direction(l.ice,dx,dy,t.key);
-  p.dx=t.key?dx/m:0;p.dy=t.key?dy/m:0
+  if(t.key)t.moved=true;
+  p.dx=t.key?dx/m:0;p.dy=t.key?dy/m:0;
+  if(e.type==='down'&&t.stage)return 'defer'
  }else if(t.kind==='face'){
   t.key=faceAt(l,x,y,26)
  }
@@ -292,8 +329,9 @@ function body(c,l,host){
 function controls(c,l,p,fx,info,left){
  if(left){
   status(c,l,p,fx,info);
-  joystick(c,l,p)
- }else for(const a of l.action)if(l.ice)iceKey(c,a,p.mask);else bronze(c,a,p.mask);
+  if(l.ice||!p.floating)joystick(c,l,p);
+  if(!l.ice&&l.broad&&!p.floating)label(c,'左右拨动挣脱',l.cx,l.top+650*l.v,22,'#ffe1a4',Math.min(183,l.a-20),'#421b13')
+ }else if(l.ice)iceKey(c,l.action[0],p.mask);
  compact(c,l,p,info,left)
 }
 function bezel(c,l,p,fx,info){
@@ -313,7 +351,7 @@ function bezel(c,l,p,fx,info){
  const {el,layer,w}=p.art;
  for(const left of [true,false]){
   const ox=left?0:w,x=left?0:edge;
-  const key=left?[p.mask&15,Math.round(p.dx*34),Math.round(p.dy*34),Math.round(info.latency||0),info.sound,fx.solo].join('/'):p.mask&112;
+  const key=left?[p.mask&15,!!p.floating,Math.round(p.dx*34),Math.round(p.dy*34),Math.round(info.latency||0),info.sound,fx.solo].join('/'):p.mask&112;
   if(p.art[left]!==key){
    const g=layer.getContext('2d');
    g.save();g.beginPath();g.rect(ox,0,w,720);g.clip();
@@ -465,5 +503,47 @@ export function paint(c,id,fx,l,info){
  c.save();c.scale(l.unit,l.unit);c.lineJoin='round';
  rect(c,0,0,l.L,720,l.ice?'#0d1d3c':'#1c1219');
  bezel(c,l,p,fx,info);
+ c.restore()
+}
+
+// Draw Blade's movable controls last so the SWF cannot cover a repositioned
+// button. The surface sent over the network never includes either local HUD.
+export function overprint(c,l,fx,editing=false){
+ if(l.ice)return;
+ const p=state(fx);c.save();c.scale(l.unit,l.unit);c.lineJoin='round';
+ if(p.floating){
+  const {zone:z}=l,f=p.floating;
+  const x=clamp(f.x,z.left+45,z.end),y=clamp(f.y,z.joyTop,665);
+  // Composite the entire stick as one translucent layer over the playfield.
+  // Moving the anchor without changing direction reuses the same artwork.
+  if(globalThis.document?.createElement){
+   if(!p.joyImage){
+    p.joyImage=document.createElement('canvas');
+    p.joyImage.width=p.joyImage.height=320
+   }
+   const key=[f.r,p.mask&15,Math.round(p.dx*34),Math.round(p.dy*34)].join('/');
+   if(key!==p.joyKey){
+    const g=p.joyImage.getContext('2d');
+    g.clearRect(0,0,320,320);g.lineJoin='round';
+    joystick(g,{...l,stick:{...f,x:160,y:160}},p);p.joyKey=key
+   }
+   c.globalAlpha=x+f.r>l.side+40 ? .56 : .94;
+   c.drawImage(p.joyImage,Math.round(x)-160,Math.round(y)-160)
+  }else joystick(c,{...l,stick:{...f,x,y}},p)
+ }
+ // Cache the button artwork, independent of its center.
+ if(!p.icons||p.iconSize!==l.fitKey){p.icons={};p.iconSize=l.fitKey}
+ for(const a of l.action){
+  const key=a.k+':'+((p.mask&a.k)===a.k);
+  const size=Math.ceil(a.r*1.16);
+  if(!p.icons[key]&&globalThis.document?.createElement){
+   const image=document.createElement('canvas');image.width=image.height=size*2;
+   const g=image.getContext('2d');g.lineJoin='round';
+   bronze(g,{...a,x:size,y:size},p.mask);p.icons[key]=image
+  }
+  c.globalAlpha=!editing&&a.x-a.r<l.edge ? .8 : 1;
+  if(p.icons[key])c.drawImage(p.icons[key],Math.round(a.x)-size,Math.round(a.y)-size);
+  else bronze(c,a,p.mask)
+ }
  c.restore()
 }
