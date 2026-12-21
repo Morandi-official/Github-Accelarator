@@ -21,6 +21,16 @@ const (
 	cooldown   = time.Minute
 	freshness  = 5 * time.Minute
 	staleLimit = 15 * time.Minute
+	// A single transient miss leaves the route usable; recheck it soon so
+	// a brief blip does not keep a row in "波动" for most of a minute.
+	transientRecheck = 2 * time.Second
+	// A transient body failure is retried before a full page/edge sample
+	// window so a recovered route turns green again within five seconds.
+	bodyRetryDelay = time.Second
+	// When every candidate is quarantined, try one recovery handshake per
+	// second per slot. A short grace avoids an immediate retry loop.
+	rescueInterval = time.Second
+	rescueGrace    = time.Second
 )
 
 var primaryNames = []string{web, raw, release, avatarHost, assetsHost, api, codeHost}
@@ -168,9 +178,9 @@ func (p *peer) record(now time.Time, kind string, s pinprobe.Sample, fast bool) 
 			}
 			p.quarantine(now, delay, !hard && !stalled)
 		} else {
-			p.nextTLS = now.Add(7 * time.Second)
+			p.nextTLS = now.Add(transientRecheck)
 			if kind == "正文" {
-				p.nextBody = now.Add(15 * time.Second)
+				p.nextBody = now.Add(bodyRetryDelay)
 			}
 		}
 		return
@@ -210,7 +220,7 @@ type group struct {
 	main                                                 bool
 	peers                                                map[netip.Addr]*peer
 	nextDNS, nextPulse, nextRescue                       time.Time
-	rescue                                               *peer
+	rescue                                               map[netip.Addr]bool
 	looking, emptyDNS                                    bool
 	status                                               string
 	lastWinner, prior                                    netip.Addr

@@ -70,6 +70,7 @@ func newCampusFixture(t *testing.T) *campusFixture {
 	cfg.partials, cfg.markPartial = nil, nil
 	cfg.alternatives = nil
 	cfg.recheck = nil
+	cfg.recover = nil // Recovery probes fall back to the fixture heartbeat.
 	cfg.detect = func() winproxy.State { return f.mode.Load().(winproxy.State) }
 	cfg.network = func() (string, bool) { return "test", false }
 	cfg.load = func(string) map[string][]netip.Addr { return nil }

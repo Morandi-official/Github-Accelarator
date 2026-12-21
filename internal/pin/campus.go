@@ -39,6 +39,7 @@ type campusConfig struct {
 	lookup       func(context.Context, string, bool) []route.Candidate
 	beat         func(context.Context, string, netip.Addr) pinprobe.Sample
 	recheck      func(context.Context, netip.Addr) pinprobe.Sample
+	recover      func(context.Context, string, netip.Addr) pinprobe.Sample
 	alternatives func(time.Time) []route.Candidate
 	measure      func(context.Context, string, netip.Addr, pinprobe.Asset, string) pinprobe.Sample
 	meta         func(context.Context, netip.Addr) ([]netip.Prefix, []netip.Prefix)
@@ -55,7 +56,7 @@ func defaults() campusConfig {
 		partials: winproxy.WebPartials, markPartial: winproxy.MarkWebPartial,
 		detect: winproxy.DetectForPins, network: winproxy.CampusNetwork, load: winproxy.LoadPeers, save: winproxy.SavePeers, apply: hostfile.Apply,
 		lookup: route.CampusCandidates, beat: pinprobe.Heartbeat,
-		recheck: pinprobe.RecheckWeb, alternatives: route.WebSeeds, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
+		recheck: pinprobe.RecheckWeb, recover: pinprobe.Recovery, alternatives: route.WebSeeds, measure: pinprobe.Measure, meta: route.GitHubMeta, ticket: fetchTicket,
 		policy: edgeprobe.Policy(), interval: 500 * time.Millisecond,
 		listen: func(ctx context.Context, pick func(string) []netip.Addr, report func(string, netip.Addr, time.Duration, bool)) (poolServer, error) {
 			return webrelay.StartPool(ctx, pick, report)
@@ -439,6 +440,12 @@ func (cfg campusConfig) run(ctx context.Context, states chan pinview.State, acti
 				break wait
 			case e := <-events:
 				c.receive(e, time.Now())
+				// Certificate and body results change routing and row
+				// status. Apply them immediately instead of waiting for
+				// the next half-second tick so recovery is not delayed.
+				if e.kind == "TLS" || e.kind == "正文" {
+					break wait
+				}
 			case action, ok := <-actions:
 				if !ok {
 					return false, nil

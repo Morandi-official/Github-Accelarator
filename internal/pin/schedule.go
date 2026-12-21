@@ -154,12 +154,15 @@ func (c *cycle) receive(e event, now time.Time) {
 		switch e.kind {
 		case "TLS":
 			c.tlsJobs--
-			if g.rescue == p {
-				g.rescue = nil
-				if e.s.Status == "" && len(g.ranked(now)) == 0 {
+			if g.rescue[p.ip] {
+				delete(g.rescue, p.ip)
+				if e.s.Status == "" {
+					empty := len(g.ranked(now)) == 0
 					p.blocked = time.Time{}
 					p.nextBody = now
-					c.log.log(now, "%s %s 独立 TLS 复测通过，重新加载正文", g.host, p.ip)
+					if empty {
+						c.log.log(now, "%s %s 独立 TLS 复测通过，重新加载正文", g.host, p.ip)
+					}
 				}
 			}
 		case "正文":
@@ -211,6 +214,7 @@ func (c *cycle) receive(e event, now time.Time) {
 			g.lastHandshake = now
 			if e.kind == "TLS" {
 				c.wakeFiles(g.host, p.ip, now)
+				c.wakeShared(g.host, p.ip, now)
 			}
 			if e.kind == "正文" {
 				g.lastContent = now
@@ -298,6 +302,26 @@ func (c *cycle) startTLS(g *group, p *peer, now time.Time) {
 	}()
 }
 
+// Recovery probes a known-failing candidate with shorter deadlines. It is
+// used only while the normal rotation has no usable address, so a restored
+// route can be detected quickly without changing steady-state probing.
+func (c *cycle) startRecovery(g *group, p *peer, now time.Time) {
+	p.tlsBusy = true
+	p.lastAttempt = now
+	p.nextTLS = now.Add(60 * time.Second)
+	c.tlsJobs++
+	host, ip := g.host, p.ip
+	go func() {
+		var s pinprobe.Sample
+		if c.cfg.recover != nil {
+			s = c.cfg.recover(c.ctx, host, ip)
+		} else {
+			s = c.cfg.beat(c.ctx, host, ip)
+		}
+		c.send(event{kind: "TLS", host: host, ip: ip, s: s})
+	}()
+}
+
 // A heartbeat can displace an old best address, but does not by itself
 // report a working web page. Revalidate backups at a lower frequency.
 func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
@@ -345,15 +369,20 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		}
 	}
 	// A brief campus-wide interruption can put every candidate in
-	// cooldown at once. Recheck only one peer at a time, at most once
-	// every 8 seconds. Keep hard trust failures and stalled bodies out.
-	if g.main && len(ready) == 0 && g.rescue == nil && !now.Before(g.nextRescue) && (g.host == web && active < webMax || active == 0 && len(order) == 0) {
+	// cooldown at once. Recheck one peer per second per available slot
+	// with a short recovery handshake. Keep hard trust failures and
+	// stalled bodies out.
+	rescueLimit := 2
+	if g.host == web {
+		rescueLimit = webMax
+	}
+	if g.main && len(ready) == 0 && !now.Before(g.nextRescue) && active < rescueLimit {
 		var retry *peer
 		for _, p := range g.peers {
 			if (active > 0 || len(order) > 0) && !p.approved(now) {
 				continue
 			}
-			if p.tlsBusy || p.longWeb && longActive >= longMax || p.bodyBusy || !p.blocked.After(now) || !p.transient || now.Sub(p.blockedAt) < 8*time.Second {
+			if p.tlsBusy || p.bodyBusy || !p.blocked.After(now) || !p.transient || now.Sub(p.blockedAt) < rescueGrace || g.rescue[p.ip] {
 				continue
 			}
 			if retry == nil || p.blocked.Before(retry.blocked) {
@@ -361,9 +390,12 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			}
 		}
 		if retry != nil {
-			g.nextRescue = now.Add(8 * time.Second)
-			g.rescue = retry
-			c.startTLS(g, retry, now)
+			if g.rescue == nil {
+				g.rescue = map[netip.Addr]bool{}
+			}
+			g.rescue[retry.ip] = true
+			g.nextRescue = now.Add(rescueInterval)
+			c.startRecovery(g, retry, now)
 			return
 		}
 	}

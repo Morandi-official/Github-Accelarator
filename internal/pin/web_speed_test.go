@@ -125,43 +125,51 @@ func TestSharedFileOutageRequiresSeparateCredentials(t *testing.T) {
 	if !c.recoverFiles(now) || c.tlsJobs != 0 {
 		t.Fatal("no backoff")
 	}
-	at := now.Add(7 * time.Second)
-	if !c.recoverFiles(at) || c.tlsJobs != 1 || !c.recoverFiles(at.Add(9*time.Second)) || c.tlsJobs != 1 {
+	if !c.recoverFiles(now.Add(500*time.Millisecond)) || c.tlsJobs != 0 {
+		t.Fatal("outage retry started before its interval")
+	}
+	at := now.Add(time.Second)
+	if !c.recoverFiles(at) || c.tlsJobs != len(fileHosts) {
+		t.Fatalf("expected one short probe per file name, jobs=%d", c.tlsJobs)
+	}
+	if !c.recoverFiles(at.Add(500*time.Millisecond)) || c.tlsJobs != len(fileHosts) {
 		t.Fatal("expected a single grouped retry")
 	}
-	e := <-c.events
-	if e.host != raw {
-		t.Fatal(e.host)
+	events := map[string]event{}
+	for range len(fileHosts) {
+		e := <-c.events
+		events[e.host] = e
 	}
-	c.receive(e, at)
+	edge := netip.MustParseAddr("185.199.108.133")
+	for _, h := range fileHosts {
+		e, ok := events[h]
+		if !ok || e.ip != edge || e.s.Status != "" {
+			t.Fatalf("wrong grouped probe for %s: %+v", h, e)
+		}
+	}
+	// One recovered address clears the shared outage; the other names
+	// still have to pass their own certificate check before publication.
+	c.receive(events[raw], at)
 	if c.cdn.outage {
-		t.Fatal("recovery did not wake other file hosts")
+		t.Fatal("recovery did not clear the shared outage")
 	}
 	pins, _ := c.mappings(at, false)
 	if pins[raw] != hostfile.RelayAddr(raw) || pins[release].IsValid() || pins[avatarHost].IsValid() {
 		t.Fatal("invalid trust sharing", pins)
 	}
-	for _, h := range []string{release, avatarHost} {
-		g := c.groups[h]
-		if p := g.peers[e.ip]; p.healthy(at) || p.nextTLS != at {
-			t.Fatal("wrong group wakeup", h)
-		}
-		c.heartbeats(g, nil, at)
-		if c.tlsJobs != 1 {
-			t.Fatal("sibling recovery deferred")
-		}
-		r := <-c.events
-		if r.host != h || r.ip != e.ip {
-			t.Fatal("wrong sibling address")
-		}
-		if h == avatarHost {
-			r.s.Status = "证书失败"
-		}
-		c.receive(r, at.Add(time.Second))
+	c.receive(events[release], at)
+	if p := c.groups[release].peers[edge]; !p.healthy(at) || p.misses != 0 {
+		t.Fatal("release did not verify its own certificate")
 	}
+	bad := events[avatarHost]
+	bad.s.Status = "证书失败"
+	c.receive(bad, at.Add(time.Second))
 	pins, pool := c.mappings(at.Add(time.Second), false)
-	if pins[raw] == pins[release] || pins[avatarHost].IsValid() || !slices.Equal(pool[release], []netip.Addr{e.ip}) {
+	if pins[raw] == pins[release] || pins[avatarHost].IsValid() || !slices.Equal(pool[release], []netip.Addr{edge}) {
 		t.Fatal("bad certificate or shared loopback", pins)
+	}
+	if c.recoverFiles(at.Add(2 * time.Second)) {
+		t.Fatal("hard certificate failure kept the shared outage open")
 	}
 }
 func TestSameFailureDoesNotFloodLog(t *testing.T) {
