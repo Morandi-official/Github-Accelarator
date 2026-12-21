@@ -65,7 +65,7 @@ final class CallMedia {
 
     void arm(WebView owner,boolean mic,boolean camera) {
         long now=SystemClock.uptimeMillis();
-        if((!mic&&!camera)||!activity.visibleApp(owner)||!activity.hasWindowFocus()
+        if((!mic&&!camera)||!activity.visibleApp(owner)||!activity.captureFocus()
                 ||now>=interactedUntil)return;
         interactedUntil=0;
         micUntil=mic?now+ARM_MS:0;
@@ -107,7 +107,7 @@ final class CallMedia {
     }
 
     void resume() {
-        if(activeCode!=0||!activity.hasWindowFocus())return;
+        if(activeCode!=0||!activity.captureFocus())return;
         while(!queue.isEmpty()){
             Grant g=queue.getFirst();
             if(!activity.visibleApp(g.owner))return;

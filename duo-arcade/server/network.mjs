@@ -1,7 +1,7 @@
 import {createServer as http} from 'node:http';
 import {createServer as https} from 'node:https';
 import {WebSocketServer} from 'ws';
-import {Hub,maxMedia} from './hub.mjs';
+import {Hub,maxPayload} from './hub.mjs';
 import {performance} from 'node:perf_hooks';
 export function listen(games,opts={}) {
  const local=!opts.tls;
@@ -18,9 +18,9 @@ export function listen(games,opts={}) {
  const srv=local?http(request):https({minVersion:'TLSv1.2',handshakeTimeout:6500,...opts.tls},request);
  srv.headersTimeout=7500;srv.requestTimeout=9000;srv.keepAliveTimeout=4000;srv.maxConnections=110;
  const rates=new Map();
- // Shared envelope for game frames and consenting call peers. Hub enforces
- // separate limits for ordinary controls, SDP/ICE and media packets.
- const wss=new WebSocketServer({noServer:true,maxPayload:maxMedia,perMessageDeflate:false,clientTracking:false});
+ // Only cinema JPEGs may exceed the older game and call packet size. The
+ // hub enforces separate limits for controls, SDP/ICE and each media type.
+ const wss=new WebSocketServer({noServer:true,maxPayload,perMessageDeflate:false,clientTracking:false});
  const perf={ticks:0,maxTick:0,big:0,late:0,ms:0};
  const deny=(socket,code)=>{socket.end('HTTP/1.1 '+code+' Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')};
  srv.on('upgrade',(req,sock,head)=>{

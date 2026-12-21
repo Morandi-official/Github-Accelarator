@@ -48,12 +48,62 @@ function spotlight(s){
  const pips=matches.map((i,j)=>button('focus/'+i,'<i></i>',slot===j?'lit':'','aria-label="'+games[i].name+'" aria-pressed="'+(slot===j)+'"')).join('');
  return '<section class="spot spot-'+k+'" id="spot">'+button('detail/'+k,art+intro,'spotbtn')+'<div class="pips">'+pips+'</div></section>'
 }
+// A miniature outdoor theatre shared by the hall and room. The left edge of
+// the scene dissolves into the title area as the screen gets narrower.
+const theatre=`<svg class="cinema-scene" aria-hidden="true" viewBox="0 0 260 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <linearGradient id="ce-sky" x2="0" y2="1"><stop stop-color="#5142a6"/><stop offset=".47" stop-color="#bd75c7"/><stop offset=".73" stop-color="#ffab99"/><stop offset="1" stop-color="#663b83"/></linearGradient>
+  <linearGradient id="ce-glow" x2=".35" y2="1"><stop stop-color="#fff8b7"/><stop offset=".52" stop-color="#ffc884"/><stop offset="1" stop-color="#f68992"/></linearGradient>
+  <linearGradient id="ce-fox" x2=".15" y2="1"><stop stop-color="#82fae0"/><stop offset="1" stop-color="#1a888f"/></linearGradient>
+  <linearGradient id="ce-bun" x2=".15" y2="1"><stop stop-color="#fff6d8"/><stop offset="1" stop-color="#ffb256"/></linearGradient>
+  <radialGradient id="ce-light"><stop stop-color="#fffcb9"/><stop offset=".36" stop-color="#ffcb79" stop-opacity=".5"/><stop offset="1" stop-color="#ffa367" stop-opacity="0"/></radialGradient>
+  <path id="ce-pine" d="m0 0 6 13-3-1 7 12-5-1 9 14-7-2 10 12-15-2v7h-4v-7l-15 2 10-12-7 2 9-14-5 1 7-12-3 1Z"/>
+  <g id="ce-lamp"><circle r="10" fill="url(#ce-light)"/><path stroke="#413364" stroke-width="2" d="M0-5v5"/><ellipse rx="2.2" ry="3" fill="#fff7b4"/></g>
+ </defs>
+ <path d="M0 0h260v128H0z" fill="url(#ce-sky)"/>
+ <g fill="#fee6df"><circle cx="34" cy="49" r="1"/><circle cx="54" cy="34" r="1.1"/><circle cx="95" cy="9" r=".8"/><circle cx="73" cy="50" r=".9"/><circle cx="99" cy="45" r="1"/><circle cx="112" cy="25" r="1"/><circle cx="198" cy="9" r="1"/><circle cx="234" cy="32" r="1"/><circle cx="243" cy="27" r="1.3"/><path d="m86 28 1 4 4 1-4 1-1 4-1-4-4-1 4-1ZM218 21l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"/></g>
+ <path d="M42 67q4-5 12-3 7-9 14-2 12-2 13 5zm176-17q5-7 12-4 7-12 15-3 6-2 10 3l5 4Z" fill="#ffcee0" opacity=".48"/>
+ <path d="m0 89 58-15 7 2 29-20 10 5 13-9 61 28 25-26 12 12 7-3 29 17 9-1v49H0" fill="#9e5a9c"/>
+ <path d="m0 76 51 10 24-7 19 6 9-6 44 12 36-14 14 8 38-19 25 8v54H0" fill="#624182"/>
+ <g fill="#483878"><use href="#ce-pine" transform="translate(89 61) scale(.78)"/><use href="#ce-pine" transform="translate(105 67) scale(.62)"/><use href="#ce-pine" transform="translate(228 60) scale(.84)"/></g>
+ <g fill="#302862"><use href="#ce-pine" transform="translate(71 46) scale(1.29)"/><use href="#ce-pine" transform="translate(249 36) scale(1.45)"/><path d="M0 102q20-12 46-6 16-8 30-2 30 12 68 7 52-2 87-10 12-5 29-4v41H0Z"/></g>
+ <g transform="rotate(-3 164 58)">
+  <path d="M119 77v25m92-25v27" stroke="#4a2751" stroke-width="5"/>
+  <rect x="111" y="27" width="108" height="60" rx="3" fill="url(#ce-glow)" stroke="#ffebbf" stroke-width="2"/>
+  <path d="m112 76 20-15 12 10 5-2 22 13 26-24 8 8 13-7v25q0 2-2 2H114q-2 0-2-2" fill="#e67e8f"/>
+  <path d="m112 71 19 7 16 4 16 4h-49q-2 0-2-2m106-15-11 4-9-2-19 15h37q2 0 2-2" fill="#af5c84"/>
+  <path d="M110 27h110M110 87h110" stroke="#523357" stroke-width="4" stroke-linecap="round"/>
+  <path d="M110 25h110" stroke="#ffe1c5" stroke-linecap="round"/>
+  <circle cx="163" cy="48" r="14" fill="#812e5b" fill-opacity=".68"/><path d="M159 41q-1-1-1 1v12q0 2 1 1l11-6q2-1 0-2Z" fill="#fff8dd"/>
+ </g>
+ <path d="M13-6Q166 33 269-6" stroke="#423066" stroke-width="1.5"/>
+ <use href="#ce-lamp" x="57" y="8"/><use href="#ce-lamp" x="91" y="13"/><use href="#ce-lamp" x="127" y="17"/><use href="#ce-lamp" x="160" y="17"/><use href="#ce-lamp" x="193" y="15"/><use href="#ce-lamp" x="225" y="10"/><use href="#ce-lamp" x="251" y="4"/>
+ <path d="m96 112 47-6 59 3 15 19H67Z" fill="#e37084"/><path d="m112 111-15 17m91-18 9 18m-108-10 118-1" stroke="#ffc094" stroke-width="3"/>
+ <ellipse cx="152" cy="120" rx="50" ry="5" fill="#77365e"/>
+ <g stroke="#28325a" stroke-width="1.6" stroke-linejoin="round">
+  <path d="M126 117q-10-12-18-7t-14-1q1 17 29 12Z" fill="url(#ce-fox)"/>
+  <path d="M117 115q0-13 15-15t17 15q1 7-15 7t-17-7" fill="#e36052"/>
+  <path d="M113 89q-4-10-2-14 8 1 15 7 6-1 12 0 7-8 14-9l-2 15q4 7 1 11l2 1q-9 9-23 8-13 0-22-8l3-1q-2-5 2-10Z" fill="url(#ce-fox)"/>
+  <path d="M198 117q0-14-17-17t-19 16q0 6 18 6 17 0 18-5Z" fill="#8567da"/>
+  <path d="M165 84q-13-16-4-19 7-3 13 15l7-1q-1-23 7-22 10 1 2 26 8 4 8 13 0 11-21 11t-21-12q0-7 9-11Z" fill="url(#ce-bun)"/>
+  <circle cx="181" cy="117" r="5" fill="#ffedc8"/>
+ </g>
+ <path d="m118 90-1-8 6 4m21 2 4-10-7 7" fill="#209294"/>
+ <path d="M118 88q12-7 24-3m23 1q12-7 23-1" fill="none" stroke="#fff3bb" stroke-width="2" stroke-linecap="round" opacity=".65"/>
+ <g fill="#191943"><path d="M0 122q21-19 56-9 11-9 20-2 14-6 22 13l28 4H0zm190 6q6-10 21-9 8-15 21-8 12-15 28-12v29Z"/></g>
+ <g fill="#ffdd88"><circle cx="76" cy="99" r="1.6"/><circle cx="91" cy="92" r="1.1"/><circle cx="232" cy="89" r="1.5"/><circle cx="213" cy="106" r="1"/><circle cx="242" cy="101" r="1.3"/></g>
+</svg>`;
+function cinemaEntry(s,location){
+ const r=s.room,room=location==='room';
+ const subtitle=!room?'一起逛 B 站，边看边聊':!r.players.every(p=>p?.online)?'好友加入后就能一起看':r.seat===r.host?'邀请好友同步看视频':'跟着房主一起选片';
+ return button('cinema',theatre+'<span class="cinema-caption"><b><em>BT</em>一起看'+I('right',18)+'</b><small>'+subtitle+'</small></span>','cinema-entry cinema-'+location)
+}
 export function home(s){
  const filtered=filter(s);
  const actions=button(s.room?'friends':'join',I(s.room?'people':'join',18)+(s.room?'回到房间':'加入房间'),'button mini')+button('me',portrait(s.self.avatar,37),'avbtn','aria-label="我的资料"');
- const title=top(s,'智齿组合',null,actions);
+ const title=top(s,'智齿组合<small>双人互娱</small>',null,actions);
  const tabs='<div class="tabs">'+categories.map(([a,b])=>button('cat/'+a,b,s.cat===a?'on':'','aria-pressed="'+(s.cat===a)+'"')).join('')+'</div>';
- return '<main class="scroll library">'+title+spotlight(s)+'<div class="collection"><h2>游戏库 <small>'+filtered.length+'</small></h2><div class="signal" data-net>'+linkText(s)+'</div></div>'+tabs+
+ return '<main class="scroll library">'+title+cinemaEntry(s,'home')+'<div class="collection"><h2>双人游戏 <small>'+filtered.length+'</small></h2><div class="signal" data-net>'+linkText(s)+'</div></div>'+spotlight(s)+tabs+
  (filtered.length?'<div class="grid">'+filtered.map(k=>{
    const g=games[k],summary=k==='conquest'?'24 关':g.duration.replace(/^原版 · |^约 /,'');
    return '<article>'+button('detail/'+k,img(k)+'<span class="cardmode '+(g.coop?'co':'vs')+'">'+kind(g)+'</span><div class="meta"><h3>'+g.name+'</h3><small>'+g.genre+'<em></em>'+summary+'</small></div>','tile')+fav(s,k)+'</article>'
@@ -90,9 +140,9 @@ export function detail(s){
 export const tabsHtml=(s)=>nav(s);
 export function friends(s){
  const first=games[s.focus]||games[filter({...s,cat:'all'})[0]];
- return '<main class="scroll">'+top(s,'好友房间',null,'<span class="signal" data-net>'+linkText(s)+'</span>')+
- '<div class="illustrated"><span class="doodles">'+I('star',25,true)+I('plus',19)+I('star',16,true)+'</span>'+portrait(0,82)+portrait(1,82)+'</div><h2 class="center">和朋友一起玩</h2><p class="muted center">用 6 位房间码相遇，玩完还能留在房里换游戏</p><div class="panel"><h3>我有房间码</h3>'+joinField()+'</div>'+
- '<div class="panel"><h3>邀请朋友</h3><p class="muted">先建房聊天，和朋友一起选游戏。</p>'+button('create/'+first.id,sign('video')+' 创建双人房','button full primary')+button('chooseNew','先选游戏'+I('arrow',19),'button full')+'</div></main>'+nav(s)
+ return '<main class="scroll friend-page">'+top(s,'好友房间',null,'<span class="signal" data-net>'+linkText(s)+'</span>')+
+ '<div class="illustrated"><span class="doodles">'+I('star',25,true)+I('plus',19)+I('star',16,true)+'</span>'+portrait(0,82)+portrait(1,82)+'</div><h2 class="center">约好友来坐坐</h2><p class="muted center">一起看视频、玩游戏、聊聊天</p><div class="panel"><h3>我有房间码</h3>'+joinField()+'</div>'+
+ '<div class="panel"><h3>邀请朋友</h3><p class="muted">建好房间后，把 6 位房间码发给好友。</p>'+button('create/'+first.id,sign('video')+' 创建双人房','button full primary')+'<div class="friend-picks">'+button('chooseNew',I('game',20)+'选游戏','button')+button('cinema',I('play',18,true)+'BT 一起看','button cinema-entry')+'</div></div></main>'+nav(s)
 }
 export function joinField(){
  return '<form id="enter"><label for="code" class="hidden">房间码</label><input class="field code" maxlength="56" type="text" id="code" placeholder="输入 6 位房间码" inputmode="numeric" autocomplete="off"><button type="submit" class="button primary full">加入房间 '+I('arrow',18)+'</button></form>'
@@ -103,14 +153,14 @@ export function lobby(s){
  const cards=r.players.map((p,i)=>'<div class="player '+(p?'':'absent')+'">'+
  (p?portrait(p.avatar,75):'<div class="circle">'+I('plus',32)+'</div>')+'<b>'+(p?E(p.name)+(i===r.seat?' · 我':''):'等待好友')+'</b><small class="'+(p?.ready?'ready':'')+'">'+
  (p?(!p.online?'重连中':p.ready?'已准备':i===r.host?'房主':'已加入'):'分享房间码邀请')+'</small></div>').join('');
- return '<main class="scroll">'+top(s,'双人房','home','<span class="signal" data-net>'+linkText(s)+'</span>')+
+ return '<main class="scroll duo-room">'+top(s,'双人房','home','<span class="signal" data-net>'+linkText(s)+'</span>')+
  '<div class="room-code">'+button('copy','<span>房间码</span><strong>'+r.code+'</strong>'+I('copy',20),'copycode')+'<small>点按复制，私发给好友</small></div>'+
  '<div class="lineup">'+cards+'<span class="pair">'+I(g.coop?'heart':'swords',22,true)+'</span></div>'+
- phoneKey(together?'边聊边选游戏':'等好友加入后通话')+
+ phoneKey(together?'游戏和观影时也能聊':'等好友加入后通话')+cinemaEntry(s,'room')+
  '<div class="panel roomcard">'+button('chooseNew',img(g.id,'thumb')+'<div><b>'+g.name+'</b><small>'+g.genre+' · '+g.duration+'</small></div><span>换游戏 '+I('right',16)+'</span>','change')+
  (g.save&&r.save?'<div class="checkpoint">'+I('save',18)+'<div><b>'+E(r.save)+'</b><small>'+(r.restore?'继续房主进度':'新开一局会替换此进度')+'</small></div>'+(r.seat===r.host?button('saveMode',r.restore?'新开':'继续','link'):'')+'</div>':'')+
  '<div class="glance">'+E(g.hint)+button('how','玩法','link')+'</div></div>'+
- '<div class="muted center statusline">'+(!together?'好友加入后，双方准备即可开始':me?.ready?'已准备，等待好友':'双方准备后自动开始')+'</div><div class="rowacts">'+button('quit','退出房间','button')+
+ '<div class="muted center statusline">'+(!together?'好友加入后，双方准备即可进入游戏':me?.ready?'已准备，等待好友':'双方准备后自动开始游戏')+'</div><div class="rowacts">'+button('quit','退出房间','button')+
  button('ready',I('check',20)+(me?.ready?'取消准备':'准备好了'),'button primary')+'</div></main>'+nav(s);
 }
 export function my(s){
