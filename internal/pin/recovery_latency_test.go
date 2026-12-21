@@ -191,13 +191,12 @@ func TestRescuePrefersRecentBodyCandidate(t *testing.T) {
 	c.cfg.beat = func(context.Context, string, netip.Addr) pinprobe.Sample {
 		return pinprobe.Sample{Status: "连接超时", TCP: 1500 * time.Millisecond, Elapsed: 1500 * time.Millisecond}
 	}
-	blocked := now.Add(30 * time.Second)
 	g.peers[ipStale] = &peer{ip: ipStale, source: "test", mainSite: true, transient: true,
-		blocked: blocked, blockedAt: now.Add(-10 * time.Second), lastTLS: now.Add(-10 * time.Minute)}
+		blocked: now.Add(20 * time.Second), blockedAt: now.Add(-10 * time.Second), lastTLS: now.Add(-10 * time.Minute)}
 	g.peers[ipTLS] = &peer{ip: ipTLS, source: "test", mainSite: true, transient: true,
-		blocked: blocked, blockedAt: now.Add(-5 * time.Second), lastTLS: now.Add(-5 * time.Minute)}
+		blocked: now.Add(25 * time.Second), blockedAt: now.Add(-5 * time.Second), lastTLS: now.Add(-5 * time.Minute)}
 	g.peers[ipBody] = &peer{ip: ipBody, source: "test", mainSite: true, transient: true,
-		blocked: blocked, blockedAt: now.Add(-2 * time.Second), lastTLS: now.Add(-2 * time.Minute),
+		blocked: now.Add(28 * time.Second), blockedAt: now.Add(-2 * time.Second), lastTLS: now.Add(-2 * time.Minute),
 		lastGoodBody: now.Add(-30 * time.Second)}
 	step := func(at time.Time, want netip.Addr) {
 		t.Helper()
