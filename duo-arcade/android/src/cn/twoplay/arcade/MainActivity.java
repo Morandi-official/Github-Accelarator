@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private WebView game;
     private boolean foreground, paused, edgeToEdge;
     private String lastInsets;
+    private final BtSession cinema = new BtSession(this);
     private final CallMedia calls = new CallMedia(this);
     private Runnable removeBackHandler;
     private long lastBuzz, lastCopy;
@@ -152,7 +153,7 @@ public final class MainActivity extends Activity {
         String values=l+","+t+","+r+","+b;
         if (values.equals(lastInsets))return;
         lastInsets=values;
-        game.evaluateJavascript("(function(){var a=["+values+"],p={},s=document.documentElement.style;"
+        game.evaluateJavascript("(function(){if(!document.documentElement)return;var a=["+values+"],p={},s=document.documentElement.style;"
                 +"['left','top','right','bottom'].forEach(function(k,i){"
                 +"p[k]=Math.ceil(a[i]/(window.devicePixelRatio||1));"
                 +"s.setProperty('--duo-safe-'+k,p[k]+'px')});"
@@ -266,6 +267,7 @@ public final class MainActivity extends Activity {
     }
 
     private void failed(final WebView broken) {
+        if (game==broken)cinema.close();
         if (game!=broken)return;
         calls.end();
         game=null;
@@ -289,7 +291,24 @@ public final class MainActivity extends Activity {
         return owner!=null&&game==owner&&!isFinishing()&&!isDestroyed()&&LocalSite.isStart(owner.getUrl());
     }
     boolean visibleApp(WebView owner) {
-        return foreground && trusted(owner);
+        return (foreground || cinema.visible()) && trusted(owner);
+    }
+    boolean atHome() {return foreground;}
+    boolean captureFocus(){return hasWindowFocus()||cinema.visible();}
+    void cinemaInteraction(){calls.interaction();}
+    void cinemaBackground(){pauseGame();}
+    void restoreWeb(WebView owner){
+        if(game!=owner || isDestroyed())return;
+        owner.setBackgroundColor(NIGHT);
+        if(owner.getParent()==null)stage.addView(owner,new FrameLayout.LayoutParams(MATCH,MATCH));
+        lastInsets=null;stage.requestApplyInsets();
+    }
+    private void cinemaCommand(WebView owner,String sid,String action,String arg){
+        if(!trusted(owner))return;
+        if("begin".equals(action)){
+            if(foreground && hasWindowFocus())cinema.begin(owner,sid,arg);
+            else owner.evaluateJavascript("window.duoBT&&window.duoBT("+org.json.JSONObject.quote(sid)+",'fail',null)",null);
+        }else cinema.command(sid,action,arg);
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action=event.getActionMasked();
@@ -329,14 +348,16 @@ public final class MainActivity extends Activity {
         foreground=false;
         // A runtime permission sheet can pause the host activity. Keep the
         // existing room and tracks until the user responds or truly leaves.
-        if(!calls.prompting())pauseGame();
+        if(cinema.active())cinema.leaving();
+        else if(!calls.prompting())pauseGame();
         super.onPause();
     }
     @Override protected void onStop() {
-        pauseGame();
+        if(!cinema.active())pauseGame();
         super.onStop();
     }
     @Override protected void onDestroy() {
+        cinema.dispose();
         calls.end();
         if(removeBackHandler!=null){removeBackHandler.run();removeBackHandler=null;}
         if(game!=null){
@@ -377,6 +398,11 @@ public final class MainActivity extends Activity {
         private final WebView owner;
         NativeActions(WebView view){owner=view;}
         private boolean enabled(){return foreground&&trusted(owner);}
+        @JavascriptInterface public boolean cinemaReady(){return cinema.setupDone();}
+        @JavascriptInterface public void cinema(final String sid, final String action, final String arg) {
+            if (sid==null||!sid.matches("[a-f0-9]{32}")||action==null||action.length()>12||arg==null||arg.length()>3072)return;
+            runOnUiThread(()->cinemaCommand(owner,sid,action,arg));
+        }
         @JavascriptInterface public void edgeToEdge(final boolean on){
             runOnUiThread(new Runnable(){
                 @Override public void run(){
@@ -397,7 +423,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(new Runnable(){
                 @Override public void run(){
                     if(!trusted(owner))return;
-                    if(on){if(foreground)calls.startAudio();}
+                    if(on){if(visibleApp(owner))calls.startAudio();}
                     else calls.end();
                 }
             });
@@ -405,7 +431,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void landscape(final boolean on){
             runOnUiThread(new Runnable(){
                 @Override public void run(){
-                    if(!enabled())return;
+                    if(!trusted(owner))return;
                     int target=on?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                                  :ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
                     if(getRequestedOrientation()!=target)setRequestedOrientation(target);

@@ -1,9 +1,10 @@
 import {SnapWriter,standardFrame} from '../web/wire.js';
-import {randomInt} from 'node:crypto';
+import {randomBytes,randomInt} from 'node:crypto';
 import {Vault} from './vault.mjs';
 const fast=new Set(['drift','sky','conquest']);
 const flash=new Set(['blade','ice']);
 export const maxMedia=98304;
+export const maxPayload=17+116*1024;
 const stories=new Set(['bastion','sky','conquest']);
 const validName=s=>typeof s==='string'?Array.from(s.normalize('NFC').replace(/[^\p{L}\p{N}_. -]/gu,'').trim()).slice(0,10).join(''):'';
 const num=(x,hi)=>Number.isSafeInteger(x)&&x>=0&&x<=hi;
@@ -13,6 +14,86 @@ function error(p,code,text){emit(p,{t:'err',code,text})}
 function newPeer(ws){return {ws,ready:false,key:null,room:null,last:Date.now(),hello:false,budget:80,menu:16,sent:0,ack:0}}
 const markOnline=p=>!!(p&&p.ws?.readyState===1&&!p.hidden);
 const maxSDP=48*1024;
+const maxCinema=12*1024;
+const guestKinds=new Set(['status','sync','ready','report']);
+// The room holds consent and rate limits only. Browsed links, previews,
+// positions and session ids never enter the save vault or room snapshots.
+function closeCinema(r){
+ if(!r.cinema)return;
+ const {sid}=r.cinema;
+ r.cinema=null;r.created=Date.now();
+ each(r.p,p=>emit(p,{t:'cinema',op:'end',sid}));
+}
+function validEvent(value,depth=0){
+ if(!value||typeof value!=='object')return typeof value!=='number'||Number.isFinite(value);
+ // Limit recursion before serializing data from a peer. Search results and
+ // queues can contain nested objects and arrays, but never prototype keys.
+ return depth<10&&Object.keys(value).every(k=>k!=='__proto__'&&k!=='constructor'&&
+   k!=='prototype'&&validEvent(value[k],depth+1))
+}
+function cinema(hub,p,{op,sid,d},now){
+ if(!p.hello)return;
+ const r=p.room;
+ if(r?.cinema&&!r.cinema.active&&now>=r.cinema.expires)closeCinema(r);
+ const current=r?.cinema;
+ // Leaving must work even if the last drag exhausted our event budget.
+ if(op==='end'){
+   if(current&&current.sid===sid)closeCinema(r);
+   return
+ }
+ p.filmTokens=Math.min(30,(p.filmTokens??30)+Math.max(0,now-(p.filmAt??now))*.020);
+ p.filmAt=now;
+ if(p.filmTokens<1)return;
+ p.filmTokens--;
+ if(op==='invite'){
+   const reject=text=>emit(p,{t:'cinema',op:'error',text});
+   if(!r||r.phase!=='lobby'||p.seat!==r.host)return reject('请由房主在大厅发起观影');
+   if(!r.p.every(markOnline))return reject('等伙伴上线后再邀请');
+   if(!r.p.every(x=>x.cinema))return reject('双方需更新智齿组合到 1.5.0 或以上版本');
+   if(current)return reject('已有观影邀请或正在一起看');
+   p.filmInvites=Math.min(4,(p.filmInvites??4)+Math.max(0,now-(p.filmInviteAt??now))/5000);
+   p.filmInviteAt=now;
+   if(p.filmInvites<1)return reject('邀请太频繁，请稍后重试');
+   p.filmInvites--;
+   r.cinema={sid:randomBytes(16).toString('hex'),active:false,expires:now+45000};
+   hub.tell(r,{t:'cinema',op,sid:r.cinema.sid});return
+ }
+ if(!current||current.sid!==sid||r.phase!=='lobby')return;
+ if(!current.active){
+   if(op!=='accept'||p.seat===r.host)return;
+   if(!r.p.every(markOnline)){closeCinema(r);return}
+   current.active=true;
+   each(r.p,x=>{x.ready=false});
+   hub.info(r,now);
+   hub.tell(r,{t:'cinema',op:'start',sid});return
+ }
+ if(op!=='data'||!r.p.every(markOnline)||!d||typeof d!=='object'||Array.isArray(d)||
+    typeof d.kind!=='string'||!d.kind.length||d.kind.length>64||
+    (p.seat!==r.host&&!guestKinds.has(d.kind))||!validEvent(d))return;
+ const dst=r.p[1-p.seat];
+ if(dst.ws.bufferedAmount>=maxPayload+8192)return;
+ const packet=JSON.stringify({t:'cinema',op,sid,d});
+ if(Buffer.byteLength(packet)<=maxCinema)dst.ws.send(packet)
+}
+// Only a host may mirror its embedded browsing area. W + 16 raw session
+// bytes + one independently decodable JPEG. Never queue a stale preview.
+function cinemaFrame(p,b){
+ const r=p.room,c=r?.cinema;
+ if(!p.cinema||!c?.active||r.phase!=='lobby'||r.p[r.host]!==p||!r.p.every(markOnline))return;
+ if(b.length<22||b.length>maxPayload||b.toString('hex',1,17)!==c.sid||
+    b[17]!==255||b[18]!==216||b[19]!==255||b.readUInt16BE(b.length-2)!==0xffd9)return;
+ const dst=r.p[1-r.host].ws;
+ if(dst.bufferedAmount>4096)return;
+ // Independent buckets for 10 pictures/s and 500,000 bytes/s. A burst
+ // can carry two small screens, but never two maximum-sized pictures.
+ const now=Date.now(),dt=Math.max(0,now-(c.frameAt??now)),cap=160*1024;
+ c.frameAt=now;
+ c.frames=Math.min(2,(c.frames??2)+dt*.010);
+ c.bytes=Math.min(cap,(c.bytes??cap)+dt*500);
+ if(c.frames<1||c.bytes<b.length)return;
+ c.frames--;c.bytes-=b.length;
+ dst.send(b,{binary:true,compress:false})
+}
 const signalLimit=op=>op==='offer'||op==='answer'?maxSDP:op==='ice'?4096:1250;
 const callOps=new Set(['invite','accept','decline','end','offer','answer','ice','fallback','mode']);
 // No signalling payloads, media or identifiers enter room snapshots or saves.
@@ -89,7 +170,8 @@ function callMedia(p,b){
  p.videoBytes=Math.min(maxMedia*2,(p.videoBytes??maxMedia*2)+dt*288);
  p.audioBytes=Math.min(maxMedia,(p.audioBytes??maxMedia)+dt*100);
  const bucket=audio?'audioBytes':'videoBytes';
- if(p[bucket]<b.length||dst.bufferedAmount>(audio?32768:8192))return;
+ const audioLimit=r.cinema?.active?maxPayload+8192:32768;
+ if(p[bucket]<b.length||dst.bufferedAmount>(audio?audioLimit:8192))return;
  p[bucket]-=b.length;
  dst.send(b,{binary:true,compress:false})
 }
@@ -135,15 +217,25 @@ export class Hub {
    this.clients.add(peer);
    ws.on('message',(b,isBinary)=>{
      if(ws!==peer.ws)return;
-     if(isBinary){if(b[0]===0x43)callMedia(peer,b);else media(peer,b);return}
+     if(isBinary){
+       if(b[0]===0x57&&peer.cinema)cinemaFrame(peer,b);
+       else if(b.length>maxMedia)ws.close(1009);
+       else if(b[0]===0x43)callMedia(peer,b);
+       else media(peer,b);
+       return
+     }
      const large=b.length>1250;
-     if(large&&(!peer.call||!peer.room||b.length>maxSDP)){ws.close(b.length>1400?1009:1008);return}
+     if(large&&(!peer.room||(!peer.call&&!peer.cinema)||b.length>maxSDP)){ws.close(b.length>1400?1009:1008);return}
      let m;
      try {m=JSON.parse(b.toString())} catch {ws.close(1008);return}
-     if(large&&(m?.t!=='call'||b.length>signalLimit(m.op))){ws.close(b.length>1400?1009:1008);return}
+     if(large&&!(peer.call&&m?.t==='call'&&b.length<=signalLimit(m.op))&&
+        !(peer.cinema&&m?.t==='cinema'&&m.op==='data'&&b.length<=maxCinema)){
+       ws.close(b.length>1400?1009:1008);return
+     }
      if(!m||typeof m.t!=='string'||m.t.length>12)return;
      if(m.t==='call'){signal(peer,m,Date.now(),b.length);return}
      const now=Date.now(),dt=Math.max(0,now-peer.last);peer.last=now;
+     if(m.t==='cinema'){cinema(this,peer,m,now);return}
      // A pair of thumbs may each send 40 motion updates per second.
      // Discrete actions and releases need headroom over the combined stream.
      const rate=peer.room?.phase==='play'&&!peer.hidden ? .110 : .060;
@@ -161,7 +253,7 @@ export class Hub {
      this.clients.delete(peer);
      if(ws!==peer.ws)return;
      peer.ws=null;peer.goneAt=Date.now();
-     if(peer.room){this.connection(peer.room);this.save(peer.room)}
+     if(peer.room){closeCinema(peer.room);this.connection(peer.room);this.save(peer.room)}
    });
    return peer;
  }
@@ -172,7 +264,7 @@ export class Hub {
  }
  tell(r,m){each(r.p,x=>emit(x,m))}
  info(r,now=Date.now()) {
-   const players=r.p.map(x=>x?{name:x.name,avatar:x.avatar,ready:x.ready,online:markOnline(x),call:x.call?1:0}:null);
+   const players=r.p.map(x=>x?{name:x.name,avatar:x.avatar,ready:x.ready,online:markOnline(x),call:x.call?1:0,cinema:x.cinema?1:0}:null);
    each(r.p,(x,i)=>emit(x,{t:'room',code:r.code,seat:i,host:r.host,game:r.game,players,phase:r.phase,round:r.round,
      paused:r.paused,tally:r.tally,wait:r.phase==='count'?Math.max(0,Math.ceil(r.begin-now)):0,
      save:r.saveLabel||null,restore:r.restore}));
@@ -212,6 +304,7 @@ export class Hub {
    const r=peer.room;
    if(!r){if(explicit)emit(peer,{t:'left'});return}
    this.save(r);
+   closeCinema(r);
    closeCall(r,'left');
    clearKeys(r);
    r.p[peer.seat]=null;peer.room=null;peer.ready=false;peer.hidden=false;peer.goneAt=0;
@@ -282,14 +375,17 @@ export class Hub {
      if(m.v!==1){error(p,'version','需要安装新版应用');return}
      if(typeof m.key!=='string'||!(/^[0-9a-f]{32}$/).test(m.key)){p.ws.close(1008);return}
      p.key=m.key;p.name=validName(m.name)||'旅行者';p.avatar=num(m.avatar,19)?m.avatar:0;
-     p.watch=m.watch===1;p.conquest=m.conquest===3;p.flash=m.flash===1;p.call=m.call===1;
+     p.watch=m.watch===1;p.conquest=m.conquest===3;p.flash=m.flash===1;p.call=m.call===1;p.cinema=m.cinema===1;
      p.stream=m.delta===1?new SnapWriter():null;
      p.hello=true;emit(p,{t:'hello',v:1,delta:p.stream?1:0});return;
    }
    if(!p.hello)return;
-   if(m.t==='ping'){if(Number.isFinite(m.time))emit(p,{t:'pong',time:m.time});return}
+   if(m.t==='ping'){if(Number.isFinite(m.time))emit(p,{t:'pong',time:m.time,server:Date.now()});return}
    if(m.t==='leave'){this.leave(p);return}
    const r=p.room;
+   if(r?.cinema&&['choose','mode','ready','again'].includes(m.t)){
+     error(p,'cinema','请先结束观影再切换游戏或准备');return
+   }
    if(m.t==='create'||m.t==='choose'){
      // Older v1 clients still list retired games. Reject before resetting any
      // readiness, scores, campaign, or call belonging to the current room.
@@ -317,6 +413,7 @@ export class Hub {
        if(room.game==='conquest'&&!p.conquest){error(p,'game','请更新智齿组合至 1.2.1 再加入城邦争霸');return}
        const slot=room.p.findIndex(x=>x?.key===p.key);
        if(slot>=0){
+         closeCinema(room);
          closeCall(room,'replaced');
          clearKeys(room);
          const old=room.p[slot];old.room=null;
@@ -398,9 +495,10 @@ export class Hub {
  reap(now=Date.now()){
    for(const r of this.rooms.values()){
      if(r.call&&!r.call.active&&now>=r.call.expires)closeCall(r,'timeout');
+     if(r.cinema&&!r.cinema.active&&now>=r.cinema.expires)closeCinema(r);
      each(r.p,p=>{
        if(p.goneAt&&now-p.goneAt>this.grace)this.leave(p,!!p.ws);
-       else if(!r.call&&(r.phase==='lobby'||r.phase==='end')&&now-r.created>45*60*1000){error(p,'expired','房间已超时，请重新创建');this.leave(p)}
+       else if(!r.call&&!r.cinema&&(r.phase==='lobby'||r.phase==='end')&&now-r.created>45*60*1000){error(p,'expired','房间已超时，请重新创建');this.leave(p)}
      });
    }
    for(const p of this.clients){
@@ -408,5 +506,5 @@ export class Hub {
       if(now-p.last>(watching?6900:p.hello?36000:8000))p.ws?.terminate();
    }
  }
- shutdown(){for(const r of this.rooms.values()){closeCall(r,'shutdown');this.save(r)}for(const p of this.clients)p.ws?.close(1012)}
+ shutdown(){for(const r of this.rooms.values()){closeCinema(r);closeCall(r,'shutdown');this.save(r)}for(const p of this.clients)p.ws?.close(1012)}
 }
