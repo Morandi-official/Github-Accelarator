@@ -11,6 +11,11 @@ import (
 
 var fileHosts = [...]string{raw, release, avatarHost}
 
+const (
+	fileRecoveryInterval = time.Second
+	fileRecoveryParallel = 2
+)
+
 type cdnRecovery struct {
 	next   time.Time
 	turn   int
@@ -46,8 +51,11 @@ func (c *cycle) filesTimedOut(now time.Time) bool {
 	return true
 }
 
-// During a complete outage use a single, rotating HTTPS check instead of
+// During a complete outage use short rotating HTTPS checks instead of
 // letting three hosts repeatedly connect to the same four addresses.
+// Every round probes the three names for one shared edge address so a
+// restored route is noticed within a few seconds, while each name still
+// authenticates its own SNI. At most two probes per name stay in flight.
 func (c *cycle) recoverFiles(now time.Time) bool {
 	r := &c.cdn
 	if !c.filesTimedOut(now) {
@@ -56,42 +64,85 @@ func (c *cycle) recoverFiles(now time.Time) bool {
 	}
 	if !r.outage {
 		r.outage = true
-		r.next = now.Add(6 * time.Second)
+		r.next = now.Add(fileRecoveryInterval)
+		r.turn = 0
 		c.log.log(now, "Raw、Release 和头像的文件服务器均暂时不可用，合并复测")
 	}
 	all, _, _ := c.limits(now)
 	if now.Before(r.next) || c.tlsJobs >= all {
 		return true
 	}
+	var ips []netip.Addr
+	seen := map[netip.Addr]bool{}
 	for _, h := range fileHosts {
-		for _, p := range c.groups[h].peers {
-			if p.tlsBusy {
-				return true
+		for ip := range c.groups[h].peers {
+			if fileEdge(ip) && !seen[ip] {
+				seen[ip] = true
+				ips = append(ips, ip)
 			}
 		}
 	}
-	g := c.groups[fileHosts[r.turn%len(fileHosts)]]
-	var best *peer
-	for _, p := range g.peers {
-		if best == nil || p.lastAttempt.Before(best.lastAttempt) ||
-			p.lastAttempt == best.lastAttempt && p.ip.Compare(best.ip) < 0 {
-			best = p
-		}
-	}
-	if best == nil {
+	if len(ips) == 0 {
 		return true
 	}
-	r.turn++
-	r.next = now.Add(8 * time.Second)
-	if c.cfg.fast {
-		r.next = now.Add(5 * time.Second)
+	slices.SortFunc(ips, func(a, b netip.Addr) int { return a.Compare(b) })
+	ip := ips[r.turn%len(ips)]
+	started := 0
+	for _, h := range fileHosts {
+		g := c.groups[h]
+		p := g.peers[ip]
+		if p == nil || p.tlsBusy || p.bodyBusy {
+			continue
+		}
+		busy := 0
+		for _, q := range g.peers {
+			if q.tlsBusy {
+				busy++
+			}
+		}
+		if busy >= fileRecoveryParallel || c.tlsJobs >= all {
+			continue
+		}
+		if p.blocked.After(now) {
+			p.blocked = now
+		}
+		p.nextBody = now
+		c.startRecovery(g, p, now)
+		started++
 	}
-	if best.blocked.After(now) {
-		best.blocked = now
+	if started > 0 {
+		r.turn++
+		r.next = now.Add(fileRecoveryInterval)
+	} else {
+		r.next = now.Add(500 * time.Millisecond)
 	}
-	best.nextBody = now
-	c.startTLS(g, best, now)
 	return true
+}
+
+// A successful handshake proves the route to that exact address works.
+// Wake other managed names sharing the address only when their own last
+// certificate probe failed transiently; each still verifies its own SNI.
+func (c *cycle) wakeShared(host string, ip netip.Addr, now time.Time) {
+	for _, h := range c.names {
+		if h == host || slices.Contains(c.skipped, h) {
+			continue
+		}
+		g := c.groups[h]
+		if g == nil {
+			continue
+		}
+		p := g.peers[ip]
+		if p == nil || p.tlsBusy || p.bodyBusy || p.healthy(now) || !pinprobe.Transient(p.pulse.Status) {
+			continue
+		}
+		if p.blocked.After(now) {
+			if !p.transient {
+				continue
+			}
+			p.blocked = now
+		}
+		p.nextTLS, p.nextBody = now, now
+	}
 }
 
 // Connectivity to a shared address is a signal to wake the other names.

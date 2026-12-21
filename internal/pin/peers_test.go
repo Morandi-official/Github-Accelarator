@@ -83,11 +83,11 @@ func TestNoReadyPeerTriggersBoundedRescue(t *testing.T) {
 				kind = "接力"
 			}
 			p.sample(now, kind, pinprobe.Sample{Status: status})
-			c.heartbeats(g, nil, now.Add(7*time.Second))
+			c.heartbeats(g, nil, now.Add(500*time.Millisecond))
 			if c.tlsJobs != 0 {
 				t.Fatal("immediate retry loop")
 			}
-			c.heartbeats(g, nil, now.Add(9*time.Second))
+			c.heartbeats(g, nil, now.Add(1500*time.Millisecond))
 			if status != "接力失败" {
 				if c.tlsJobs != 0 {
 					t.Fatal("retried known bad response early")

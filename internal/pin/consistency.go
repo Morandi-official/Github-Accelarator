@@ -101,7 +101,7 @@ func (c *cycle) nextCheck(h string, now time.Time) string {
 			t = p.blocked
 		}
 		if p.transient && p.blocked.After(now) && g.main && len(g.ranked(now)) == 0 {
-			rescue := p.blockedAt.Add(8 * time.Second)
+			rescue := p.blockedAt.Add(rescueGrace)
 			if g.nextRescue.After(rescue) {
 				rescue = g.nextRescue
 			}

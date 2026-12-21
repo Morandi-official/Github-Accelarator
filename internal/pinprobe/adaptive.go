@@ -30,6 +30,13 @@ const (
 	webTLSWait  = 4 * time.Second
 	bodyIdle    = 8 * time.Second
 	sampleLimit = 512 << 10
+	// A known-failing route is rechecked with shorter deadlines so an
+	// outage detector can try another address promptly. The certificate
+	// and SNI checks remain identical to the normal heartbeat.
+	recoveryTCPWait     = 1500 * time.Millisecond
+	recoveryTLSWait     = 2 * time.Second
+	edgeRecoveryTCPWait = 1 * time.Second
+	edgeRecoveryTLSWait = 1500 * time.Millisecond
 	// SHA-256 of bytes [0, 524288) of the same immutable v0.3.1 Windows ZIP
 	// used by the single-address selector. This covers the entire transfer.
 	sampleDigest = "8b5ab5802b0c96f20148616e6e65c9f66396f74a1fb69f075c5d67f23fb67828"
@@ -68,6 +75,18 @@ type Sample struct {
 // suppress server authentication, even for domains without a body fixture.
 func Heartbeat(ctx context.Context, host string, ip netip.Addr) Sample {
 	return heartbeat(ctx, host, ip, tcpWait, tlsWait, (&net.Dialer{}).DialContext)
+}
+
+// Recovery reopens one candidate while its route is already known to be
+// failing. Shorter deadlines keep stale probes from occupying all worker
+// slots, so a restored campus route is noticed within a few seconds. The
+// exact host certificate and SNI are still verified normally.
+func Recovery(ctx context.Context, host string, ip netip.Addr) Sample {
+	tcpLimit, tlsLimit := edgeRecoveryTCPWait, edgeRecoveryTLSWait
+	if host == web {
+		tcpLimit, tlsLimit = recoveryTCPWait, recoveryTLSWait
+	}
+	return heartbeat(ctx, host, ip, tcpLimit, tlsLimit, (&net.Dialer{}).DialContext)
 }
 
 // RecheckWeb opens a fresh github.com connection with time for TCP
