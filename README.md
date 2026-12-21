@@ -2,7 +2,7 @@
 
 **Windows 10 / 11 x64 的 GitHub 连接优选工具。** 登录校园网后双击 `ga.exe`，继续使用平时的浏览器、IDE 和 HTTPS Git。程序在本机为每个新连接从多个可用的 GitHub 地址中选路。遇到某个 IP 刚才能用、现在超时的情况，下一条连接有机会换到别的 IP。
 
-[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.15/Github-Accelarator-v0.6.15-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.15/Github-Accelarator-v0.6.15-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.15) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
+[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.16/Github-Accelarator-v0.6.16-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.16/Github-Accelarator-v0.6.16-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.16) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
 
 ## 启动和恢复
 
@@ -33,8 +33,8 @@
 只要 GitHub API 仍然可用，就可以在 PowerShell 从官方仓库的备用分支下载同一份 ZIP。下载完核对哈希再解压。
 
 ```powershell
-curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.15-windows-amd64.zip?ref=packages%2Fv0.6.15" -o GA-0.6.15.zip
-Get-FileHash .\GA-0.6.15.zip -Algorithm SHA256
+curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.16-windows-amd64.zip?ref=packages%2Fv0.6.16" -o GA-0.6.16.zip
+Get-FileHash .\GA-0.6.16.zip -Algorithm SHA256
 ```
 
 ## 怎样判断能否使用
@@ -86,7 +86,7 @@ curl.exe -sS --noproxy "*" --max-time 30 -o NUL -w "ip=%{remote_ip} http=%{http_
 - 当 Raw、Release 附件和头像的候选都落在已知的四个共用文件 IP 上且全部出现建连、握手或传输阶段的暂时性失败，程序每秒轮换一个共用地址，同时对三个文件域名并行发起短超时（TCP 1 秒、TLS 1.5 秒）恢复探测，每个域名最多两个并发。某个地址在任一域名上通过 TLS 后，立即唤醒所有域名中同一地址的暂时性失败候选重新验证，其他域名仍各自独立通过证书验证。相同地址在一分钟内重复出现的同类失败会合并日志，计数照常更新。
 - 主站快测先给 TCP 2 秒、TLS 3 秒。建连或握手出现暂时性故障时可独立复测，TCP、TLS 各给 4 秒。正文检查的响应头最多等待 5 秒。实际转发与测速分开，主站接力为 TCP 和首个 TLS 响应预留 8 秒和 5 秒。
 - 主站没有上游时约每 12 秒刷新 DNS。桌面温和模式最多同时测 4 个主站握手，按需提速时最多 6 个，快速模式最多 8 个。按需提速持续 10 秒，至少相隔 15 秒。触发条件为本机接力收到无路由的主站请求，或每秒一次的 Windows TCP 表检查发现 Edge、Chrome、Firefox 或 Git 正在对已知主站 IP 的 443 端口发起连接。只在主站没有映射和可用线路时检查 TCP 表，不保存进程或连接信息。遇到独立 DNS、代理、未知地址或短连接时可能检测不到。
-- 主站首选在最近一分钟正文良好或仍有活跃下行、且成功率达标时，单次心跳超时不会撤销该首选。单次暂时性失败约 2 秒后复测，正文失败约 1 秒后重新检查；连续两次网络失败或接力失败时，地址通常暂停 30 秒，快速模式暂停 15 秒。按需复测可将网络故障的等待期缩短到 10 秒。所有候选都失效时约每秒单独复核一个地址（主站短超时 TCP 1.5 秒、TLS 2 秒），可并行复核多个地址；候选较多时优先复核最近 5 分钟内完成过正文的地址，其次是曾通过证书的地址，同一地址在 4 秒内不会重复占用复核槽位。证书错误、内容不符、主站握手后无响应头或正文停滞会暂停 60 秒。响应头已确认身份但正文短于声明长度时按传输中断处理，不视为内容不符。暂停期满后仍需重新验证。主站的验证有效期为 90 秒，其他域名为 5 分钟。
+- 主站首选在最近一分钟正文良好或仍有活跃下行、且成功率达标时，单次心跳超时不会撤销该首选。单次暂时性失败约 2 秒后复测，正文失败约 1 秒后重新检查；连续两次网络失败或接力失败时，地址通常暂停 30 秒，快速模式暂停 15 秒。按需复测可将网络故障的等待期缩短到 10 秒。所有候选都失效时约每秒单独复核一个地址（主站短超时 TCP 1.5 秒、TLS 2 秒），可并行复核多个地址；候选较多时优先复核最近 5 分钟内完成过正文的地址，其次是曾通过证书的地址，同一地址在 4 秒内不会重复占用复核槽位。持续故障期间主站的暂时性失败候选只由该复核槽位轮换检查，不再叠加批量快测和延时复测，避免在共享链路上形成探测突发；次要域名的首次 DNS 刷新按 250 毫秒错开。证书错误、内容不符、主站握手后无响应头或正文停滞会暂停 60 秒。响应头已确认身份但正文短于声明长度时按传输中断处理，不视为内容不符。暂停期满后仍需重新验证。主站的验证有效期为 90 秒，其他域名为 5 分钟。
 - 程序会在等待在线解析的同时尝试补充地址，包括 `140.82.116.3`。如需补充其他主站 IP，可在 `ga.exe` 同目录新建 `github-ips.txt`，UTF-8 每行一个纯 IP，文件不超过 2 KiB。重启后最多取 8 个去重地址，必须属于内置 GitHub 官方 web 网段快照。程序不展开网段，所有候选都需现场验证。[快照与有效期](docs/bootstrap.md#主站补充候选)。
 - **同步映射**。先准备接力路由，再写入 hosts。最后一条上游失效时，先撤销该域名的 hosts 行再清空路由。约每 2 秒核对受管记录。撤销后新解析交回系统，原 DNS 及浏览器缓存仍可能导致连接失败。不会解密、重放或根据猜测的 HTTP 超时强制切断用户请求。
 
