@@ -175,6 +175,62 @@ func TestWebOutageRecoversWithinFiveSeconds(t *testing.T) {
 	})
 }
 
+// When many web candidates are quarantined during a campus outage, the
+// rescue slot must retry a recently proven body address before older
+// candidates that never carried a page, and must not hammer one address
+// more than once per reuse window while other candidates wait.
+func TestRescuePrefersRecentBodyCandidate(t *testing.T) {
+	now := time.Now()
+	ipStale := netip.MustParseAddr("140.82.114.10")
+	ipBody := netip.MustParseAddr("172.182.252.133")
+	ipTLS := netip.MustParseAddr("20.64.190.225")
+	g := &group{host: web, main: true, peers: map[netip.Addr]*peer{}}
+	c := &cycle{ctx: context.Background(), groups: map[string]*group{web: g}, names: []string{web},
+		relay: fakePool{}, events: make(chan event, 16), log: new(timeline),
+		pending: map[string][]netip.Addr{}, applied: map[string]netip.Addr{web: localWeb}}
+	c.cfg.beat = func(context.Context, string, netip.Addr) pinprobe.Sample {
+		return pinprobe.Sample{Status: "连接超时", TCP: 1500 * time.Millisecond, Elapsed: 1500 * time.Millisecond}
+	}
+	g.peers[ipStale] = &peer{ip: ipStale, source: "test", mainSite: true, transient: true,
+		blocked: now.Add(20 * time.Second), blockedAt: now.Add(-10 * time.Second), lastTLS: now.Add(-10 * time.Minute)}
+	g.peers[ipTLS] = &peer{ip: ipTLS, source: "test", mainSite: true, transient: true,
+		blocked: now.Add(25 * time.Second), blockedAt: now.Add(-5 * time.Second), lastTLS: now.Add(-5 * time.Minute)}
+	g.peers[ipBody] = &peer{ip: ipBody, source: "test", mainSite: true, transient: true,
+		blocked: now.Add(28 * time.Second), blockedAt: now.Add(-2 * time.Second), lastTLS: now.Add(-2 * time.Minute),
+		lastGoodBody: now.Add(-30 * time.Second)}
+	step := func(at time.Time, want netip.Addr) {
+		t.Helper()
+		c.heartbeats(g, nil, at)
+		if !g.rescue[want] || c.tlsJobs != 1 {
+			t.Fatalf("at %v rescued %v, want %v (jobs=%d)", at.Sub(now), g.rescue, want, c.tlsJobs)
+		}
+		for ip := range g.rescue {
+			if ip != want {
+				t.Fatalf("unexpected parallel rescue of %v", ip)
+			}
+		}
+		// Deliver the failed short probe so the next slot can be used.
+		select {
+		case e := <-c.events:
+			c.receive(e, at.Add(500*time.Millisecond))
+		case <-time.After(time.Second):
+			t.Fatal("missing rescue result")
+		}
+		if c.tlsJobs != 0 || len(g.rescue) != 0 {
+			t.Fatalf("rescue slot not released: jobs=%d rescue=%v", c.tlsJobs, g.rescue)
+		}
+	}
+	// Earliest blocked is the stale candidate, but the recently proven body
+	// address must be retried first.
+	step(now, ipBody)
+	// While the proven address is inside its reuse window, rotate to the
+	// remaining candidates instead of probing it every second.
+	step(now.Add(time.Second), ipStale)
+	step(now.Add(2*time.Second), ipTLS)
+	// Once the reuse window expires the proven address wins again.
+	step(now.Add(4*time.Second), ipBody)
+}
+
 // A shared Fastly edge outage quarantines the three file names. After the
 // route returns, the merged short probes must restore all mappings and
 // the Raw/avatar rows within five seconds.

@@ -31,6 +31,12 @@ const (
 	// second per slot. A short grace avoids an immediate retry loop.
 	rescueInterval = time.Second
 	rescueGrace    = time.Second
+	// Prefer candidates that recently carried a complete body sample so a
+	// large pool cannot delay retrying a known-good address past a few
+	// seconds. A proven address already retried in this window yields to
+	// other fresh candidates instead of being hammered every second.
+	rescueFresh = 5 * time.Minute
+	rescueReuse = 4 * time.Second
 )
 
 var primaryNames = []string{web, raw, release, avatarHost, assetsHost, api, codeHost}
@@ -51,6 +57,7 @@ type peer struct {
 	tlsBusy, bodyBusy, official                         bool
 	longWeb, alternate, mainSite, partial               bool
 	lastAttempt, blockedAt                              time.Time
+	lastGoodBody, lastRescue                            time.Time
 	transient, prefix                                   bool
 	seedOrder                                           int
 	activeAt, lastNoise, demoted                        time.Time
@@ -198,6 +205,7 @@ func (p *peer) record(now time.Time, kind string, s pinprobe.Sample, fast bool) 
 		p.misses = 0
 		if kind == "正文" {
 			p.lastBody = now
+			p.lastGoodBody = now
 		}
 	}
 	elapsed := s.TCP + s.TLS

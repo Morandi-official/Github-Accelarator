@@ -308,6 +308,7 @@ func (c *cycle) startTLS(g *group, p *peer, now time.Time) {
 func (c *cycle) startRecovery(g *group, p *peer, now time.Time) {
 	p.tlsBusy = true
 	p.lastAttempt = now
+	p.lastRescue = now
 	p.nextTLS = now.Add(60 * time.Second)
 	c.tlsJobs++
 	host, ip := g.host, p.ip
@@ -377,7 +378,7 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 		rescueLimit = webMax
 	}
 	if g.main && len(ready) == 0 && !now.Before(g.nextRescue) && active < rescueLimit {
-		var retry *peer
+		var eligible []*peer
 		for _, p := range g.peers {
 			if (active > 0 || len(order) > 0) && !p.approved(now) {
 				continue
@@ -385,8 +386,43 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 			if p.tlsBusy || p.bodyBusy || !p.blocked.After(now) || !p.transient || now.Sub(p.blockedAt) < rescueGrace || g.rescue[p.ip] {
 				continue
 			}
-			if retry == nil || p.blocked.Before(retry.blocked) {
-				retry = p
+			eligible = append(eligible, p)
+		}
+		var retry *peer
+		if len(eligible) > 0 {
+			pick := func(keep func(*peer) bool, freshOnly bool) *peer {
+				var best *peer
+				for _, p := range eligible {
+					if keep != nil && !keep(p) {
+						continue
+					}
+					if freshOnly && !p.lastRescue.IsZero() && now.Sub(p.lastRescue) < rescueReuse {
+						continue
+					}
+					if best == nil || p.blocked.Before(best.blocked) {
+						best = p
+					}
+				}
+				return best
+			}
+			body := func(p *peer) bool {
+				return !p.lastGoodBody.IsZero() && now.Sub(p.lastGoodBody) < rescueFresh
+			}
+			tls := func(p *peer) bool { return !p.lastTLS.IsZero() }
+			for _, freshOnly := range []bool{true, false} {
+				retry = pick(body, freshOnly)
+				if retry == nil {
+					retry = pick(tls, freshOnly)
+				}
+				if retry == nil && freshOnly {
+					retry = pick(nil, true)
+				}
+				if retry != nil {
+					break
+				}
+			}
+			if retry == nil {
+				retry = pick(nil, false)
 			}
 		}
 		if retry != nil {
