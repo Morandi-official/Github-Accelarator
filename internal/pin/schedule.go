@@ -377,13 +377,24 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	if g.host == web {
 		rescueLimit = webMax
 	}
+	// Expired transient peers are handled by the rescue rotation too, so
+	// only non-transient candidates count as normal work for the guard
+	// below. Otherwise an unverified transient peer would exclude itself
+	// from rescue and also be filtered out of the batch path.
+	normal := false
+	for _, p := range order {
+		if !p.transient {
+			normal = true
+			break
+		}
+	}
 	if g.main && len(ready) == 0 && !now.Before(g.nextRescue) && active < rescueLimit {
 		var eligible []*peer
 		for _, p := range g.peers {
-			if (active > 0 || len(order) > 0) && !p.approved(now) {
+			if (active > 0 || normal) && !p.approved(now) {
 				continue
 			}
-			if p.tlsBusy || p.bodyBusy || !p.blocked.After(now) || !p.transient || now.Sub(p.blockedAt) < rescueGrace || g.rescue[p.ip] {
+			if p.tlsBusy || p.bodyBusy || !p.transient || now.Sub(p.blockedAt) < rescueGrace || g.rescue[p.ip] {
 				continue
 			}
 			eligible = append(eligible, p)
@@ -487,7 +498,19 @@ func (c *cycle) heartbeats(g *group, ready []*peer, now time.Time) {
 	if g.host == web {
 		target, parallel = 5, min(webMax, 3)
 		if len(ready) == 0 && c.cfg.recheck != nil {
-			c.retryWeb(g, order, active, longActive, now)
+			// During a full outage the rescue rotation already rechecks
+			// transiently failed addresses one slot per second. Only new
+			// or hard-failed peers use the batch quick/extended path so
+			// the link is not hit by overlapping probe waves.
+			var kept []*peer
+			for _, p := range order {
+				if !p.transient {
+					kept = append(kept, p)
+				}
+			}
+			if len(kept) > 0 {
+				c.retryWeb(g, kept, active, longActive, now)
+			}
 			return
 		}
 	}

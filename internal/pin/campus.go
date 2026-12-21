@@ -101,6 +101,15 @@ type cycle struct {
 	repairHost                        string
 }
 
+// initialDNSDelay spreads secondary host refreshes so thirty domains do
+// not start their first heartbeat in the same second after launch.
+func initialDNSDelay(index int) time.Duration {
+	if index < len(primaryNames) {
+		return 0
+	}
+	return 3*time.Second + time.Duration(index-len(primaryNames))*250*time.Millisecond
+}
+
 func (cfg campusConfig) begin(parent context.Context, state winproxy.State, direct bool, log *timeline, now time.Time) *cycle {
 	ctx, cancel := context.WithCancel(parent)
 	key, v6 := cfg.network()
@@ -117,7 +126,7 @@ func (cfg campusConfig) begin(parent context.Context, state winproxy.State, dire
 		g := &group{host: h, main: i < len(primaryNames), peers: make(map[netip.Addr]*peer)}
 		c.groups[h] = g
 		if !g.main {
-			g.nextDNS = now.Add(3 * time.Second)
+			g.nextDNS = now.Add(initialDNSDelay(i))
 		}
 		if h == "gist.github.com" {
 			continue
