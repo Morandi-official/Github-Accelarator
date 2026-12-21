@@ -27,7 +27,7 @@ fs.writeFileSync(dest+'/app.js',code);
 const html=fs.readFileSync('web/index.html','utf8').replace('type="module" ','');
 fs.writeFileSync(dest+'/index.html',html);
 await build({entryPoints:['web/style.css'],minify:true,charset:'utf8',bundle:false,target:'chrome73',outfile:dest+'/style.css'});
-const media=['calls/phone.css','art/duo.webp',
+const media=['cinema.css','calls/phone.css','art/duo.webp',
  ...fs.readdirSync('web/art/conquest').filter(f=>/^[a-z0-9]+\.(webp|ogg|webm)$/.test(f)).map(f=>'art/conquest/'+f),
  ...Array.from({length:12},(_,i)=>'portraits/'+(i+8)+'.webp'),
  ...Array.from({length:8},(_,i)=>'portraits/'+i+'.svg'),
