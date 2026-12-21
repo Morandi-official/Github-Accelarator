@@ -96,8 +96,8 @@ async def browser(play):
  return await play.chromium.launch(executable_path='/usr/bin/chromium',headless=True,
  args=(['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'] if '--calls' in sys.argv else [])+['--no-sandbox','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding',
        '--disable-gpu-compositing','--disable-accelerated-2d-canvas','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
-async def create(b,slot):
- p=await b.new_page(viewport={'width':393,'height':852},is_mobile=True,has_touch=True,device_scale_factor=1)
+async def create(b,slot,storage=None):
+ p=await b.new_page(storage_state=storage,viewport={'width':393,'height':852},is_mobile=True,has_touch=True,device_scale_factor=1)
  p.set_default_timeout(29000)
  p.on('console',console)
  p.on('pageerror',lambda e:fault(e.stack))
@@ -270,7 +270,11 @@ async def talk(p,q):
  else:raise RuntimeError('Missing concurrent media')
  await shot(q,'call-mini')
  await q.locator('.cw-move').tap()
- await do(q,'tier1')
+ assert not await q.locator('.cw-settings').is_visible()
+ await shot(q,'call-compact')
+ await do(q,'more')
+ await q.locator('.cw-options select').select_option('1')
+ assert await q.evaluate('localStorage.getItem("duo_callQuality")==="1"')
  await shot(q,'call-landscape')
  for kind,n in [('game',19),('call',74)]:
   slider=q.locator('#duocall [data-level="'+kind+'"]')
@@ -280,12 +284,56 @@ async def talk(p,q):
  await p.locator('#duocall').wait_for(state='hidden')
  assert not faults,faults[:2]
  print(game,'Signed assets: simultaneous call audio/video, game, orientation, faders and hangup OK',flush=True)
+async def blade_controls(b,p):
+ await tap(p,'detail/blade')
+ for n in range(7):
+  await tap(p,'myths/'+str(n))
+  assert str(n+1)+' / 7' in await p.locator('.myth-page').inner_text()
+ await tap(p,'close')
+ await tap(p,'arrange')
+ await p.locator('.ba-turned').wait_for()
+ await p.set_viewport_size({'width':844,'height':390})
+ await p.locator('.ba-turned').wait_for(state='hidden')
+ async def drag(x,y,x2,y2):
+  await p.mouse.move(x,y);await p.mouse.down()
+  await p.mouse.move(x2,y2,steps=6);await p.mouse.up()
+ async def keys():
+  return await p.evaluate("JSON.parse(localStorage.getItem('duo_prefs')||'{}').bladeKeys||null")
+ await drag(774,298,695,294)
+ await shot(p,'blade-layout')
+ await p.locator('.ba-save').tap()
+ saved=await keys()
+ assert saved and len(saved)==3 and saved[0][0]<.45,saved
+ await p.set_viewport_size({'width':393,'height':852})
+ # Recreate the client from persistent storage without copying session state.
+ state=await p.context.storage_state()
+ await p.context.close()
+ p=await create(b,0,state)
+ await tap(p,'detail/blade');await tap(p,'practice/blade');await tap(p,'solo0/blade')
+ await board(p,'blade')
+ await movie_ready(p)
+ f=p.frames[1]
+ await f.wait_for_function("duoMovie.surface()?.width===550")
+ await f.evaluate("window.events=[];window.addEventListener('keydown',e=>events.push(e.code),true)")
+ await p.touchscreen.tap(695,294)
+ await asyncio.sleep(.15)
+ assert 'Comma' in await f.evaluate('events'), 'saved attack button was inactive'
+ await tap(p,'menu');await tap(p,'arrange')
+ await p.locator('.ba-reset').tap();await tap(p,'close')
+ assert await keys()==saved
+ await tap(p,'menu');await tap(p,'arrange')
+ await p.locator('.ba-reset').tap();await p.locator('.ba-save').tap()
+ assert await keys() is None
+ await quit(p)
+ print('Blade: seven myths, rotated editor, saved hitbox, cancel and reset OK',flush=True)
+
 async def main():
  async with async_playwright() as play:
   b=await browser(play)
   try:
    p,q=await asyncio.gather(create(b,0),create(b,1))
    if '--calls' in sys.argv:return await talk(p,q)
+   if '--blade-controls' in sys.argv:return await blade_controls(b,p)
    await shot(p,'home')
    for k in sys.argv[1:] or games:
     await smoke(p,q,k)

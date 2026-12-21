@@ -1,6 +1,6 @@
 # 智齿组合
 
-**1.4.2 (10)** 收录 6 款双人游戏，支持 Android 8.0 及以上版本。该子目录独立使用 Node.js、Canvas、Web Audio 和 Android WebView，不修改仓库根目录的客户端，也不依赖网盘服务运行。
+**1.4.3 (11)** 收录 6 款双人游戏，支持 Android 8.0 及以上版本。该子目录独立使用 Node.js、Canvas、Web Audio 和 Android WebView，不修改仓库根目录的客户端，也不依赖网盘服务运行。
 
 两台手机安装同一版 APK。房主选游戏并创建房间，把六位房间码发给好友。双方确认准备后开始。单人练习可离线运行，长篇合作关卡分开保存练习和联机进度。联机记录跟随房主设备的随机身份，清除数据或卸载前请留意。房间码仅适合私下分享。
 
@@ -21,7 +21,7 @@
 
 两人都安装 1.4.0 或更新版本并加入同一房间后，在房间或对局菜单点「语音与视频」，再选「语音通话」或「视频通话」。收到视频邀请时可以只用语音接听，也可以拒绝。邀请约 45 秒后超时。单人练习没有通话入口。
 
-- 通话中可静音、关闭对方声音、开关视频或切换前后摄像头。收起后可拖动小窗，轻点展开。选游戏、换游戏或再来一局时可以继续聊。切到后台、退出房间或掉线会结束通话，重连后需重新邀请。
+- 通话时常用的四个操作为麦克风、视频、更多和挂断。点「更多」可以翻转镜头、关闭对方声音、选择发送画质或分别调节游戏和通话音量。收起后可拖动小窗，轻点展开。选游戏、换游戏或再来一局时可以继续聊。切到后台、退出房间或掉线会结束通话，重连后需重新邀请。
 - 「通话音量」和「游戏音量」可以分别拖动调整。听不清队友时，可先调低游戏音量。调整自己听到的音量不会改变对方的播放音量，若要停止向对方传送语音，请点「静音」。
 - 「发送画质」控制自己发出的画面。默认自动调整，也可选省流、流畅、清晰或高清，分别以 180p、360p、540p、720p 为上限。实际画质受设备、网络和编码能力影响。两款街机还要传游戏画面，网络吃紧时建议用语音或省流。
 - 只有主动发起或接听时才请求麦克风，选择视频或在通话中开启视频时才请求摄像头。来电页面不会自行开启设备。拒绝权限仍可玩游戏，禁用相机后可改用语音。永久拒绝后可在 Android 应用权限设置中重新开启。
@@ -41,7 +41,7 @@
 
 ## 跨网操作延迟
 
-1.4.2 沿用 1.4.0 和 1.4.1 的房间协议。建议两台设备都升级，优先让到服务器往返时间短且上行稳定的一方建房。游戏中显示的毫秒数仅为本机到房间服务器的往返时间。客机按键要先经服务器到达房主，再由房主执行、编码，经过服务器回到客机解码显示。因此一次可见反馈的网络部分约等于两端的往返时间之和，还要加上逻辑帧、编码、排队和绘制时间。
+1.4.3 沿用 1.4.0 至 1.4.2 的房间协议。建议两台设备都升级，优先让到服务器往返时间短且上行稳定的一方建房。游戏中显示的毫秒数仅为本机到房间服务器的往返时间。客机按键要先经服务器到达房主，再由房主执行、编码，经过服务器回到客机解码显示。因此一次可见反馈的网络部分约等于两端的往返时间之和，还要加上逻辑帧、编码、排队和绘制时间。
 
 《双刃战士》和《坏蛋冰淇淋》在通话期间优先使用较平稳的 VP8 恒定码率。设备不支持时先退回原编码模式。视频通话与游戏同时运行时，客户端约每半秒采样一次网络往返时间。相对最近 7 次样本中的最低值，单次增加超过 85 毫秒或连续两次超过 40 毫秒时，客户端会为操作让出带宽。房主的游戏画面以 620 kbps 为目标，发送的通话视频临时限制为省流档。新增拥堵判断至少维持 8 秒，网络恢复后按原设置调整。手动设置仍会保留。没有改动其他四款游戏的数据同步方式。
 
@@ -53,10 +53,31 @@
 
 片头后会尝试自动选择人数。若停在菜单，可按以下步骤进入。房主是一号，搭档是二号，单人练习使用原作的单人模式。
 
-- **双刃战士** 共 12 关，分为森林、神殿和冥界三篇。房主点「开始游戏」，双方依次点攻击加入，房主再点右下角「开始游戏」并在地图选关。摇杆控制前后和纵深移动，贴近敌人并对齐位置后点攻击，蓄满后按必杀。遇到对白点攻击继续。
+- **双刃战士** 共 12 关，分为森林、神殿和冥界三篇。房主点「开始游戏」，双方依次点攻击加入，房主再点右下角「开始游戏」并在地图选关。摇杆控制前后和纵深移动，靠近并面向敌人点攻击，蓄满后按必杀。遇到对白点攻击继续。
 - **坏蛋冰淇淋** 共 40 关。房主依次点「点此开吃」「开始游戏」「双人」。双方在左右两列选择不同口味，房主点关卡数字进入。轻点方向走一格，按住连续移动，松手走完当前格。静止时同时按方向和造冰键，可原地朝该方向造冰或击碎整排冰墙，限时内收齐各批水果。
 
 两款游戏的菜单、教学与关卡提示已做简体中文适配。《双刃战士》还翻译了 12 关的 142 处对白和 5 条动态消息。原作标识、专名和部分图像可能仍有外文。计分、通关及重玩由原作处理，不计入合集胜场。房主应保持应用在前台，进程被关闭后无法恢复关卡中的即时状态。
+
+### 双刃战士的手机操作
+
+- 左手在屏幕左侧的摇杆区按下并滑动，落指处就是摇杆中心。持续拉远时中心会跟随手指，松手后摇杆回到待机位置。点击地图仍能选关。
+- 在游戏详情或局内菜单点「按键布局」，可试拨左侧摇杆。拖动右侧攻击、跳跃、必杀，放到合适位置后点「保存」。按键太近会退回原位置。想还原时点「恢复默认」再保存。布局跟随本机，双方可独立调整。联机打开菜单时对局仍继续。
+- 变成金像或石像时，左、右交替拨动，从左开始四个来回。也可以交替点攻击和跳跃。已生效的挣脱动作不会随时间倒退，但仍要尽快脱身以免生命耗尽。靠近可搬的雕像点攻击拾起，再点一次投掷。
+- 「神话小记」里有七则短文，讲述迈达斯、塔洛斯等角色和《奥德赛》里的独眼巨人故事。可在详情或局内菜单阅读。
+
+两位玩家近战时，与敌人站位稍有错开也能命中。纵深指双方在地面上前后错开的距离，须小于下表阈值。原攻击区未碰到敌人时，额外检查武器前方一小段距离，攻击区的上、下边缘也各留出 2 个单位的余量。数值均为游戏内部坐标单位。
+
+| 武器 | 原纵深阈值 | 新纵深阈值 | 前方余量 |
+| --- | ---: | ---: | ---: |
+| 徒手 | 9 | 10 | 2 |
+| 三叉戟 | 10 | 11 | 3 |
+| 剑 | 10 | 12 | 4 |
+| 斧 | 10 | 13 | 5 |
+| 木槌 | 20 | 22 | 5 |
+| 狮头锤 | 20 | 24 | 6 |
+| 弓、鸡 | 10 | 10 | 0 |
+
+弓和鸡不增加任何余量。新判定只用于玩家对敌人的普通近战，仍需满足原来的攻击时机和朝向。远程投射物、特殊攻击、队友互击和敌人攻击保持原判定。
 
 ### 街机联机与延迟
 
@@ -98,6 +119,7 @@ node tools/registry.mjs --release
 node tests/calls.mjs
 node tests/stream-priority.mjs
 node tests/ice-input.mjs
+node tests/blade-input.mjs
 python3 tests/stream-delay.py
 node tests/flash-room.mjs
 node tests/rooms.mjs
@@ -132,6 +154,8 @@ lab/venv/bin/python -m pip install 'Pillow>=10' 'playwright>=1.48' 'websockets>=
 | --- | --- | --- |
 | `tools/zh/blade/build.py` | 按 `lines.py` 写入对白和动态提示，嵌入 `DuoSpeechSC.font3` | 使用随库字形子集，常规构建只需 Python 标准库 |
 | `tools/zh/bladeui/build.py` | 接着替换菜单、教学、按钮、暂停和结算文字 | Pillow、Noto Sans CJK Bold、Noto Serif CJK Bold |
+| `tools/zh/blademobile/build.py` | 保留交替挣脱进度 | Python 标准库 |
+| `tools/zh/bladehit/build.py` | 按武器调整两位玩家对敌近战的纵深和擦边命中范围 | Python 标准库 |
 | `tools/zh/ice/build.py` | 替换动态文字、位图字形和固定教学标签，调整四向起步判定 | Pillow、Noto Sans CJK Bold |
 
 默认字体目录为 `/usr/share/fonts/opentype/noto/`。可用 `BLADE_SANS`、`BLADE_SERIF`、`ICE_FONT` 分别指定字体文件，默认文件为 `NotoSansCJK-Bold.ttc`、`NotoSerifCJK-Bold.ttc`、`NotoSansCJK-Bold.ttc`。仅当修改对白需要添加字形时，才需安装 `fonttools` 并运行 `python3 tools/zh/blade/font.py /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`。字体许可在 `tools/zh/blade/OFL.txt`。
@@ -153,6 +177,9 @@ python3 tools/zh/blade/build.py lab/zh-check/original.swf lab/zh-check/story.swf
 python3 tools/zh/blade/verify.py lab/zh-check/original.swf lab/zh-check/story.swf
 python3 tools/zh/bladeui/build.py lab/zh-check/story.swf lab/zh-check/blade.swf
 python3 tools/zh/bladeui/verify.py lab/zh-check/story.swf lab/zh-check/blade.swf
+python3 tests/blade-reach.py lab/zh-check/blade.swf
+python3 tools/zh/blademobile/build.py lab/zh-check/blade.swf lab/zh-check/mobile.swf
+python3 tools/zh/bladehit/build.py lab/zh-check/mobile.swf lab/zh-check/reach.swf
 python3 tools/zh/ice/build.py 坏蛋冰淇淋_44369.swf lab/zh-check/ice.swf
 python3 tests/ice-guards.py
 ```
@@ -205,6 +232,7 @@ mkdir -p inspections
 APK=release/DuoPlay.apk python3 tests/apk-flow.py
 APK=release/DuoPlay.apk python3 tests/apk-flow.py --calls
 APK=release/DuoPlay.apk python3 tests/apk-flow.py --calls --ice
+APK=release/DuoPlay.apk python3 tests/apk-flow.py --blade-controls
 ```
 
 只排查双人街机时可用 `APK=release/DuoPlay.apk python3 tests/apk-flow.py blade ice`。如需额外检查城邦战役存档和续玩，可用 `APK=release/DuoPlay.apk python3 tests/apk-flow.py conquest`。
