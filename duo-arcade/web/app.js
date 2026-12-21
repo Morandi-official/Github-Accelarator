@@ -1,3 +1,4 @@
+import {Cinema} from './cinema.js';
 import {arrange} from './games/flash/arrange.js';
 import {mountStudio} from './studio.js';
 import {recorded} from './album.js';
@@ -111,7 +112,7 @@ function refreshPause(){
  }
 }
 function signal(life,ping){
- if(life==='offline')phone.finish('通话已断开');
+ if(life==='offline'){phone.finish('通话已断开');cinema.clock.reset();if(!cinema.local&&(cinema.sid||cinema.offered))cinema.end()}
  s.net=life;s.ping=ping;
  document.querySelectorAll('[data-net]').forEach(n=>{n.innerHTML=ui.linkText(s)});
  if(s.page==='play')refreshPause()
@@ -167,7 +168,7 @@ function refreshSeats(previous,current){
     ['code','seat','game','round','host','save','restore'].some(k=>previous[k]!==current[k]))return false;
  const view=document.createElement('template');
  view.innerHTML=ui.lobby(s);
- for(const sel of ['.lineup','.statusline','.cw-entry']){
+ for(const sel of ['.lineup','.statusline','.cw-entry','.cinema-entry']){
    const old=pages.querySelector(sel),fresh=view.content.querySelector(sel);
    if(!old||!fresh)return false;
    if(old.innerHTML!==fresh.innerHTML)old.replaceWith(fresh)
@@ -179,6 +180,8 @@ function refreshSeats(previous,current){
  return true
 }
 function frame(m){
+ if(m.t==='cinema'){cinema.event(m);return}
+ if(!cinema.local&&(m.t==='left'||m.t==='replace'||m.t==='room'&&m.phase!=='lobby'))cinema.end();
  if(m.t==='call'){phone.event(m);return}
  if(m.t==='hello'){
    if(read('leave')){offlineLeave=true;link.send('join',{code:read('leave'),resume:true});return}
@@ -231,15 +234,19 @@ function frame(m){
    refreshPause()
  }
 }
-const link=new Link(self,{frame,signal,
+const link=new Link(self,{frame,signal,clock:(...args)=>cinema.clock.probe(...args),
  dualVideo:()=>session?.g.flash&&phone.ready&&(phone.s.camera||phone.s.peer.video),
  media:b=>{
- if(new Uint8Array(b)[0]===67)phone.receive(b);
+ if(new Uint8Array(b)[0]===87)cinema.frame(b);
+ else if(new Uint8Array(b)[0]===67)phone.receive(b);
  else session?.fx.mem.downlink?.receive(b)
 }});
 const phone=new Phone(link,()=>s.room,notice,on=>{
  if(on==='ring'){desk.play('bell');buzz(32);return}
  if(!on)link.resetMedia()
+});
+const cinema=new Cinema(link,()=>s.room,phone,notice,handle,on=>{
+ if(on){clearDialog();desk.suspend()}else if(!hidden)desk.resume()
 });
 listenLevels((k,value)=>{
  if(k==='call')phone.playback();
@@ -263,6 +270,7 @@ function handle(a,arg){
  const r=s.room;
  if(!['close','avatar','toggle'].includes(a))desk.play('tap');
  switch(a){
+ case 'cinema':clearDialog();cinema.intro();break;
  case 'call':clearDialog();phone.open();break;
  case 'home':if(session)return modal('leave');goto('home');break;
  case 'friends':if(r)goto('lobby');else goto('friends');break;
@@ -341,6 +349,7 @@ function handle(a,arg){
 }
 function back(){
  if(phone.s&&!phone.s.mini){phone.action('close');return}
+ if(cinema.back())return;
  if(dialog)return closeDialog();
  if(session){if(session.finished)modal('end');else if(session.g.back?.(session.fx))return;else modal('menu');return}
  if(s.page==='studio')return goto('my');
@@ -369,7 +378,7 @@ document.addEventListener('submit',e=>{
 });
 let swipe=null;
 document.addEventListener('pointerdown',e=>{
- if(!hidden)desk.unlock();
+ if(!hidden&&!cinema.active)desk.unlock();
  const b=e.target.closest('.spotbtn,#lightbox');swipe=b?{x:e.clientX,y:e.clientY,at:now(),el:b}:null
 },{capture:true,passive:true});
 document.addEventListener('pointerup',e=>{
@@ -385,16 +394,16 @@ document.addEventListener('pointerup',e=>{
 document.addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='GoBack'){e.preventDefault();back()}});
 function visibility(on){
  if(hidden===!!on)return;hidden=!!on;
- if(hidden)phone.finish('',true);
+ if(hidden){if(!cinema.local)cinema.end('',true);phone.finish('',true)}
  session?.visibility(hidden);
- if(hidden)desk.suspend();else desk.resume();
+ if(hidden||cinema.active)desk.suspend();else desk.resume();
  link.visibility(hidden,!!s.room&&!s.room.solo);
- if(!on){resize();if(native)native.landscape(!!session?.g?.landscape||dialog?.kind==='arrange'||dialog?.kind==='picture'&&!!games[s.detail]?.landscape)}
+ if(!on){resize();if(native&&!cinema.active)native.landscape(!!session?.g?.landscape||dialog?.kind==='arrange'||dialog?.kind==='picture'&&!!games[s.detail]?.landscape)}
 }
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&native?.capturePrompt?.())return;visibility(document.hidden)});
+document.addEventListener('visibilitychange',()=>{if(cinema.active||document.hidden&&native?.capturePrompt?.())return;visibility(document.hidden)});
 window.addEventListener('pagehide',()=>visibility(true));
 window.addEventListener('pageshow',()=>visibility(false));
 window.duoVisibility=visibility;
 window.duoBack=back;
 goto('home',false);link.connect();
-if(typeof __PLAY_HOST__==='undefined')window.arcadeQA={get phone(){return phone},get session(){return session},get room(){return s.room},get game(){return session?.g},get page(){return s.page},link,frame,handle,visibility,startPractice,go:goto};
+if(typeof __PLAY_HOST__==='undefined')window.arcadeQA={cinema,get phone(){return phone},get session(){return session},get room(){return s.room},get game(){return session?.g},get page(){return s.page},link,frame,handle,visibility,startPractice,go:goto};

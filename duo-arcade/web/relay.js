@@ -37,7 +37,7 @@ export class Link {
      if(sock!==this.ws)return;
      this.last=t();
      const {name,key,avatar}=this.profile;
-     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1,conquest:3,flash:1,call:1});
+     this.send('hello',{v:1,key,name,avatar,delta:1,watch:1,conquest:3,flash:1,call:1,cinema:1});
    };
    sock.onmessage=e=>{
      if(sock!==this.ws)return;
@@ -47,6 +47,7 @@ export class Link {
      if(!m)return;
      if(m.t==='pong'){
        const sample=t()-m.time;
+       this.ev.clock?.(m.time,t(),m.server);
        this.observe(sample);
        this.history.push(sample);if(this.history.length>7)this.history.shift();
        this.ping=Math.round([...this.history].sort((a,b)=>a-b)[this.history.length>>1]);

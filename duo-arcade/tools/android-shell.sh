@@ -45,7 +45,7 @@ fi
   -0 ogg -0 webp -0 wasm -0 swf -0 webm -A "$assets" --java "$scratch/gen" -o "$scratch/base.apk" "$scratch/res.zip"
 mapfile -d '' java_sources < <(find "$app/src/cn/twoplay/arcade" "$scratch/gen" -type f -name '*.java' -print0)
 java -Xmx384M -Djava.io.tmpdir="$scratch" -jar "$DUO/tools/ecj.jar" \
-  -source 8 -target 8 -bootclasspath "$platform" -proc:none \
+  -source 8 -target 8 -bootclasspath "$platform:$ANDROID_SDK_ROOT/android-15/core-lambda-stubs.jar" -proc:none \
   -encoding UTF-8 -g:none -d "$scratch/classes" "${java_sources[@]}"
 mapfile -d '' class_files < <(find "$scratch/classes" -type f -name '*.class' -print0)
 "$build/d8" -JXmx384M --release --min-api 26 --lib "$platform" \
