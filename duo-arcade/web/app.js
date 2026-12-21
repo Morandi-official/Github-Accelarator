@@ -1,3 +1,4 @@
+import {arrange} from './games/flash/arrange.js';
 import {mountStudio} from './studio.js';
 import {recorded} from './album.js';
 import {now,native,id,esc,key,read,store,icon as I} from './platform.js';
@@ -28,7 +29,7 @@ function notice(text){
 }
 function saveCode(code){s.code=code;store('room',code)}
 function clearDialog(){
- if(native&&dialog?.kind==='picture')native.landscape(false);
+ if(native&&(dialog?.kind==='picture'||dialog?.kind==='arrange'&&!session))native.landscape(false);
  overlays.innerHTML='';dialog=null;
  if(session)session.hold(false)
 }
@@ -52,7 +53,7 @@ function resize(){
    fullGame=edge;
    native?.edgeToEdge?.(edge)
  }
- if(!stage)return;
+ if(!stage){dialog?.resize?.();return}
  const land=stage.classList.contains('land');
  // Measure the root itself after the Android WebView drops its native padding.
  let w=pages.clientWidth||innerWidth,h=pages.clientHeight||innerHeight;
@@ -74,7 +75,7 @@ function resize(){
      for(const k of ['left','right','top'])stage.style.setProperty('--button-'+k,safe[k]+'px');
      stage.style.setProperty('--game-button',Math.max(30,Math.min(48,h*.118))+'px')
    }
-   session?.fit(w,h,safe);return
+   session?.fit(w,h,safe);dialog?.resize?.();return
  }
  const f=land?Math.min(w/1280,h/720):Math.min(w/720,Math.max(120,h-94)/1000);
  stage.style.setProperty('--aw',Math.round((land?1280:720)*f)+'px');
@@ -280,6 +281,17 @@ function handle(a,arg){
  case 'choose':if(transmit('choose',{game:arg}))goto('lobby');break;
  case 'create':transmit('create',{game:arg});break;
  case 'picture':if(s.page==='detail'){modal('picture',arg);if(native&&games[s.detail].landscape)native.landscape(true)}break;
+ case 'arrange':
+   if((session?.g.id||s.detail)!=='blade')return;
+   modal('arrange');
+   dialog.resize=arrange(id('bladeArrange'),prefs.bladeKeys,session,value=>{
+    if(!store('prefs',{...prefs,bladeKeys:value}))return notice('设备空间不足，未能保存');
+    prefs.bladeKeys=value;
+    clearDialog();notice(value?'按键位置已保存':'已使用默认布局')
+   });
+   if(!session)native?.landscape(true);
+   break;
+ case 'myths':modal('myths',arg);break;
  case 'photo':if(dialog?.kind==='picture')modal('picture',(+dialog.arg+Number(arg)+3)%3);break;
  case 'profile':if(r)return notice('结束房间后可以修改昵称和头像');modal('profile');break;
  case 'avatar':{
@@ -377,7 +389,7 @@ function visibility(on){
  session?.visibility(hidden);
  if(hidden)desk.suspend();else desk.resume();
  link.visibility(hidden,!!s.room&&!s.room.solo);
- if(!on){resize();if(native)native.landscape(!!session?.g?.landscape||dialog?.kind==='picture'&&!!games[s.detail]?.landscape)}
+ if(!on){resize();if(native)native.landscape(!!session?.g?.landscape||dialog?.kind==='arrange'||dialog?.kind==='picture'&&!!games[s.detail]?.landscape)}
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&native?.capturePrompt?.())return;visibility(document.hidden)});
 window.addEventListener('pagehide',()=>visibility(true));

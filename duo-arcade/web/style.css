@@ -411,3 +411,31 @@ nav .present:after{content:'';width:7px;height:7px;position:absolute;top:0;left:
  .snaprow .framethumb+.framethumb{margin-left:9px}
  .facts>span{margin:0 6px 5px 0}
 }
+
+/* Double Edged: local layout editor and optional field notes. */
+.blade-links,.myth-nav,.ba-tools>div{display:flex;align-items:center;gap:9px}
+.blade-links{margin:12px 0}
+.blade-links button{flex:1;padding:0 6px;min-height:42px;font-size:14px}
+.blade-links button:last-child{background:#49333a;color:#ffdda0;border-color:#f6b66047}
+.sheet.myth-book{background:linear-gradient(135deg,#3b2530,#211923);border-color:#c5946255;color:#ffedca}
+.myth-page{padding:13px 4px 16px;border-block:1px solid #c88d563d}
+.myth-page h3{margin:4px 0 9px;font-size:21px}
+.myth-page small,.myth-nav button{color:#edb878}
+.myth-page p{font-size:15px;line-height:1.8;color:#f1dfd2}
+.myth-nav{margin-top:13px;justify-content:space-between}
+.myth-nav .button{font-size:13px;color:#ffe4b8}
+#bladeArrange{position:fixed;inset:0;z-index:12;background:#20141a;overflow:hidden}
+.ba-box{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);isolation:isolate}
+.ba-box.ba-turned{transform:translate(-50%,-50%) rotate(90deg)}
+.ba-box canvas{width:100%;height:100%;display:block;touch-action:none}
+.ba-tools{position:absolute;top:50%;left:49%;transform:translate(-50%,-50%);padding:15px 12px 11px;text-align:center;
+ width:min(39%,300px);min-width:197px;max-width:45%;border-radius:19px;border:1px solid #f4b97688;
+ color:#ffefd2;background:linear-gradient(135deg,#422530f5,#1f1520f5);box-shadow:0 9px 30px #17081059}
+.ba-tools h2{font-size:18px}
+.ba-tip{color:#e8c698;font-size:13px;margin:4px 0 10px}
+.ba-tip.bad{color:#ff9898}
+.ba-tools>div{justify-content:space-between;gap:3px}
+.ba-tools button{flex:1;font-size:13px;min-height:39px;border-radius:13px;color:#f5e2ce;white-space:nowrap}
+.ba-tools .ba-reset{flex:1.4;background:#FFFFFF12}
+.ba-tools .ba-save{font-weight:800;background:#ffda96;color:#411b18}
+.ba-tools .link{justify-content:center;padding:0}

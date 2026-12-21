@@ -23,7 +23,7 @@ export class Phone{
   if(!s)return;
   if(!r||r.solo||r.code!==s.code||!r.players[1-r.seat]?.online){this.finish('通话已结束');return}
   const play=['count','play'].includes(r.phase);
-  if(s.playing!==play&&s.phase==='talk')s.mini=true;
+  if(s.playing!==play&&s.phase==='talk'){s.mini=true;s.details=false}
   s.playing=play;s.game=r.game;
   this.draw()
  }
@@ -115,8 +115,9 @@ export class Phone{
     if(['incoming','start'].includes(s.phase))this.request(s,cmd==='video');return;
    case 'reject':this.send(s,'decline');this.finish();return;
    case 'end':this.finish('',true);return;
-   case 'close':if(!this.ready){this.finish('',true);return}s.mini=true;break;
+   case 'close':if(!this.ready){this.finish('',true);return}s.mini=true;s.details=false;break;
    case 'expand':s.mini=false;break;
+   case 'more':if(!this.ready||s.mini)return;s.details=!s.details;break;
    case 'mic':
     if(!this.ready)return;
     s.muted=!s.muted;s.mic.enabled=!s.muted;this.send(s,'mode',info(s));break;
