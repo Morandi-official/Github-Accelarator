@@ -350,7 +350,7 @@ func TestBriefRetryKeepsCompletedAnswers(t *testing.T) {
 }
 
 func TestPublicForHostRestrictsExactResourceBackends(t *testing.T) {
-	for _, addr := range []string{"185.199.108.133", "::ffff:185.199.110.133", "185.199.111.215", "2606:50c0:8000::154", "2606:50c0:8003::215"} {
+	for _, addr := range []string{"185.199.108.133", "::ffff:185.199.110.133", "185.199.111.215", "2606:50c0:8000::154", "2606:50c0:8003::215", "185.199.108.154", "::ffff:185.199.111.154"} {
 		ip := netip.MustParseAddr(addr)
 		for _, h := range []string{"github.com", "GitHub.COM.", "www.github.com", "gist.github.com"} {
 			if PublicForHost(h, ip) {

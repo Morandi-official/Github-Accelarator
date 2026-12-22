@@ -2,7 +2,7 @@
 
 **Windows 10 / 11 x64 的 GitHub 连接优选工具。** 登录校园网后双击 `ga.exe`，继续使用平时的浏览器、IDE 和 HTTPS Git。程序在本机为每个新连接从多个可用的 GitHub 地址中选路。遇到某个 IP 刚才能用、现在超时的情况，下一条连接有机会换到别的 IP。
 
-[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.16/Github-Accelarator-v0.6.16-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.16/Github-Accelarator-v0.6.16-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.16) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
+[下载 Windows x64](https://github.com/Morandi-official/Github-Accelarator/releases/download/v0.6.17/Github-Accelarator-v0.6.17-windows-amd64.zip) · [Raw 备用下载](https://raw.githubusercontent.com/Morandi-official/Github-Accelarator/packages/v0.6.17/Github-Accelarator-v0.6.17-windows-amd64.zip) · [发布说明和 SHA-256](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.6.17) · [旧版 Android v0.3.1](https://github.com/Morandi-official/Github-Accelarator/releases/tag/v0.3.1)
 
 ## 启动和恢复
 
@@ -33,8 +33,8 @@
 只要 GitHub API 仍然可用，就可以在 PowerShell 从官方仓库的备用分支下载同一份 ZIP。下载完核对哈希再解压。
 
 ```powershell
-curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.16-windows-amd64.zip?ref=packages%2Fv0.6.16" -o GA-0.6.16.zip
-Get-FileHash .\GA-0.6.16.zip -Algorithm SHA256
+curl.exe -fL --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https" -H "Accept: application/vnd.github.raw+json" "https://api.github.com/repos/Morandi-official/Github-Accelarator/contents/Github-Accelarator-v0.6.17-windows-amd64.zip?ref=packages%2Fv0.6.17" -o GA-0.6.17.zip
+Get-FileHash .\GA-0.6.17.zip -Algorithm SHA256
 ```
 
 ## 怎样判断能否使用
@@ -83,7 +83,7 @@ curl.exe -sS --noproxy "*" --max-time 30 -o NUL -w "ip=%{remote_ip} http=%{http_
 - **新连接选路**。只接受本机连接和清单中的精确 TLS 服务名。对可重复的 ClientHello，主站首选先发起连接，500 毫秒后仍未选出上游再尝试第二个；其他服务首选先发起，400 毫秒后尝试第二个。第二路发起 350 毫秒后仍未选出时尝试第三个，前一路提前失败则立即尝试下一条。选择最先返回有效 ServerHello 开头的一路，由浏览器或 Git 自己完成 TLS 和证书校验。分片或含早期数据的握手只走一路。不会重复发送登录、下载、提交或推送请求，不安装证书，不解密 HTTPS。
 - 新连接优先使用最近一分钟正文实测良好、成功率达标的主站 IP。首字节延迟和吞吐分开评分。前 64 KiB 超过 8 秒或主站正文低于 60 KiB/s 会降低优先级。其他域名按正文实测吞吐拉开评分差距；Release 附件和页面资源的大样本低于 128 KiB/s 时降级，Raw、头像等小样本只按首字节和完整性判断，不用小文件速率评价线路。能完整读取的慢线路可作为备用。常用域名首选 IP 在温和、快速模式下分别约每 15、8 秒复核握手。主站持续使用时分别约每 30、15 秒复测首选正文，并轮换抽测备用地址。空闲时降低频率。其他域名正文通常每 5 分钟复测，活跃下行偏慢时约 15 秒内提前复测。
 - 程序统计所有接力域名的加密下行字节数与时间。首个 8 KiB 之后连续传输至少 3 秒且至少 8 KiB 的窗口才形成一次下行估计，忽略长时间空闲和明显的本机读取停顿。近 30 秒的「下行估计」来自活跃连接，「正文样本」来自单独的测速请求，均不能代表宽带上限。主站活跃下行低于 60 KiB/s，或其他域名低于 128 KiB/s 时，该地址降级，下一次连接优先比较其他地址，并保持到该地址出现快速活跃下行或进程重启，TLS 超时隔离不会清除该降级；单独的正文小样本（例如一个 87 KiB 的 CSS）不能解除降级，因为多流页面加载塌陷的边缘在单流小样本上仍可能显示 200-340 KiB/s。若当前没有其他优先地址，该地址已是实际使用的线路，此时降级标记只影响状态显示，空闲时也不会有新的快速活跃下行来清除它；因此当该地址出现降级之后完成的快速正文复测（达到上述阈值）时解除降级，避免状态长期停在「传输慢」。测速只影响新连接的排序，不切断进行中的下载或 Git 推送。
-- 当 Raw、Release 附件和头像的候选都落在已知的四个共用文件 IP 上且全部出现建连、握手或传输阶段的暂时性失败，程序每秒轮换一个共用地址，同时对三个文件域名并行发起短超时（TCP 1 秒、TLS 1.5 秒）恢复探测，每个域名最多两个并发。某个地址在任一域名上通过 TLS 后，立即唤醒所有域名中同一地址的暂时性失败候选重新验证，其他域名仍各自独立通过证书验证。相同地址在一分钟内重复出现的同类失败会合并日志，计数照常更新。
+- 当 Raw、Release 附件和头像的候选都落在已知的四个共用文件 IP（`185.199.108-111.133`）上且出现建连、握手或传输阶段的暂时性失败，程序会进入合并复测：每秒轮换一个共用地址，同时对三个文件域名并行发起短超时（TCP 1 秒、TLS 1.5 秒）恢复探测，每个域名最多两个并发。三个文件域名还会把其他受管 GitHub 域名解析到的 `185.199.108-111.154` 共享 Fastly 边缘地址作为待验证候选，合并复测优先尝试这些备用边缘；每个域名仍独立通过自己的 TLS 证书和正文验证。某个地址在任一域名上通过 TLS 后，立即唤醒所有域名中同一地址的暂时性失败候选重新验证。相同地址在一分钟内重复出现的同类失败会合并日志，计数照常更新。
 - 主站快测先给 TCP 2 秒、TLS 3 秒。建连或握手出现暂时性故障时可独立复测，TCP、TLS 各给 4 秒。正文检查的响应头最多等待 5 秒。实际转发与测速分开，主站接力为 TCP 和首个 TLS 响应预留 8 秒和 5 秒。
 - 主站没有上游时约每 12 秒刷新 DNS。桌面温和模式最多同时测 4 个主站握手，按需提速时最多 6 个，快速模式最多 8 个。按需提速持续 10 秒，至少相隔 15 秒。触发条件为本机接力收到无路由的主站请求，或每秒一次的 Windows TCP 表检查发现 Edge、Chrome、Firefox 或 Git 正在对已知主站 IP 的 443 端口发起连接。只在主站没有映射和可用线路时检查 TCP 表，不保存进程或连接信息。遇到独立 DNS、代理、未知地址或短连接时可能检测不到。
 - 主站首选在最近一分钟正文良好或仍有活跃下行、且成功率达标时，单次心跳超时不会撤销该首选。单次暂时性失败约 2 秒后复测，正文失败约 1 秒后重新检查；连续两次网络失败或接力失败时，地址通常暂停 30 秒，快速模式暂停 15 秒。按需复测可将网络故障的等待期缩短到 10 秒。所有候选都失效时约每秒单独复核一个地址（主站短超时 TCP 1.5 秒、TLS 2 秒），可并行复核多个地址；候选较多时优先复核最近 5 分钟内完成过正文的地址，其次是曾通过证书的地址，同一地址在 4 秒内不会重复占用复核槽位。持续故障期间主站的暂时性失败候选只由该复核槽位轮换检查，不再叠加批量快测和延时复测，避免在共享链路上形成探测突发；次要域名的首次 DNS 刷新按 250 毫秒错开。证书错误、内容不符、主站握手后无响应头或正文停滞会暂停 60 秒。响应头已确认身份但正文短于声明长度时按传输中断处理，不视为内容不符。暂停期满后仍需重新验证。主站的验证有效期为 90 秒，其他域名为 5 分钟。
