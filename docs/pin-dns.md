@@ -16,6 +16,8 @@
 
 `www.github.com` 和 `gist.github.com` 无可用地址时约每分钟重查。www 优先使用加密 DNS，保留系统来源作为补充。Gist 只使用加密 DNS，且地址必须属于有效期内的 GitHub 官方 web 网段快照，过期后暂停 Gist 自动探测。过滤 `46.82.174.68`、`159.106.121.75`、`37.61.54.158`、`59.24.3.173`、`203.98.7.65`、`159.24.3.173` 六条已知异常应答。主站、www 和 Gist 还会排除下表中专用于静态资源和文件的已知地址。`objects.github.com` 没有结果时保留常规的 10 分钟解析间隔，跳过空结果日志。所有域名独立验证证书，同一 IP 上的其他域名成功不能代替该项验证。
 
+`raw.githubusercontent.com`、`release-assets.githubusercontent.com` 和 `avatars.githubusercontent.com` 除各自的 `.133` 地址外，还使用其他受管 GitHub 域名（如 `docs.github.com`、`opengraph.githubassets.com`）在 DNS 中返回的 `185.199.108-111.154` 共享 Fastly 边缘地址作为待验证候选。它们与 `.133` 地址同属 GitHub 的 Fastly 边缘网络，可服务这些文件域名的 TLS 证书与下载；程序不会因此跳过对应域名的证书和正文验证，主站、www 和 Gist 则排除这些资源地址。
+
 API 通过验证后，程序可直接请求 [GitHub 元数据](https://api.github.com/meta)，通常每 4 小时更新。只给落在相应 `web` 或 `api` 网段的已有候选加分，不扫描网段，也不跳过证书验证。
 
 [本机历史](../internal/winproxy/campus.go)保存在 `HKCU\Software\Morandi-official\Github-Accelarator` 的 `CampusPeersV1` 值中。网络标识取接口、网络 GUID、网关和本机地址前缀的 SHA-256 摘要，不保存 Wi-Fi 名称或原始路由信息。最多保留 4 个网络，每个域名最多 12 个验证成功的公网 IP。各地址自写入起 24 小时过期，读取不会续期，过期记录在下次读写时清理。主站地址的 `partialAt` 标记代表 TLS 通过但未收到响应头或正文停滞，24 小时独立过期。下一轮优先复测，握手成功仍需复核正文。切网或重启后，历史地址只作候选。

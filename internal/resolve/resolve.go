@@ -77,7 +77,7 @@ func PublicForHost(host string, ip netip.Addr) bool {
 	switch normalize(host) {
 	case "github.com", "www.github.com", "gist.github.com":
 		ip = ip.Unmap()
-		return !slices.Contains(avatarAddrs, ip) && !slices.Contains(assetAddrs, ip)
+		return !slices.Contains(avatarAddrs, ip) && !slices.Contains(assetAddrs, ip) && !slices.Contains(fileEdgeAddrs, ip)
 	default:
 		return true
 	}

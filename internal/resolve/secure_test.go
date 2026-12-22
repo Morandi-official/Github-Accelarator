@@ -160,9 +160,16 @@ func TestSecureTimeBoundAndCancellation(t *testing.T) {
 }
 
 func TestPinSnapshotScopeAndExpiry(t *testing.T) {
-	for _, host := range []string{"github.githubassets.com", "avatars.githubusercontent.com", "codeload.github.com"} {
+	for _, host := range []string{"github.githubassets.com", "avatars.githubusercontent.com", "codeload.github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com"} {
 		ips := auxiliary(host, pinDate)
-		if len(ips) != 8 || len(auxiliary(host, pinDate.AddDate(0, 0, -2))) != 0 || len(auxiliary(host, time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC))) != 0 {
+		want := 8
+		if host == "avatars.githubusercontent.com" {
+			want = 12
+		}
+		if host == "raw.githubusercontent.com" || host == "release-assets.githubusercontent.com" {
+			want = 4
+		}
+		if len(ips) != want || len(auxiliary(host, pinDate.AddDate(0, 0, -2))) != 0 || len(auxiliary(host, time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC))) != 0 {
 			t.Error(host, ips)
 		}
 		for _, ip := range ips {
@@ -171,7 +178,7 @@ func TestPinSnapshotScopeAndExpiry(t *testing.T) {
 			}
 		}
 	}
-	for _, host := range []string{"github.com", "api.github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com", "github.com.example"} {
+	for _, host := range []string{"github.com", "api.github.com", "gist.github.com", "github.com.example"} {
 		if ips := auxiliary(host, pinDate); len(ips) != 0 {
 			t.Fatal("out-of-scope snapshot", host, ips)
 		}

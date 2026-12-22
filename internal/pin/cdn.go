@@ -35,17 +35,41 @@ func fileEdge(ip netip.Addr) bool {
 	b := ip.As4()
 	return b[0] == 185 && b[1] == 199 && b[2] >= 108 && b[2] <= 111 && b[3] == 133
 }
+
+// fileEdgeAlt matches the shared Fastly edges (.154) observed for other
+// managed GitHub hosts. They serve the same file hostnames with their own
+// certificates, so they are useful alternates when every .133 edge times out.
+func fileEdgeAlt(ip netip.Addr) bool {
+	if !ip.Is4() {
+		return false
+	}
+	b := ip.As4()
+	return b[0] == 185 && b[1] == 199 && b[2] >= 108 && b[2] <= 111 && b[3] == 154
+}
 func (c *cycle) filesTimedOut(now time.Time) bool {
 	for _, h := range fileHosts {
 		g := c.groups[h]
 		if g == nil || len(g.peers) == 0 || slices.Contains(c.skipped, h) {
 			return false
 		}
+		failed := false
 		for _, p := range g.peers {
-			if !fileEdge(p.ip) || p.healthy(now) || !pinprobe.Transient(p.pulse.Status) || p.bodyBusy ||
-				!p.transient && p.blocked.After(now) {
+			if !fileEdge(p.ip) && !fileEdgeAlt(p.ip) {
 				return false
 			}
+			if p.healthy(now) || p.bodyBusy {
+				return false
+			}
+			if p.pulse.Status == "" {
+				continue // not attempted yet
+			}
+			if !pinprobe.Transient(p.pulse.Status) || !p.transient && p.blocked.After(now) {
+				return false
+			}
+			failed = true
+		}
+		if !failed {
+			return false
 		}
 	}
 	return true
@@ -76,7 +100,7 @@ func (c *cycle) recoverFiles(now time.Time) bool {
 	seen := map[netip.Addr]bool{}
 	for _, h := range fileHosts {
 		for ip := range c.groups[h].peers {
-			if fileEdge(ip) && !seen[ip] {
+			if (fileEdge(ip) || fileEdgeAlt(ip)) && !seen[ip] {
 				seen[ip] = true
 				ips = append(ips, ip)
 			}
@@ -85,7 +109,18 @@ func (c *cycle) recoverFiles(now time.Time) bool {
 	if len(ips) == 0 {
 		return true
 	}
-	slices.SortFunc(ips, func(a, b netip.Addr) int { return a.Compare(b) })
+	// Try shared Fastly alternates first: a blocked .133 route can recover
+	// through .154 within one round, while .133 stays in the rotation.
+	slices.SortFunc(ips, func(a, b netip.Addr) int {
+		aAlt, bAlt := fileEdgeAlt(a), fileEdgeAlt(b)
+		if aAlt != bAlt {
+			if aAlt {
+				return -1
+			}
+			return 1
+		}
+		return a.Compare(b)
+	})
 	ip := ips[r.turn%len(ips)]
 	started := 0
 	for _, h := range fileHosts {
@@ -148,7 +183,7 @@ func (c *cycle) wakeShared(host string, ip netip.Addr, now time.Time) {
 // Connectivity to a shared address is a signal to wake the other names.
 // Each must complete a new handshake for its own SNI before publication.
 func (c *cycle) wakeFiles(host string, ip netip.Addr, now time.Time) {
-	if !c.cdn.outage || !fileEdge(ip) || !slices.Contains(fileHosts[:], host) {
+	if !c.cdn.outage || !(fileEdge(ip) || fileEdgeAlt(ip)) || !slices.Contains(fileHosts[:], host) {
 		return
 	}
 	c.cdn.outage = false

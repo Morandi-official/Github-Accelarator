@@ -100,6 +100,16 @@ var avatarAddrs = []netip.Addr{
 	netip.MustParseAddr("2606:50c0:8000::154"), netip.MustParseAddr("2606:50c0:8001::154"), netip.MustParseAddr("2606:50c0:8002::154"), netip.MustParseAddr("2606:50c0:8003::154"),
 }
 
+// Shared Fastly edge addresses observed in DNS answers for other managed
+// GitHub hosts (docs.github.com, opengraph.githubassets.com). Fastly serves
+// every GitHub hostname on these edges, so raw, Release assets and avatars
+// can use them as extra candidates when their usual .133 addresses time
+// out. Each host still verifies its own TLS certificate and response body.
+var fileEdgeAddrs = []netip.Addr{
+	netip.MustParseAddr("185.199.108.154"), netip.MustParseAddr("185.199.109.154"),
+	netip.MustParseAddr("185.199.110.154"), netip.MustParseAddr("185.199.111.154"),
+}
+
 // Individual public A and AAAA answers, not subnet expansions. See
 // docs/pin-dns.md. The original four names have separate snapshots in route.
 func auxiliary(host string, now time.Time) []netip.Addr {
@@ -111,8 +121,10 @@ func auxiliary(host string, now time.Time) []netip.Addr {
 	switch host {
 	case "github.githubassets.com":
 		ips = assetAddrs
+	case "raw.githubusercontent.com", "release-assets.githubusercontent.com":
+		ips = fileEdgeAddrs
 	case "avatars.githubusercontent.com":
-		ips = avatarAddrs
+		ips = append(append([]netip.Addr{}, avatarAddrs...), fileEdgeAddrs...)
 	case "codeload.github.com":
 		ips = []netip.Addr{
 			netip.MustParseAddr("20.27.177.114"), netip.MustParseAddr("20.200.245.246"), netip.MustParseAddr("20.205.243.165"), netip.MustParseAddr("20.247.166.65"),
